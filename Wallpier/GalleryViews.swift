@@ -422,7 +422,7 @@ final class DownloadPillButton: NSButton {
         spinner.appearance = NSAppearance(named: .darkAqua)   // white on the scrim
         spinner.frame = NSRect(x: (Self.diameter - 14) / 2, y: (Self.diameter - 14) / 2, width: 14, height: 14)
         addSubview(spinner)
-        frame.size = intrinsicContentSize
+        setFrameSize(intrinsicContentSize)
         refresh()
     }
 

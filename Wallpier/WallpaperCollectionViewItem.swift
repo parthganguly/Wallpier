@@ -55,7 +55,7 @@ final class WallpaperCollectionViewItem: NSCollectionViewItem {
     var captionText: String { cell.captionLabel.isHidden ? "" : cell.captionLabel.stringValue }
 
     /// The upper-right save control. `action` is bound to the item this cell shows, so a click acts on that item,
-    /// whatever is selected. A cell that can't save hides it.
+    /// whatever is selected. Restricted cells show the reason on the disabled control.
     var downloadButton: DownloadPillButton { cell.downloadButton }
     func configureDownload(available: Bool, busy: Bool, label: String, toolTip: String, help: String, action: (() -> Void)?) {
         cell.onDownload = action
@@ -63,7 +63,8 @@ final class WallpaperCollectionViewItem: NSCollectionViewItem {
         cell.downloadButton.idleToolTip = toolTip
         cell.downloadButton.idleHelp = help
         cell.downloadButton.isBusy = busy
-        cell.downloadAvailable = available
+        cell.downloadButton.isEnabled = available
+        cell.updateDownloadVisibility()
     }
 
     func setThumbnail(_ image: NSImage?, failed: Bool = true) {
@@ -82,9 +83,7 @@ final class ThumbnailCellView: NSView {
     let subtitleLabel = NSTextField(labelWithString: "")
     var isSelected = false { didSet { needsDisplay = true; updateDownloadVisibility() } }
     let downloadButton = DownloadPillButton()
-    var onDownload: (() -> Void)?
-    /// Whether this cell's item can be saved at all; the button still shows only on hover, selection or while saving.
-    var downloadAvailable = false { didSet { updateDownloadVisibility() } }
+    var onDownload: (() -> Void)? { didSet { updateDownloadVisibility() } }
     private var isHovered = false { didSet { updateDownloadVisibility() } }
     private var hoverArea: NSTrackingArea?
     var isEmphasized = true { didSet { if isEmphasized != oldValue { needsDisplay = true } } }
@@ -172,8 +171,8 @@ final class ThumbnailCellView: NSView {
 
     @objc private func downloadPressed() { onDownload?() }
 
-    private func updateDownloadVisibility() {
-        downloadButton.isHidden = !(downloadAvailable && (isHovered || isSelected || downloadButton.isBusy))
+    func updateDownloadVisibility() {
+        downloadButton.isHidden = !(onDownload != nil && (isHovered || isSelected || downloadButton.isBusy))
     }
 
     override func updateTrackingAreas() {
