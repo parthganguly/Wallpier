@@ -54,6 +54,18 @@ final class WallpaperCollectionViewItem: NSCollectionViewItem {
 
     var captionText: String { cell.captionLabel.isHidden ? "" : cell.captionLabel.stringValue }
 
+    /// The upper-right save control. `action` is bound to the item this cell shows, so a click acts on that item,
+    /// whatever is selected. A cell that can't save hides it.
+    var downloadButton: DownloadPillButton { cell.downloadButton }
+    func configureDownload(available: Bool, busy: Bool, label: String, toolTip: String, help: String, action: (() -> Void)?) {
+        cell.onDownload = action
+        cell.downloadButton.idleLabel = label
+        cell.downloadButton.idleToolTip = toolTip
+        cell.downloadButton.idleHelp = help
+        cell.downloadButton.isBusy = busy
+        cell.downloadAvailable = available
+    }
+
     func setThumbnail(_ image: NSImage?, failed: Bool = true) {
         let scale = view.window?.backingScaleFactor ?? 2
         cell.imageHost.layer?.contents = image?.layerContents(forContentsScale: scale)
@@ -68,7 +80,13 @@ final class ThumbnailCellView: NSView {
     let placeholder = NSImageView(image: NSImage(systemSymbolName: "photo", accessibilityDescription: nil) ?? NSImage())
     let titleLabel = NSTextField(labelWithString: "")
     let subtitleLabel = NSTextField(labelWithString: "")
-    var isSelected = false { didSet { needsDisplay = true } }
+    var isSelected = false { didSet { needsDisplay = true; updateDownloadVisibility() } }
+    let downloadButton = DownloadPillButton()
+    var onDownload: (() -> Void)?
+    /// Whether this cell's item can be saved at all; the button still shows only on hover, selection or while saving.
+    var downloadAvailable = false { didSet { updateDownloadVisibility() } }
+    private var isHovered = false { didSet { updateDownloadVisibility() } }
+    private var hoverArea: NSTrackingArea?
     var isEmphasized = true { didSet { if isEmphasized != oldValue { needsDisplay = true } } }
     /// The picture's own size; only its proportions are used. nil while there is no picture.
     var imageSize: NSSize? { didSet { needsLayout = true; needsDisplay = true } }
@@ -144,9 +162,30 @@ final class ThumbnailCellView: NSView {
         addSubview(captionLabel)
         addSubview(titleLabel)
         addSubview(subtitleLabel)
+        downloadButton.target = self
+        downloadButton.action = #selector(downloadPressed)
+        downloadButton.isHidden = true
+        addSubview(downloadButton)   // last, so it sits over the artwork and the caption badge
     }
 
     required init?(coder: NSCoder) { fatalError("Use programmatic initialization") }
+
+    @objc private func downloadPressed() { onDownload?() }
+
+    private func updateDownloadVisibility() {
+        downloadButton.isHidden = !(downloadAvailable && (isHovered || isSelected || downloadButton.isBusy))
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
 
     override var wantsUpdateLayer: Bool { true }
 
@@ -174,6 +213,12 @@ final class ThumbnailCellView: NSView {
             let height = min(area.height, fitted.height)
             captionLabel.frame = NSRect(x: area.minX, y: area.midY - height / 2, width: area.width, height: height)
         }
+        // Upper-right of the fitted picture, so it never floats in the margin above a wide print; a very narrow
+        // picture keeps it inside the well instead of colliding with the left edge.
+        let diameter = DownloadPillButton.diameter
+        let picture = imageHost.frame
+        let buttonX = picture.width < 44 ? well.maxX - diameter - 6 : picture.maxX - diameter - 6
+        downloadButton.frame = NSRect(x: buttonX, y: picture.minY + 6, width: diameter, height: diameter)
         let inset = WallpaperCollectionViewItem.ringInset
         let lineWidth = max(0, bounds.width - 2 * inset)
         titleLabel.frame = NSRect(x: inset, y: well.maxY + 8, width: lineWidth, height: 16)

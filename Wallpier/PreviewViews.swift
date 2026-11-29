@@ -68,6 +68,20 @@ final class DesktopPreviewView: NSView {
         unavailableLabel.sizeToFit()
         unavailableLabel.setFrameOrigin(NSPoint(x: (stage.midX - unavailableLabel.frame.width / 2).rounded(),
                                                 y: (stage.midY - unavailableLabel.frame.height / 2).rounded()))
+        // The save control rides the desktop's own upper-right corner, so it stays put as the window resizes.
+        if let accessory = cornerAccessory {
+            let size = accessory.frame.size
+            accessory.setFrameOrigin(NSPoint(x: stage.maxX - size.width - 10, y: stage.maxY - size.height - 10))
+        }
+    }
+
+    /// A control drawn over the stage's upper-right corner, above the picture.
+    var cornerAccessory: NSView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let cornerAccessory { addSubview(cornerAccessory) }
+            needsLayout = true
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("Use programmatic initialization") }
