@@ -95,13 +95,13 @@ actor WallpaperHistoryStore {
     private func preserve(_ source: URL) throws -> URL {
         let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0, Int64(size) <= limit else { throw CocoaError(.fileWriteOutOfSpace) }
-        let hash = try contentHash(source)
+        let hash = try Self.sha256(of: source)
         let ext = source.pathExtension.lowercased()
         let suffix = ext.isEmpty ? "img" : ext
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         var destination = root.appendingPathComponent("rollback-\(hash).\(suffix)")
         if files.fileExists(atPath: destination.path) {
-            if Self.validImage(destination), try contentHash(destination) == hash { return destination }
+            if Self.validImage(destination), try Self.sha256(of: destination) == hash { return destination }
             destination = root.appendingPathComponent("rollback-\(hash)-\(UUID()).\(suffix)")
         }
         let bytes = try ownedBytes()
@@ -112,7 +112,7 @@ actor WallpaperHistoryStore {
             // A source modified while copying must not produce a mislabeled snapshot.
             let copiedSize = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard bytes + Int64(copiedSize) <= limit else { throw CocoaError(.fileWriteOutOfSpace) }
-            guard Self.validImage(destination), try contentHash(destination) == hash else { throw CocoaError(.fileReadCorruptFile) }
+            guard Self.validImage(destination), try Self.sha256(of: destination) == hash else { throw CocoaError(.fileReadCorruptFile) }
             return destination
         } catch {
             // This fresh, unique destination has never been referenced by a desktop/history.
@@ -131,7 +131,8 @@ actor WallpaperHistoryStore {
         }
     }
 
-    private func contentHash(_ url: URL) throws -> String {
+    /// Chunked, cancellable SHA-256 of a file, lowercase hex. Also checks pinned catalog originals.
+    static func sha256(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var digest = SHA256()

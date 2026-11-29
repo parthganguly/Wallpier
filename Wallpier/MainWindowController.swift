@@ -1107,10 +1107,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func configureSearchField() {
         searchField.placeholderString = state.discoverProvider.filtersPublishedCatalog
-            ? "Filter \(discoverName) wallpapers" : "Search \(discoverName)"
+            ? (state.discoverProvider == .portfolios ? "Search reviewed artist works" : "Filter \(discoverName) wallpapers")
+            : "Search \(discoverName)"
         switch state.discoverProvider {
         case .wallhaven: searchField.setAccessibilityHelp("Searches safe-for-work wallpapers on Wallhaven")
         case .openverse: searchField.setAccessibilityHelp("Searches openly licensed Wikimedia Commons images on Openverse")
+        case .portfolios: searchField.setAccessibilityHelp("Searches Wallpier’s reviewed collection of openly licensed illustrations and game scenes")
         case .cma: searchField.setAccessibilityHelp("Searches open-access works at the Cleveland Museum of Art")
         default: searchField.setAccessibilityHelp(searchField.placeholderString)
         }
@@ -1462,7 +1464,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private var pivotCreator: CatalogCreator? {
         guard creatorLevel == nil, let reference = selectedReference, !reference.isBrowseOnly else { return nil }
         if let cma = reference.cmaPivot { return CatalogCreator(id: String(cma.id), name: cma.name) }
-        guard reference.provider == .met || reference.provider == .wellcome,
+        guard let provider = reference.provider, [.met, .wellcome, .portfolios].contains(provider),
               let creator = reference.catalog?.creator, !creator.id.isEmpty,
               !DisplayText.clean(creator.name).isEmpty else { return nil }
         return CatalogCreator(id: creator.id, name: DisplayText.creator(creator.name))
@@ -1502,8 +1504,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         isViewerVisible = false
         // The results beneath must not change while the creator view covers them.
         searchTask?.cancel(); searchGeneration = UUID(); searchTask = nil; isSearching = false; pendingAdvance = nil
+        let destination = provider == .portfolios ? PortfolioCatalogAdapter.artistURL(for: anchor.wallpaperID) : browsableSourceURL(anchor)
         var level = CreatorLevel(originKey: originKey, provider: provider, creatorID: id, name: name, anchorIdentity: anchor.identityKey,
-                                 anchorPageURL: browsableSourceURL(anchor), parentScrollY: galleryScroll.contentView.bounds.origin.y)
+                                 anchorPageURL: destination, parentScrollY: galleryScroll.contentView.bounds.origin.y)
         level.anchorTitle = anchor.displayTitle
         level.originName = currentOriginName
         if let cached = creatorCache[level.cacheKey] { apply(cached, to: &level) }
@@ -1519,7 +1522,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func apply(_ page: CreatorSearchResult, to level: inout CreatorLevel) {
         level.name = page.name
-        level.results = page.works.filter { $0.identityKey != level.anchorIdentity }
+        level.results = level.provider == .portfolios ? page.works : page.works.filter { $0.identityKey != level.anchorIdentity }
         level.matchTotal = page.matchTotal
         level.returnedCount = page.returnedCount
         level.phase = .loaded
@@ -1654,10 +1657,16 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         creatorStatusLabel.toolTip = status.isEmpty ? nil : status
         creatorStatusLabel.isHidden = status.isEmpty
         creatorSeparatorLabel.isHidden = status.isEmpty
-        let starting = level.anchorTitle.isEmpty ? "the starting work" : "“\(level.anchorTitle)”"
-        creatorLinkButton.title = "View \(starting) on \(level.provider.displayName) ↗"
-        creatorLinkButton.toolTip = "Open \(starting) on \(level.provider.displayName)"
-        creatorLinkButton.setAccessibilityLabel("View \(starting) on \(level.provider.displayName)")
+        if level.provider == .portfolios {
+            creatorLinkButton.title = "Open Artist Portfolio ↗"
+            creatorLinkButton.toolTip = "Open \(level.name)’s portfolio"
+            creatorLinkButton.setAccessibilityLabel("Open \(level.name)’s portfolio")
+        } else {
+            let starting = level.anchorTitle.isEmpty ? "the starting work" : "“\(level.anchorTitle)”"
+            creatorLinkButton.title = "View \(starting) on \(level.provider.displayName) ↗"
+            creatorLinkButton.toolTip = "Open \(starting) on \(level.provider.displayName)"
+            creatorLinkButton.setAccessibilityLabel("View \(starting) on \(level.provider.displayName)")
+        }
         creatorLinkButton.isHidden = level.anchorPageURL == nil
     }
 
@@ -2581,10 +2590,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         func catalog(_ id: RemoteProviderID, _ symbol: String) -> SidebarNode {
             SidebarNode(.catalog(id), title: id.displayName, symbolName: symbol)
         }
-        // All nine sources, each in exactly one group.
+        // All ten sources, each in exactly one group.
         let wallpapers = [
             SidebarNode(.discover, title: RemoteProviderID.wallhaven.displayName, symbolName: "globe"),
-            catalog(.plasma, "desktopcomputer"), catalog(.pepper, "paintbrush")
+            catalog(.plasma, "desktopcomputer"), catalog(.pepper, "paintbrush"), catalog(.portfolios, "person.crop.square")
         ]
         let museums = [
             SidebarNode(.cma, title: RemoteProviderID.cma.displayName, symbolName: "building.columns"),
@@ -3110,8 +3119,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
         viewOnMuseumButton.isHidden = selectedReference?.isBrowseOnly != true
         if let reference = selectedReference, reference.isBrowseOnly {
-            viewOnMuseumButton.setAccessibilityLabel("View on \(reference.providerName)")
-            viewOnMuseumButton.toolTip = "View on \(reference.providerName)"   // The label truncates in a narrow dock.
+            let action = reference.provider == .portfolios ? "Open Original on Artist Site" : "View on \(reference.providerName)"
+            viewOnMuseumButton.setAccessibilityLabel(action)
+            viewOnMuseumButton.toolTip = action
         }
         updateDockShortcutsForWidth()
         favoriteButton.isHidden = selectedReference == nil || selectedReference?.isBrowseOnly == true

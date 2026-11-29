@@ -38,6 +38,12 @@ protocol CatalogAdapter {
     func refresh(_ reference: WallpaperReference, transport: CatalogTransport) async throws -> WallpaperReference
     func allowsMedia(_ url: URL, id: String, original: Bool) -> Bool
     func allowsPage(_ url: URL, id: String) -> Bool
+    /// A reviewed digest the downloaded original must match; nil for sources that don't pin bytes.
+    func expectedSHA256(for id: String) -> String?
+}
+
+extension CatalogAdapter {
+    func expectedSHA256(for id: String) -> String? { nil }
 }
 
 enum CatalogURL {
@@ -133,7 +139,7 @@ final class CatalogLibrary {
     private static let adapters: [RemoteProviderID: any CatalogAdapter] = {
         let sources: [any CatalogAdapter] = [
             MetCatalogAdapter(), WellcomeCatalogAdapter(), NASACatalogAdapter(),
-            PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter()
+            PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter()
         ]
         return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
     }()
@@ -156,10 +162,13 @@ final class CatalogLibrary {
     }
 
     func checkedReference(for reference: WallpaperReference) async throws -> WallpaperReference {
-        if let restriction = reference.useRestriction { throw restriction }
         guard let provider = reference.provider, let adapter = Self.adapters[provider], let transport = transports[provider] else {
             throw RemoteProviderError.unsupportedProvider
         }
+        if provider == .portfolios, adapter.expectedSHA256(for: reference.wallpaperID) == nil {
+            throw RemoteProviderError.catalogOriginalIneligible
+        }
+        if let restriction = reference.useRestriction { throw restriction }
         do {
             var current = try await adapter.refresh(reference, transport: transport)
             guard current.identityKey == reference.identityKey, current.useRestriction == nil else {
@@ -174,7 +183,8 @@ final class CatalogLibrary {
 
     func downloadOriginal(for currentReference: WallpaperReference) async throws -> (file: URL, reference: WallpaperReference) {
         var current = currentReference
-        guard let provider = current.provider, let transport = transports[provider], Self.canUse(current) else {
+        guard let provider = current.provider, let adapter = Self.adapters[provider], let transport = transports[provider],
+              Self.canUse(current) else {
             throw RemoteProviderError.catalogOriginalIneligible
         }
         let (file, response) = try await transport.download(from: current.originalURL, maximumBytes: Self.maximumOriginalBytes,
@@ -184,6 +194,8 @@ final class CatalogLibrary {
             let mime = response.mimeType?.lowercased()
             guard let image = Self.inspect(file), mime == image.mime || mime == "application/octet-stream",
                   Self.matches(image.width, image.height, reference: current) else { throw RemoteProviderError.mediaRejected }
+            if let pinned = adapter.expectedSHA256(for: current.wallpaperID),
+               try WallpaperHistoryStore.sha256(of: file) != pinned { throw RemoteProviderError.mediaRejected }
             current.width = image.width
             current.height = image.height
             return (file, current)
@@ -198,8 +210,11 @@ final class CatalogLibrary {
     }
 
     static func isFaithfulOriginal(_ url: URL, reference: WallpaperReference) -> Bool {
-        guard let image = inspect(url) else { return false }
-        return matches(image.width, image.height, reference: reference)
+        guard let image = inspect(url), matches(image.width, image.height, reference: reference) else { return false }
+        if let provider = reference.provider, let pinned = adapters[provider]?.expectedSHA256(for: reference.wallpaperID) {
+            return (try? WallpaperHistoryStore.sha256(of: url)) == pinned
+        }
+        return true
     }
 
     static func thumbnail(for reference: WallpaperReference, large: Bool) -> URL? {

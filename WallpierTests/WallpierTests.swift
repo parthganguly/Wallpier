@@ -1155,7 +1155,7 @@ extension WallpierTests {
             "Library", "Favorites", "Folder", "Collections", "Evening Light", "Quiet Mornings",
             "Museums & Archives", "Cleveland Museum of Art", "The Met", "Wellcome Collection",
             "Photography & Space", "Openverse", "iNaturalist", "NASA Images",
-            "Wallpapers & Digital", "Wallhaven", "KDE Plasma", "Pepper&Carrot"
+            "Wallpapers & Digital", "Wallhaven", "KDE Plasma", "Pepper&Carrot", "Artist Portfolios"
         ])
         XCTAssertEqual(row("Favorites")?.count, 6)
         XCTAssertEqual(row("Evening Light")?.count, 5)
@@ -7806,7 +7806,7 @@ extension WallpierTests {
         XCTAssertEqual(creator.keyEquivalent, ""); XCTAssertEqual(creator.action, #selector(MainWindowController.showCreator(_:)))
         let view = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "View")?.submenu)
         let sources = try XCTUnwrap(view.item(withTitle: "Discover Sources")?.submenu)
-        XCTAssertEqual(sources.items.filter { $0.action != nil }.count, 9, "All nine sources are listed")
+        XCTAssertEqual(sources.items.filter { $0.action != nil }.count, 10, "All nine original sources and Artist Portfolios are listed")
         let museum = try XCTUnwrap(sources.item(withTitle: "Cleveland Museum of Art"))
         XCTAssertEqual(museum.keyEquivalent, ""); XCTAssertEqual(museum.action, #selector(MainWindowController.showCMA(_:)))
         // The pivot's title follows the selection; it is enabled only when there is something to open.
