@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 enum WallhavenEndpoint {
     private static let baseURL = URL(string: "https://wallhaven.cc/api/v1")!
@@ -134,6 +135,65 @@ actor WallhavenProvider: RemoteWallpaperProvider {
         return temporaryURL
     }
 
+    func checkedExportOriginal(for snapshot: WallpaperReference) async throws -> WallhavenExportOriginal {
+        let id = snapshot.wallpaperID
+        guard snapshot.providerIdentifier == identifier, (6...8).contains(id.utf8.count),
+              id.utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) }) else {
+            throw RemoteProviderError.untrustedURL
+        }
+        try checkBackoff(.api)
+        let url = WallhavenEndpoint.detailsURL(id: id)
+        var fresh = request(url: url)
+        fresh.cachePolicy = .reloadIgnoringLocalCacheData
+        fresh.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        let (file, response) = try await client.boundedDownload(for: fresh, maximumBytes: 1_000_000, maximumRedirects: 0)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Task.checkCancellation()
+        guard response.url == url else { throw RemoteProviderError.untrustedURL }
+        if response.statusCode == 401 { throw RemoteProviderError.originalUnavailable }
+        try validate(response)
+        guard let payload = try? decoder.decode(WallhavenDetailResponse.self, from: Data(contentsOf: file)) else {
+            throw RemoteProviderError.invalidData
+        }
+        let listing = payload.data
+        guard listing.id == id, listing.url.absoluteString == "https://wallhaven.cc/w/\(id)" else {
+            throw RemoteProviderError.untrustedURL
+        }
+        guard listing.purity == "sfw" else { throw WallhavenExportOriginal.Restricted() }
+        guard let format = WallhavenExportOriginal.Format(mime: listing.fileType), let byteCount = listing.fileSize,
+              byteCount > 0, (1...16_384).contains(listing.dimensionX), (1...16_384).contains(listing.dimensionY),
+              listing.dimensionX * listing.dimensionY <= CatalogLibrary.maximumImagePixels else {
+            throw RemoteProviderError.invalidData
+        }
+        guard byteCount <= WallhavenExportOriginal.maximumBytes else { throw RemoteProviderError.originalTooLarge }
+        let fullPath = "https://w.wallhaven.cc/full/\(id.prefix(2))/wallhaven-\(id).\(format.rawValue)"
+        guard listing.path.absoluteString == fullPath else { throw RemoteProviderError.untrustedURL }
+        var reference = try listing.reference(providerIdentifier: identifier)
+        reference.cachedLocalPath = snapshot.originalURL == reference.originalURL ? snapshot.cachedLocalPath : nil
+        return WallhavenExportOriginal(reference: reference, format: format, byteCount: byteCount)
+    }
+
+    func downloadExportOriginal(_ original: WallhavenExportOriginal) async throws -> URL {
+        try checkBackoff(.originals)
+        let url = original.reference.originalURL
+        var originalRequest = request(url: url)
+        originalRequest.setValue(original.format.mime, forHTTPHeaderField: "Accept")
+        let (file, response) = try await client.boundedDownload(for: originalRequest, maximumBytes: original.byteCount,
+                                                                maximumRedirects: 0)
+        do {
+            try Task.checkCancellation()
+            guard response.url == url else { throw RemoteProviderError.untrustedURL }
+            try validate(response, origin: .originals)
+            guard response.mimeType?.lowercased() == original.format.mime, original.accepts(file) else {
+                throw RemoteProviderError.invalidData
+            }
+            return file
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
+    }
+
     private func request(url: URL) -> URLRequest {
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
@@ -195,6 +255,39 @@ actor WallhavenProvider: RemoteWallpaperProvider {
     }
 }
 
+struct WallhavenExportOriginal {
+    static let maximumBytes: Int64 = 40 * 1_024 * 1_024
+    let reference: WallpaperReference
+    fileprivate let format: Format
+    fileprivate let byteCount: Int64
+
+    struct Restricted: LocalizedError {
+        var errorDescription: String? { "Only SFW Wallhaven images can be downloaded." }
+    }
+
+    fileprivate enum Format: String, Sendable {
+        case jpg, png
+
+        init?(mime: String?) {
+            switch mime {
+            case "image/jpeg": self = .jpg
+            case "image/png": self = .png
+            default: return nil
+            }
+        }
+
+        var mime: String { self == .jpg ? "image/jpeg" : "image/png" }
+        var type: String { self == .jpg ? "public.jpeg" : "public.png" }
+    }
+
+    func accepts(_ file: URL) -> Bool {
+        guard let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, Int64(size) == byteCount,
+              let source = CGImageSourceCreateWithURL(file as CFURL, nil), CGImageSourceGetCount(source) == 1,
+              (CGImageSourceGetType(source) as String?) == format.type else { return false }
+        return OpenverseProvider.isFaithfulOriginal(at: file, for: reference)
+    }
+}
+
 private struct WallhavenSearchResponse: Decodable {
     let data: [WallhavenListing]
     let meta: Meta
@@ -228,6 +321,9 @@ private struct WallhavenListing: Decodable {
     let thumbs: Thumbnails
     let uploader: Uploader?
     let tags: [Tag]?
+    let purity: String?
+    let fileType: String?
+    let fileSize: Int64?
 
     struct Thumbnails: Decodable {
         let large: URL
@@ -244,9 +340,11 @@ private struct WallhavenListing: Decodable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, url, path, thumbs, uploader, tags
+        case id, url, path, thumbs, uploader, tags, purity
         case dimensionX = "dimension_x"
         case dimensionY = "dimension_y"
+        case fileType = "file_type"
+        case fileSize = "file_size"
     }
 
     func reference(providerIdentifier: String) throws -> WallpaperReference {

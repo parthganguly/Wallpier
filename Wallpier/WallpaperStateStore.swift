@@ -3,7 +3,7 @@ import os.log
 
 final class WallpaperStateStore {
     private let fileManager: FileManager
-    private let stateURL: URL
+    let stateURL: URL
     private let logger = Logger(subsystem: "com.parth.Wallpier", category: "State")
 
     init(fileManager: FileManager = .default, stateURL: URL? = nil) {

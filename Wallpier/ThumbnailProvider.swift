@@ -3,6 +3,26 @@ import ImageIO
 import os.log
 
 final class ThumbnailProvider {
+    private final class ThumbnailOperation: BlockOperation, @unchecked Sendable {
+        private let cancellationLock = NSLock()
+        private var requested = false
+
+        var deliveryWasCancelled: Bool {
+            cancellationLock.lock()
+            defer { cancellationLock.unlock() }
+            return requested
+        }
+
+        override func cancel() {
+            // The decode can finish while delivery is still queued on main.
+            // Foundation ignores cancel() once the operation has finished.
+            cancellationLock.lock()
+            requested = true
+            cancellationLock.unlock()
+            super.cancel()
+        }
+    }
+
     private let cache = NSCache<NSString, NSImage>()
     private let queue: OperationQueue = {
         let queue = OperationQueue()
@@ -38,20 +58,20 @@ final class ThumbnailProvider {
         }
 
         let requestGeneration = generation
-        let operation = BlockOperation()
+        let operation = ThumbnailOperation()
         operation.addExecutionBlock { [weak self, weak operation] in
-            guard let self, let operation, !operation.isCancelled else { return }
+            guard let self, let operation, !operation.deliveryWasCancelled else { return }
             let image = autoreleasepool {
                 Self.makeThumbnail(for: url, maximumPixelSize: maximumPixelSize)
             }
-            guard !operation.isCancelled else { return }
+            guard !operation.deliveryWasCancelled else { return }
 
             if image == nil {
                 self.logger.error("Could not create thumbnail for \(url.lastPathComponent, privacy: .public)")
             }
 
             OperationQueue.main.addOperation { [weak self] in
-                guard let self, !operation.isCancelled, self.generation == requestGeneration else { return }
+                guard let self, !operation.deliveryWasCancelled, self.generation == requestGeneration else { return }
                 if let image {
                     let cost = Int(image.size.width * image.size.height * 4)
                     self.cache.setObject(image, forKey: key, cost: cost)
