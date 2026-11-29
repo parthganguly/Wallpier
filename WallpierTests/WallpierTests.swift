@@ -8393,12 +8393,12 @@ extension WallpierTests {
     func testRestrictedWorksNeverReachThePanelOrNetwork() async throws {
         let wallhaven = remoteReference(id: "cccccc")
         XCTAssertNil(wallhaven.exportRestriction, "Wallhaven refreshes the live record when the control is used")
-        var plasma = remoteReference(id: "PastelHills")
-        plasma.providerIdentifier = "plasma"
-        plasma.originalURL = URL(string: "https://raw.githubusercontent.com/KDE/plasma-workspace-wallpapers/333c72796f9d9306f51bfb16088ad4e986e76e45/PastelHills/contents/images/3200x2000.jpg")!
-        plasma.catalog = CatalogRecord(credit: "Test")
-        plasma.license = "GPL"
-        plasma.licenseVersion = "3.0"
+        let plasmaURL = URL(string: "https://raw.githubusercontent.com/KDE/plasma-workspace-wallpapers/333c72796f9d9306f51bfb16088ad4e986e76e45/PastelHills/contents/images/3200x2000.jpg")!
+        let plasma = WallpaperReference(providerIdentifier: "plasma", wallpaperID: "PastelHills",
+                                        sourcePageURL: wallhaven.sourcePageURL, originalURL: plasmaURL,
+                                        previewURL: plasmaURL, thumbnailURL: plasmaURL, width: 3200, height: 2000,
+                                        uploader: nil, tags: [], cachedLocalPath: nil, license: "GPL",
+                                        licenseVersion: "3.0", catalog: CatalogRecord(credit: "Test"))
         var unconfirmed = openverseReference(63); unconfirmed.licenseURL = nil
         XCTAssertNil(plasma.useRestriction, "Set is unchanged")
         XCTAssertEqual(plasma.exportRestriction, .exportRightsUnverified)
