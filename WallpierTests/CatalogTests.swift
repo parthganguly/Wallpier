@@ -231,8 +231,8 @@ extension WallpierTests {
         do { _ = try await library.downloadOriginal(for: libbie); XCTFail("browse-only work must not download") }
         catch { XCTAssertEqual(error as? RemoteProviderError, .catalogOriginalIneligible) }
 
-        let weand = try XCTUnwrap(try await library.search(.portfolios, query: CatalogSearchOptions(query: "Adventurers"), page: 1)
-            .wallpapers.first)
+        let fantasy = try await library.search(.portfolios, query: CatalogSearchOptions(query: "Adventurers"), page: 1)
+        let weand = try XCTUnwrap(fantasy.wallpapers.first)
         XCTAssertEqual(weand.displayCreator, "Albert Weand")
         XCTAssertEqual(weand.catalog?.credit, "Albert Weand · commission and creative input by Offirmo")
         let creator = try XCTUnwrap(weand.catalog?.creator)
@@ -268,6 +268,8 @@ extension WallpierTests {
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         let client = RecordingDownloadClient(body: png as Data, mime: "image/png")
         let reference = PortfolioCatalogAdapter.reference(for: record)
+        try (png as Data).write(to: file)
+        XCTAssertFalse(CatalogLibrary.isFaithfulOriginal(file, reference: reference), "The cache also requires the pinned bytes")
         do {
             _ = try await CatalogLibrary(client: client).downloadOriginal(for: reference)
             XCTFail("changed bytes must be rejected")
@@ -306,7 +308,7 @@ extension WallpierTests {
         XCTAssertEqual(gone.useRestriction, .catalogBrowseOnly)
         XCTAssertNil(gone.galleryThumbnailURL(large: false))
         do { _ = try await CatalogLibrary(client: CatalogFixtureClient()).checkedReference(for: gone); XCTFail("expected a refusal") }
-        catch { XCTAssertEqual(error as? RemoteProviderError, .catalogBrowseOnly) }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .catalogOriginalIneligible) }
         do {
             _ = try await PortfolioCatalogAdapter().refresh(gone, transport: CatalogTransport(hosts: [], client: CatalogFixtureClient()))
             XCTFail("expected a refusal")
