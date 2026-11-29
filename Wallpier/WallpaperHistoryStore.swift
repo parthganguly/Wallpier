@@ -8,7 +8,7 @@ import os.log
 /// the saved assignments and bounded history reference, so this never grows into a second cache.
 actor WallpaperHistoryStore {
     static let maximumSizeBytes: Int64 = 250 * 1_024 * 1_024
-    private let root: URL
+    nonisolated let root: URL
     private let limit: Int64
     private let files = FileManager()
     private let logger = Logger(subsystem: "com.parth.Wallpier", category: "History")

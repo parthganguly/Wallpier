@@ -4,6 +4,49 @@ import XCTest
 @testable import Wallpier
 
 extension WallpierTests {
+    func testWallhavenExportRechecksExactSFWRenditionAndFile() async throws {
+        let id = "9oe8yd"
+        let page = try XCTUnwrap(URL(string: "https://wallhaven.cc/w/\(id)"))
+        let original = try XCTUnwrap(URL(string: "https://w.wallhaven.cc/full/9o/wallhaven-\(id).png"))
+        let preview = try XCTUnwrap(URL(string: "https://th.wallhaven.cc/lg/9o/\(id).jpg"))
+        let snapshot = WallpaperReference(providerIdentifier: "wallhaven", wallpaperID: id, sourcePageURL: page,
+                                          originalURL: original, previewURL: preview, thumbnailURL: preview,
+                                          width: 2, height: 1, uploader: nil, tags: [], cachedLocalPath: nil)
+        let image = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA0PAfAAgAAn+cRUBOAAAAAElFTkSuQmCC"))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try image.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        func provider(purity: String = "sfw", path: URL? = nil, mime: String = "image/png", width: Int = 2,
+                      pageURL: URL? = nil, finalURL: URL? = nil) throws -> WallhavenProvider {
+            let data: [String: Any] = ["id": id, "url": (pageURL ?? page).absoluteString, "path": (path ?? original).absoluteString,
+                                       "purity": purity, "file_type": mime, "file_size": image.count,
+                                       "dimension_x": width, "dimension_y": 1,
+                                       "thumbs": ["large": preview.absoluteString, "small": preview.absoluteString]]
+            let payload = try JSONSerialization.data(withJSONObject: ["data": data])
+            return WallhavenProvider(client: CatalogFixtureClient(body: payload, finalURL: finalURL))
+        }
+        let matching = try await provider().checkedExportOriginal(for: snapshot)
+        XCTAssertEqual(matching.reference.identityKey, snapshot.identityKey)
+        XCTAssertTrue(matching.accepts(file))
+        let differentDimensions = try await provider(width: 3).checkedExportOriginal(for: snapshot)
+        XCTAssertFalse(differentDimensions.accepts(file))
+
+        let wrongHost = try XCTUnwrap(URL(string: "https://example.org/full/9o/wallhaven-\(id).png"))
+        let wrongPrefix = try XCTUnwrap(URL(string: "https://w.wallhaven.cc/full/aa/wallhaven-\(id).png"))
+        let rejected = try [provider(purity: "sketchy"), provider(path: wrongHost), provider(path: wrongPrefix),
+                            provider(path: preview), provider(mime: "image/jpeg"), provider(pageURL: wrongHost),
+                            provider(finalURL: wrongHost)]
+        for service in rejected {
+            do {
+                _ = try await service.checkedExportOriginal(for: snapshot)
+                XCTFail("Unverified Wallhaven records must not authorize export")
+            } catch {
+                XCTAssertNotNil(error as? LocalizedError)
+            }
+        }
+    }
+
     func testCatalogMetRejectsBlankImagesAndAmbiguousCreators() throws {
         func record(publicDomain: Bool = true, original: String, creatorID: Int = 161947,
                     displayName: String = "Vincent van Gogh") throws -> MetCatalogAdapter.MetObject {

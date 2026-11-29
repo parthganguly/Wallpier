@@ -388,3 +388,80 @@ final class EmptyStateView: NSView {
         isHidden = false
     }
 }
+
+/// The compact save-a-copy control drawn over artwork, in the gallery's cells and on the desktop preview. It sits on
+/// arbitrary pixels, so it keeps a fixed dark scrim with a white symbol in every appearance. While its item is being
+/// saved it shows a spinner, which becomes a cancel mark under the pointer.
+final class DownloadPillButton: NSButton {
+    static let diameter: CGFloat = 24
+    private let spinner = NSProgressIndicator()
+    private var tracking: NSTrackingArea?
+    private(set) var isHovered = false
+    /// What the button does while idle, for the tooltip and VoiceOver; the busy state always says Cancel Download.
+    var idleLabel = "Download original" { didSet { refresh() } }
+    var idleToolTip = "Download Original… (⇧⌘S)" { didSet { refresh() } }
+    var idleHelp = "Saves the full-resolution original to a folder you choose." { didSet { refresh() } }
+    var isBusy = false { didSet { if isBusy != oldValue { refresh() } } }
+    override var isHighlighted: Bool { didSet { refresh() } }
+    override var isEnabled: Bool { didSet { alphaValue = isEnabled ? 1 : 0.45 } }
+    override var intrinsicContentSize: NSSize { NSSize(width: Self.diameter, height: Self.diameter) }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isBordered = false
+        imagePosition = .imageOnly
+        imageScaling = .scaleNone
+        wantsLayer = true
+        layer?.cornerRadius = Self.diameter / 2
+        focusRingType = .exterior
+        symbolConfiguration = .init(pointSize: 12, weight: .medium)
+        contentTintColor = .white
+        spinner.style = .spinning
+        spinner.controlSize = .mini
+        spinner.isDisplayedWhenStopped = false
+        spinner.appearance = NSAppearance(named: .darkAqua)   // white on the scrim
+        spinner.frame = NSRect(x: (Self.diameter - 14) / 2, y: (Self.diameter - 14) / 2, width: 14, height: 14)
+        addSubview(spinner)
+        setFrameSize(intrinsicContentSize)
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use programmatic initialization") }
+
+    override func drawFocusRingMask() { NSBezierPath(ovalIn: bounds).fill() }
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true; refresh() }
+    override func mouseExited(with event: NSEvent) { isHovered = false; refresh() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refresh()
+    }
+
+    /// Shown at once, never faded: the pointer, selection or a running save decides, not a timer.
+    func refresh() {
+        let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let alpha: CGFloat = isHighlighted ? 0.94 : isHovered ? 0.86 : contrast ? 0.90 : 0.72
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer?.backgroundColor = NSColor(white: contrast ? 0.05 : 0.08, alpha: alpha).cgColor
+        layer?.borderWidth = contrast ? 1 : 0
+        layer?.borderColor = NSColor(red: 1, green: 0.988, blue: 0.961, alpha: 0.45).cgColor
+        CATransaction.commit()
+        let cancelling = isBusy && isHovered
+        let symbol = cancelling ? "xmark" : "arrow.down.to.line"
+        image = isBusy && !cancelling ? nil : NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        if isBusy && !cancelling { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        toolTip = isBusy ? "Cancel Download" : idleToolTip
+        setAccessibilityLabel(isBusy ? "Cancel download" : idleLabel)
+        setAccessibilityHelp(isBusy ? nil : idleHelp)
+    }
+}

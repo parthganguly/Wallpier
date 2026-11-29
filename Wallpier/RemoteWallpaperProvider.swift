@@ -40,6 +40,8 @@ enum RemoteProviderError: Error, Equatable, LocalizedError {
     case mediaRejected
     /// The download exceeded Wallpier's hard size cap and was stopped.
     case originalTooLarge
+    /// Saving a copy is held back for a source whose reuse terms Wallpier hasn't verified; Set is unaffected.
+    case exportRightsUnverified
 
     /// The longest wait a Wallhaven throttle header may ask for; longer, non-finite or negative values are malformed.
     static let maximumRetryDelay: TimeInterval = 3600
@@ -84,6 +86,8 @@ enum RemoteProviderError: Error, Equatable, LocalizedError {
             return "The downloaded image didn’t match the museum’s record, so it wasn’t used."
         case .originalTooLarge:
             return "The download was larger than Wallpier allows, so it was stopped."
+        case .exportRightsUnverified:
+            return "Direct download isn’t available under this work’s reported license. View it on KDE Plasma."
         }
     }
 }

@@ -365,6 +365,31 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
     }
 }
 
+extension WallpaperReference {
+    var exportRestriction: RemoteProviderError? {
+        if let restriction = useRestriction { return restriction }
+        guard provider == .plasma else { return nil }
+        let openlyLicensed = ["CC BY 4.0", "CC BY-SA 4.0", "CC0 1.0"].contains(licenseDescription ?? "")
+        return openlyLicensed ? nil : .exportRightsUnverified
+    }
+
+    /// The author for a saved copy's metadata. Wallhaven's `uploader` is who posted the image, not who made it, so it
+    /// is never used; NASA only when the record carries a credit that the NASA adapter itself qualified.
+    var exportCredit: String? {
+        let credit: String?
+        switch provider {
+        case .wallhaven?, nil: credit = nil
+        case .cma?: credit = cmaCreditName
+        case .nasa?:
+            let line = catalog?.credit?.components(separatedBy: " · ").first
+            credit = line.flatMap { NASACatalogAdapter.isNASACredit($0) ? $0 : nil }
+        default: credit = catalog?.credit ?? displayCreator
+        }
+        guard let credit, !credit.isEmpty, credit != "Unattributed" else { return nil }
+        return credit
+    }
+}
+
 /// How faithfully the desktop preview's image represents the original; a better one may replace a
 /// worse one for the same wallpaper, never the reverse.
 enum PreviewFidelity: Int, Comparable {

@@ -8239,3 +8239,347 @@ extension WallpierTests {
         XCTAssertTrue(failures.isEmpty, failures.joined(separator: "\n"))
     }
 }
+
+// MARK: - Issue #14: saving a copy of an original
+//
+// Deterministic and offline: fake networks, temporary folders, and a stand-in for the Save panel. A copy never
+// touches the cache, the history, the saved state or the source file.
+
+private final class ExportPicks {
+    var names: [String] = []
+    var cancelNext = false
+}
+
+extension WallpierTests {
+    @MainActor
+    private func exportHarness(_ references: [WallpaperReference]) throws -> (harness: SetAuditHarness, out: URL, picks: ExportPicks) {
+        let root = try historyTestFolder()
+        let appRoot = root.appendingPathComponent("App", isDirectory: true)
+        try FileManager.default.createDirectory(at: appRoot, withIntermediateDirectories: true)
+        let harness = SetAuditHarness(root: appRoot, references: references)
+        let out = root.appendingPathComponent("Out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let picks = ExportPicks()
+        harness.controller.exportDestinationForTesting = { name, _ in
+            picks.names.append(name)
+            if picks.cancelNext { picks.cancelNext = false; return nil }
+            return out.appendingPathComponent(name)
+        }
+        addTeardownBlock {
+            let tasks = await MainActor.run {
+                let tasks = [harness.controller.exportTask, harness.controller.downloadTask, harness.controller.searchTask].compactMap { $0 }
+                tasks.forEach { $0.cancel() }
+                harness.network.downloadGate.release(.failure(CancellationError()))
+                return tasks
+            }
+            for task in tasks { await task.value }
+            try FileManager.default.removeItem(at: root)
+        }
+        return (harness, out, picks)
+    }
+
+    private func extendedAttribute(_ name: String, at url: URL) -> Any? {
+        let size = getxattr(url.path, name, nil, 0, 0, XATTR_NOFOLLOW)
+        guard size > 0 else { return nil }
+        var data = Data(count: size)
+        let read = data.withUnsafeMutableBytes { getxattr(url.path, name, $0.baseAddress, size, 0, XATTR_NOFOLLOW) }
+        guard read == size else { return nil }
+        return try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+    }
+
+    private func listing(_ url: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).sorted()
+    }
+
+    /// A button on a gallery cell acts on that cell's item, whatever is selected; the file's type, name and labels come
+    /// from the validated bytes and the refreshed record; and nothing app-owned changes.
+    @MainActor
+    func testSavedCopyIsBoundToThePressedItemAndLeavesStateCacheAndHistoryUntouched() async throws {
+        let a = openverseReference(61), b = openverseReference(62)
+        let (h, out, picks) = try exportHarness([a, b])
+        let before = h.store.load()
+        XCTAssertEqual(h.controller.selectedIdentityForTesting, a.identityKey)
+        let bytes = Self.pngData(width: 32, height: 18)
+        try bytes.write(to: h.incoming)
+
+        h.controller.pressSaveButtonForTesting(identity: b.identityKey)
+        await fulfillment(of: [h.network.downloadGate.started], timeout: 5)
+        XCTAssertEqual(h.network.downloads, [b.originalURL], "The pressed item, not the selected one")
+        XCTAssertNil(h.controller.downloadTask, "Set's task is separate from the copy's")
+        h.network.downloadGate.release(.success(h.incoming))
+        try await finishAuditTask(h.controller.exportTask)
+
+        XCTAssertEqual(picks.names, ["Fixture 62.png"], "PNG bytes under a .jpg URL are named .png")
+        let saved = out.appendingPathComponent("Fixture 62.png")
+        XCTAssertEqual(try Data(contentsOf: saved), bytes)
+        XCTAssertEqual(h.controller.lastExportURL, saved)
+        XCTAssertEqual(listing(out), ["Fixture 62.png"], "No part file is left behind")
+        XCTAssertEqual(h.controller.selectedIdentityForTesting, a.identityKey, "Selection is unchanged")
+        XCTAssertTrue(h.controller.statusLabel.stringValue.hasPrefix("Saved “Fixture 62.png” to"), h.controller.statusLabel.stringValue)
+
+        let froms = try XCTUnwrap(extendedAttribute(OriginalExport.whereFromsKey, at: saved) as? [String])
+        XCTAssertEqual(froms.first, b.originalURL.absoluteString)
+        let record = try XCTUnwrap(extendedAttribute(OriginalExport.attributionKey, at: saved) as? [String: String])
+        XCTAssertEqual(record["title"], "Fixture 62")
+        XCTAssertEqual(record["credit"], "Fixture Photographer")
+        XCTAssertEqual(record["license"], "CC0 1.0")
+        XCTAssertEqual(record["source"], b.sourceDisplayName)
+
+        XCTAssertEqual(h.store.load(), before, "Saved state is unchanged")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: h.root.appendingPathComponent("Originals").path), "Nothing was installed in the cache")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: h.root.appendingPathComponent("Rollback").path), "Nothing was kept in history")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: h.incoming.path), "The temporary download is removed")
+        XCTAssertTrue(h.desktop.calls.isEmpty)
+    }
+
+    /// A valid cached original is copied from a clone: no request, and the cache entry, its date and the state stay as they were.
+    @MainActor
+    func testSavedCopyReusesTheCachedOriginalWithoutNetworkOrAnyChangeToTheCache() async throws {
+        let a = openverseReference(71)
+        let (h, out, _) = try exportHarness([a])
+        let before = h.store.load()
+        let cached = h.cached(a)
+        try FileManager.default.createDirectory(at: cached.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let bytes = Self.pngData(width: 32, height: 18)
+        try bytes.write(to: cached)
+        let old = Date(timeIntervalSince1970: 1_000_000)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: cached.path)
+        let cacheListing = listing(cached.deletingLastPathComponent())
+
+        h.controller.pressSaveButtonForTesting(identity: a.identityKey)
+        try await finishAuditTask(h.controller.exportTask)
+
+        XCTAssertTrue(h.network.downloads.isEmpty, "A validated cached original needs no request")
+        XCTAssertEqual(try Data(contentsOf: out.appendingPathComponent("Fixture 71.png")), bytes)
+        XCTAssertEqual(try Data(contentsOf: cached), bytes)
+        XCTAssertEqual(try cached.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, old, "Its LRU date is not touched")
+        XCTAssertEqual(listing(cached.deletingLastPathComponent()), cacheListing)
+        XCTAssertEqual(h.store.load(), before)
+        XCTAssertNil(h.store.load().favorites.first?.cachedLocalPath, "No saved path is recorded")
+    }
+
+    /// The cache actor's clone is a separate file: reading it changes nothing, and it is validated as a clone.
+    func testExportCloneReadsTheCacheWithoutTouchingItAndRejectsAFailedCheck() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("WallpierExportClone-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let reference = openverseReference(81)
+        let cache = RemoteWallpaperCache(rootURL: root)
+        let file = root.appendingPathComponent(RemoteWallpaperCache.filename(for: reference))
+        let bytes = Self.pngData(width: 32, height: 18)
+        try bytes.write(to: file)
+        let old = Date(timeIntervalSince1970: 2_000_000)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
+
+        let found = await cache.exportClone(for: reference) { OpenverseProvider.isFaithfulOriginal(at: $0, for: reference) }
+        let clone = try XCTUnwrap(found)
+        defer { try? FileManager.default.removeItem(at: clone) }
+        XCTAssertNotEqual(clone, file)
+        XCTAssertEqual(try Data(contentsOf: clone), bytes)
+        try Data("changed".utf8).write(to: clone)
+        XCTAssertEqual(try Data(contentsOf: file), bytes, "The clone is independent")
+        XCTAssertEqual(try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, old)
+        XCTAssertEqual(listing(root), [file.lastPathComponent])
+        let rejected = await cache.exportClone(for: reference) { _ in false }
+        XCTAssertNil(rejected, "A copy that fails the provider's check is never returned")
+        XCTAssertEqual(listing(root), [file.lastPathComponent])
+        // The Set path still touches the date, as before.
+        let setFile = try await cache.cachedURL(for: reference)
+        XCTAssertEqual(setFile, file)
+        let updated = try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+        XCTAssertNotEqual(try XCTUnwrap(updated), old)
+    }
+
+    /// A restricted work never opens the panel or reaches the network. Set remains available for GNU Plasma works.
+    @MainActor
+    func testRestrictedWorksNeverReachThePanelOrNetwork() async throws {
+        let wallhaven = remoteReference(id: "cccccc")
+        XCTAssertNil(wallhaven.exportRestriction, "Wallhaven refreshes the live record when the control is used")
+        let plasmaURL = URL(string: "https://raw.githubusercontent.com/KDE/plasma-workspace-wallpapers/333c72796f9d9306f51bfb16088ad4e986e76e45/PastelHills/contents/images/3200x2000.jpg")!
+        let plasma = WallpaperReference(providerIdentifier: "plasma", wallpaperID: "PastelHills",
+                                        sourcePageURL: wallhaven.sourcePageURL, originalURL: plasmaURL,
+                                        previewURL: plasmaURL, thumbnailURL: plasmaURL, width: 3200, height: 2000,
+                                        uploader: nil, tags: [], cachedLocalPath: nil, license: "GPL",
+                                        licenseVersion: "3.0", catalog: CatalogRecord(credit: "Test"))
+        var unconfirmed = openverseReference(63); unconfirmed.licenseURL = nil
+        XCTAssertNil(plasma.useRestriction, "Set is unchanged")
+        XCTAssertEqual(plasma.exportRestriction, .exportRightsUnverified)
+        XCTAssertEqual(unconfirmed.exportRestriction, .licenseNeedsReview)
+        let (h, out, picks) = try exportHarness([plasma, unconfirmed])
+
+        let controls = h.controller.exportButtonsForTesting
+        XCTAssertFalse(controls.dock.isEnabled); XCTAssertFalse(controls.stage.isEnabled)
+        XCTAssertTrue(controls.dock.toolTip?.contains("Open on KDE Plasma") == true)
+        for (reference, reason) in [(plasma, "Open on KDE Plasma"), (unconfirmed, "Review the original source before downloading")] {
+            XCTAssertTrue(h.controller.exportDisabledReasonForTesting(identity: reference.identityKey)?.contains(reason) == true)
+            h.controller.pressSaveButtonForTesting(identity: reference.identityKey)
+            XCTAssertNil(h.controller.exportTask)
+            XCTAssertTrue(h.controller.statusLabel.stringValue.contains(reason), h.controller.statusLabel.stringValue)
+        }
+        XCTAssertTrue(picks.names.isEmpty, "No panel")
+        XCTAssertTrue(h.network.downloads.isEmpty, "No request")
+        XCTAssertEqual(listing(out), [])
+        XCTAssertNil(h.controller.lastExportURL)
+    }
+
+    /// Cancelling a running copy, or the panel, writes nothing and removes the temporary download.
+    @MainActor
+    func testCancellingASavedCopyOrItsPanelWritesNothingAndRemovesTemporaryFiles() async throws {
+        let b = openverseReference(91)
+        let (h, out, picks) = try exportHarness([b])
+        try Self.pngData(width: 32, height: 18).write(to: h.incoming)
+
+        h.controller.pressSaveButtonForTesting(identity: b.identityKey)
+        await fulfillment(of: [h.network.downloadGate.started], timeout: 5)
+        XCTAssertNotNil(h.controller.exportTask)
+        h.controller.cancelDownload(nil)
+        h.network.downloadGate.release(.success(h.incoming))
+        try await finishAuditTask(h.controller.exportTask)
+        XCTAssertNil(h.controller.exportTask)
+        XCTAssertEqual(h.controller.statusLabel.stringValue, "Download cancelled.")
+        XCTAssertTrue(picks.names.isEmpty, "Cancelled before the panel")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: h.incoming.path))
+        XCTAssertEqual(listing(out), [])
+
+        // Cancel in the panel: the validated download is discarded and nothing is written.
+        h.network.downloadGate = SetAuditGate<URL>()
+        try Self.pngData(width: 32, height: 18).write(to: h.incoming)
+        picks.cancelNext = true
+        h.controller.pressSaveButtonForTesting(identity: b.identityKey)
+        await fulfillment(of: [h.network.downloadGate.started], timeout: 5)
+        h.network.downloadGate.release(.success(h.incoming))
+        try await finishAuditTask(h.controller.exportTask)
+        XCTAssertEqual(picks.names, ["Fixture 91.png"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: h.incoming.path))
+        XCTAssertEqual(listing(out), [])
+        XCTAssertNil(h.controller.lastExportURL)
+        XCTAssertEqual(h.controller.statusLabel.stringValue, "")
+    }
+
+    /// Existing files, links and directories are left alone, and managed folders are protected.
+    func testSavedCopyWriteNeverClobbersAndProtectsManagedFolders() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("WallpierExportWrite-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source.png")
+        let bytes = Self.pngData(width: 8, height: 8)
+        try bytes.write(to: source)
+        let out = root.appendingPathComponent("Out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+
+        // A name that appeared after the panel returned is never replaced.
+        let taken = out.appendingPathComponent("taken.png")
+        try Data("mine".utf8).write(to: taken)
+        XCTAssertThrowsError(try OriginalExport.write(source, to: taken)) {
+            XCTAssertEqual($0 as? OriginalExportError, .destinationExists(name: "taken.png"))
+        }
+        XCTAssertEqual(try Data(contentsOf: taken), Data("mine".utf8))
+        XCTAssertEqual(listing(out), ["taken.png"])
+
+        let fresh = out.appendingPathComponent("fresh.png")
+        try OriginalExport.write(source, to: fresh, whereFroms: ["https://example.org/a.png"], attribution: ["title": "T"])
+        XCTAssertEqual(try Data(contentsOf: fresh), bytes)
+        XCTAssertEqual(extendedAttribute(OriginalExport.whereFromsKey, at: fresh) as? [String], ["https://example.org/a.png"])
+        XCTAssertEqual(extendedAttribute(OriginalExport.attributionKey, at: fresh) as? [String: String], ["title": "T"])
+        XCTAssertThrowsError(try OriginalExport.write(source, to: out.appendingPathComponent("managed.png"), protectedRoots: [root])) {
+            XCTAssertEqual($0 as? OriginalExportError, .managedDestination)
+        }
+        XCTAssertEqual(listing(out), ["fresh.png", "taken.png"])
+
+        // A directory, a link and the source itself are not replaced.
+        let directory = out.appendingPathComponent("folder.png", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let link = out.appendingPathComponent("link.png")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: fresh)
+        for target in [directory, link, source] {
+            XCTAssertThrowsError(try OriginalExport.write(source, to: target), target.lastPathComponent) {
+                XCTAssertEqual($0 as? OriginalExportError, .destinationExists(name: target.lastPathComponent))
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: fresh), bytes, "Nothing behind the link changed")
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+        XCTAssertThrowsError(try OriginalExport.write(source, to: root.appendingPathComponent("missing/x.png"))) {
+            XCTAssertEqual($0 as? OriginalExportError, .cannotWrite(folder: "missing"))
+        }
+        XCTAssertEqual(listing(out), ["folder.png", "fresh.png", "link.png", "taken.png"], "No part file remains")
+
+        // Cancelled before the commit point, nothing appears at the destination.
+        let never = out.appendingPathComponent("never.png")
+        let cancelled = Task { () -> Error? in
+            while !Task.isCancelled { await Task.yield() }
+            do { try OriginalExport.write(source, to: never); return nil } catch { return error }
+        }
+        cancelled.cancel()
+        let failure = await cancelled.value
+        XCTAssertTrue(failure is CancellationError)
+        XCTAssertEqual(listing(out), ["folder.png", "fresh.png", "link.png", "taken.png"])
+    }
+
+    /// A local file is copied byte for byte, by what it is rather than what it is called, and is never changed.
+    func testLocalCopyIsByteIdenticalKeepsTheSourceUnchangedAndRejectsNonImages() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("WallpierExportLocal-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let jpeg = root.appendingPathComponent("Holiday.JPG")
+        let jpegBytes = Self.imageData(width: 40, height: 30, type: "public.jpeg")
+        try jpegBytes.write(to: jpeg)
+        let old = Date(timeIntervalSince1970: 3_000_000)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: jpeg.path)
+        let png = root.appendingPathComponent("liar.jpg")   // PNG bytes under a JPEG name
+        try Self.pngData(width: 8, height: 8).write(to: png)
+        let text = root.appendingPathComponent("notes.png")
+        try Data("not an image".utf8).write(to: text)
+        let link = root.appendingPathComponent("link.jpg")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: jpeg)
+
+        let found = try OriginalExport.inspectLocal(jpeg)
+        XCTAssertEqual(found.kind, .jpeg)
+        XCTAssertEqual(OriginalExport.fileName(base: "Holiday", fallback: "x", kind: found.kind, keepingExtension: "JPG"), "Holiday.jpg")
+        let out = root.appendingPathComponent("Out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let copy = out.appendingPathComponent("Holiday.jpg")
+        try OriginalExport.write(found.file, to: copy)
+        XCTAssertEqual(try Data(contentsOf: copy), jpegBytes)
+        XCTAssertEqual(try Data(contentsOf: jpeg), jpegBytes)
+        XCTAssertEqual(try jpeg.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, old, "The source is only read")
+        XCTAssertNil(extendedAttribute(OriginalExport.attributionKey, at: copy), "A local file gets no invented attribution")
+
+        XCTAssertEqual(try OriginalExport.inspectLocal(png).kind, .png)
+        XCTAssertEqual(OriginalExport.fileName(base: "liar", fallback: "x", kind: .png, keepingExtension: "jpg"), "liar.png", "The name follows the bytes")
+        XCTAssertThrowsError(try OriginalExport.inspectLocal(text)) { XCTAssertEqual($0 as? OriginalExportError, .unsupportedImage(name: "notes.png")) }
+        XCTAssertThrowsError(try OriginalExport.inspectLocal(root.appendingPathComponent("gone.png"))) {
+            XCTAssertEqual($0 as? OriginalExportError, .sourceUnavailable(name: "gone.png"))
+        }
+        XCTAssertEqual(try OriginalExport.inspectLocal(link).file.lastPathComponent, "Holiday.JPG", "A link is followed to the file it names")
+        XCTAssertEqual(OriginalKind.detect(png, allowing: OriginalKind.remote), .png)
+        XCTAssertNil(OriginalKind.detect(png, allowing: [.jpeg]))
+    }
+
+    /// File names are safe and bounded; credit is the maker as the source reports it, never Wallhaven's uploader, and
+    /// NASA's only when it is a NASA credit.
+    func testSavedCopyNamesAreSafeAndCreditIsNeverTheUploader() {
+        XCTAssertEqual(OriginalExport.fileName(base: "A/B: C\u{0}D", fallback: "f", kind: .jpeg), "A-B- C-D.jpg")
+        XCTAssertEqual(OriginalExport.fileName(base: "..hidden", fallback: "f", kind: .png), "hidden.png")
+        XCTAssertEqual(OriginalExport.fileName(base: "Untitled", fallback: "openverse-1", kind: .png), "openverse-1.png")
+        XCTAssertEqual(OriginalExport.fileName(base: "  ", fallback: "", kind: .heic), "Wallpaper.heic")
+        XCTAssertEqual(OriginalExport.fileName(base: "x", fallback: "f", kind: .heic, keepingExtension: "HEIF"), "x.heif")
+        let long = OriginalExport.fileName(base: String(repeating: "é", count: 300), fallback: "f", kind: .jpeg)
+        XCTAssertLessThanOrEqual(long.utf8.count, 200); XCTAssertTrue(long.hasSuffix(".jpg"))
+
+        var wallhaven = remoteReference(id: "dddddd"); wallhaven.uploader = "someuser"
+        XCTAssertNil(wallhaven.exportCredit, "An uploader isn't an author")
+        XCTAssertEqual(openverseReference(1).exportCredit, "Fixture Photographer")
+        func nasa(_ credit: String?) -> WallpaperReference {
+            WallpaperReference(providerIdentifier: "nasa", wallpaperID: "as11-40-5903", sourcePageURL: URL(string: "https://images.nasa.gov/details/as11-40-5903")!,
+                               originalURL: URL(string: "https://images-assets.nasa.gov/image/as11-40-5903/as11-40-5903~orig.jpg")!,
+                               previewURL: URL(string: "https://images-assets.nasa.gov/image/as11-40-5903/as11-40-5903~medium.jpg")!,
+                               thumbnailURL: URL(string: "https://images-assets.nasa.gov/image/as11-40-5903/as11-40-5903~thumb.jpg")!,
+                               width: 0, height: 0, uploader: "Someone Else", tags: [], cachedLocalPath: nil, title: "Buzz",
+                               sourceName: "NASA Image and Video Library", license: "nasa",
+                               catalog: CatalogRecord(creator: nil, credit: credit, browseOnly: false))
+        }
+        XCTAssertEqual(nasa("NASA/JSC · NASA Image and Video Library").exportCredit, "NASA/JSC")
+        XCTAssertNil(nasa("Jane Doe · NASA Image and Video Library").exportCredit, "Only a trusted NASA credit is reused")
+        XCTAssertNil(nasa(nil).exportCredit)
+    }
+}

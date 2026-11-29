@@ -193,6 +193,18 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private var previewThumbnailToken: UInt64 = 0
     private(set) var downloadTask: Task<Void, Never>?
     private(set) var rotationTask: Task<Void, Never>?
+    /// Saving a copy of an original: one at a time, apart from Set and rotation. It never touches the cache, the
+    /// history or the saved state; everything below lives only as long as the window.
+    private(set) var exportTask: Task<Void, Never>?
+    private var exportIdentity: String?
+    private var exportGeneration = 0
+    private(set) var lastExportURL: URL?
+    private var exportCollisionURL: URL?
+    private var lastExportDirectory: URL?
+    private let exportStatusButton = NSButton(title: "Cancel", target: nil, action: nil)
+    private let downloadButton = NSButton()
+    private let stageDownloadButton = DownloadPillButton()
+    private enum ExportStatusAction { case cancel, reveal }
     private var isSearching = false
     private var searchGeneration = UUID()
     private var resultOptions: DiscoverQuery?
@@ -454,6 +466,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         detailTask?.cancel()
         previewThumbnailOperation?.cancel()
         downloadTask?.cancel()
+        exportTask?.cancel()
         rotationTask?.cancel()
         undoValidationTask?.cancel()
         statusClearTask?.cancel()
@@ -539,7 +552,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         setWallpaperButton.setAccessibilityHelp("Downloads the original if needed and sets it on the selected display")
         configureSymbolButton(favoriteButton, symbol: "heart", label: "Favorite", action: #selector(toggleFavorite(_:)))
         configureSymbolButton(collectionButton, symbol: "rectangle.stack.badge.plus", label: "Add to Collection", action: #selector(showCollectionMenu(_:)))
+        configureSymbolButton(downloadButton, symbol: "arrow.down.to.line", label: "Download original", action: #selector(downloadOriginal(_:)))
         configureSymbolButton(moreButton, symbol: "ellipsis.circle", label: "More Actions", action: #selector(showMoreMenu(_:)))
+        stageDownloadButton.target = self
+        stageDownloadButton.action = #selector(downloadOriginal(_:))
+        stageDownloadButton.isHidden = true
+        stageView.cornerAccessory = stageDownloadButton
         configureCreatorControls()
 
         rotationPopUp.addItems(withTitles: RotationInterval.allCases.map(rotationTitle))
@@ -885,7 +903,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         // The dock is three explicitly bounded parts, left to right: metadata (flexible), optional shortcuts (they
         // detach, lowest priority first, when there isn't room) and the controls group, pinned to the trailing edge
         // with required sizes. Display, Scaling and Set are therefore always present and never overlap anything.
-        let leadingStack = NSStackView(views: [busyIndicator, text, statusUndoButton])
+        let leadingStack = NSStackView(views: [busyIndicator, text, statusUndoButton, exportStatusButton])
         leadingStack.spacing = 8
         leadingStack.distribution = .fill
         leadingStack.setClippingResistancePriority(NSLayoutConstraint.Priority(500), for: .horizontal)
@@ -907,11 +925,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         displayGroup.widthAnchor.constraint(equalTo: displayPopUp.widthAnchor).isActive = true
         scalingGroup.widthAnchor.constraint(equalTo: scalingPopUp.widthAnchor).isActive = true
         // Favorite, Collection and ⋯ keep one place whatever the selection, then the three controls that apply.
-        let controls = NSStackView(views: [favoriteButton, collectionButton, moreButton, displayGroup, scalingGroup, setWallpaperButton])
+        let controls = NSStackView(views: [favoriteButton, collectionButton, downloadButton, moreButton, displayGroup, scalingGroup, setWallpaperButton])
         controls.distribution = .fill
         controls.spacing = 8
         controls.setCustomSpacing(2, after: favoriteButton)
         controls.setCustomSpacing(2, after: collectionButton)
+        controls.setCustomSpacing(2, after: downloadButton)
         controls.setCustomSpacing(12, after: moreButton)
         controls.setHuggingPriority(.required, for: .horizontal)
         controls.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -1400,6 +1419,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         statusUndoButton.setAccessibilityLabel("Undo Wallpaper Change")
         statusUndoButton.isHidden = true
 
+        exportStatusButton.isBordered = false
+        exportStatusButton.font = small
+        exportStatusButton.contentTintColor = Theme.accentText
+        exportStatusButton.target = self
+        exportStatusButton.isHidden = true
+
         // The artist header, in the content area: Back, the creator's name in the editorial serif, a truthful
         // count line, and a link to the starting work by its real title. The toolbar names the source instead.
         creatorBackButton.controlSize = .small
@@ -1636,6 +1661,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     /// Opens a link in the user's browser; tests replace it so activating a link never launches one.
     private var urlOpener: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
+    /// Selects a saved copy in Finder; tests replace it.
+    private var fileRevealer: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    /// Stands in for the Save panel; nil in the app. Returns the chosen file, or nil for Cancel.
+    private var exportDestinationOverride: ((String, OriginalKind) async -> URL?)?
 
     private func updateCreatorBar() {
         guard let level = creatorLevel else { creatorBar.isHidden = true; return }
@@ -1679,6 +1708,17 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     var creatorCacheKeysForTesting: Set<String> { Set(creatorCache.keys) }
     var selectedReferenceForTesting: WallpaperReference? { selectedReference }
     var urlOpenerForTesting: (URL) -> Void { get { urlOpener } set { urlOpener = newValue } }
+    var fileRevealerForTesting: (URL) -> Void { get { fileRevealer } set { fileRevealer = newValue } }
+    var exportDestinationForTesting: ((String, OriginalKind) async -> URL?)? { get { exportDestinationOverride } set { exportDestinationOverride = newValue } }
+    /// What pressing the save button on the gallery cell showing `identity` does: it acts on that item, not the selection.
+    func pressSaveButtonForTesting(identity: String) {
+        guard let item = currentItems.first(where: { $0.identifier == identity }) else { return }
+        exportButtonPressed(item)
+    }
+    var exportButtonsForTesting: (dock: NSButton, stage: DownloadPillButton) { (downloadButton, stageDownloadButton) }
+    func exportDisabledReasonForTesting(identity: String) -> String? {
+        currentItems.first(where: { $0.identifier == identity }).flatMap { exportDisabledReason(for: $0) }
+    }
     func creatorWorkForTesting(_ identity: String) -> WallpaperReference? { creatorLevel?.results.first { $0.identityKey == identity } }
 #endif
 
@@ -1778,19 +1818,54 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         updateControlAvailability()
     }
 
+    /// Set and rotation: the validated original, installed into the cache and recorded on every copy of the reference.
     private func localOriginal(for reference: WallpaperReference) async throws -> URL {
-        // Checked before any cached copy is reused, so Set and rotation both fail closed.
-        if let restriction = reference.useRestriction { throw restriction }
-        let catalog = reference.provider?.isCatalog == true
-        var current = catalog ? try await catalogLibrary.checkedReference(for: reference) : reference
-        if let cached = try await originalCache.cachedURL(for: current, accepting: Self.originalCheck(for: current)) {
-            if catalog, current.width == 0 || current.height == 0 {
-                if let size = CatalogLibrary.originalSize(cached) { current.width = size.width; current.height = size.height }
-            }
-            updateReference(current, cachedPath: cached.path); showOriginalIfSelected(current, at: cached); return cached
+        let found = try await validatedOriginal(for: reference) { [self] in
+            showStatus(reference.provider == .cma ? "Downloading high-resolution museum JPEG…"
+                       : "Downloading the original from \(reference.sourceDisplayName)…", isError: false)
         }
-        showStatus(reference.provider == .cma ? "Downloading high-resolution museum JPEG…"
-                   : "Downloading the original from \(reference.sourceDisplayName)…", isError: false)
+        var current = found.reference
+        if found.cached {
+            if reference.provider?.isCatalog == true, current.width == 0 || current.height == 0 {
+                if let size = CatalogLibrary.originalSize(found.file) { current.width = size.width; current.height = size.height }
+            }
+            updateReference(current, cachedPath: found.file.path); showOriginalIfSelected(current, at: found.file); return found.file
+        }
+        defer { try? FileManager.default.removeItem(at: found.file) }
+        try Task.checkCancellation()
+        let installed = try await originalCache.installDownloadedFile(found.file, for: current, protectedPaths: currentProtectedPaths(),
+                                                                      accepting: Self.originalCheck(for: current))
+        updateReference(current, cachedPath: installed.path)
+        showOriginalIfSelected(current, at: installed)
+        return installed
+    }
+
+    /// The one route to a checked original, shared by Set and by saving a copy so the two can't drift apart: the rights
+    /// gate, the catalog record refresh, a validated cached copy, else the provider's own checked download. It changes
+    /// no state and installs nothing. For a copy (`forExport`) the file returned is always a private temporary the
+    /// caller removes (a clone of the cached file, validated as a clone, or the fresh download); for Set a cache hit is
+    /// the cache file itself. `willDownload` runs just before a network request, never on a cache hit.
+    private func validatedOriginal(for reference: WallpaperReference, forExport: Bool = false, willDownload: (() -> Void)? = nil)
+        async throws -> (file: URL, reference: WallpaperReference, cached: Bool) {
+        // Checked before any cached copy is reused, so Set, rotation and saving a copy all fail closed.
+        if let restriction = forExport ? reference.exportRestriction : reference.useRestriction { throw restriction }
+        if forExport, reference.provider == .wallhaven {
+            let original = try await provider.checkedExportOriginal(for: reference)
+            if let clone = await originalCache.exportClone(for: original.reference, accepting: original.accepts) {
+                return (clone, original.reference, true)
+            }
+            willDownload?()
+            return (try await provider.downloadExportOriginal(original), original.reference, false)
+        }
+        var current = reference.provider?.isCatalog == true ? try await catalogLibrary.checkedReference(for: reference) : reference
+        if forExport, let restriction = current.exportRestriction { throw restriction }
+        let check = Self.originalCheck(for: current)
+        if forExport {
+            if let clone = await originalCache.exportClone(for: current, accepting: check) { return (clone, current, true) }
+        } else if let cached = try await originalCache.cachedURL(for: current, accepting: check) {
+            return (cached, current, true)
+        }
+        willDownload?()
         let temporary: URL
         // The museum's record is refreshed first; the refreshed record is what the download is checked against.
         switch reference.provider {
@@ -1807,13 +1882,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             temporary = result.file
             current = result.reference
         }
-        defer { try? FileManager.default.removeItem(at: temporary) }
-        try Task.checkCancellation()
-        let installed = try await originalCache.installDownloadedFile(temporary, for: current, protectedPaths: currentProtectedPaths(),
-                                                                      accepting: Self.originalCheck(for: current))
-        updateReference(current, cachedPath: installed.path)
-        showOriginalIfSelected(current, at: installed)
-        return installed
+        return (temporary, current, false)
     }
 
     /// Openverse cache files must still be the exact reported original, and CMA files the validated print JPEG;
@@ -1824,6 +1893,301 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .cma?: return { CMAProvider.isFaithfulPrint(at: $0, for: reference) }
         case .wallhaven?, nil: return nil
         default: return { CatalogLibrary.isFaithfulOriginal($0, reference: reference) }
+        }
+    }
+
+    // MARK: - Saving a copy of an original
+
+    /// Why this item can't be saved, in the words the controls show; nil when it can. A local file can always be copied.
+    private func exportDisabledReason(for item: BrowserItem) -> String? {
+        guard case .remote(let reference) = item else { return nil }
+        if reference.cmaKind == .metadataOnly { return "No downloadable image is listed for this record. View it on the Cleveland Museum of Art." }
+        guard let restriction = reference.exportRestriction else { return nil }
+        switch restriction {
+        case .licenseNeedsReview:
+            return "Openverse’s reported license for this image is missing or doesn’t match its license link. Review the original source before downloading."
+        case .originalUnavailable: return "The original image is unavailable from this source."
+        case .exportRightsUnverified:
+            return "Direct download unavailable under this work’s license. Open on KDE Plasma."
+        default: return restriction.errorDescription
+        }
+    }
+
+    private func exportTitle(_ item: BrowserItem) -> String {
+        if case .local = item { return "Save Copy…" }
+        return "Download Original…"
+    }
+
+    /// The menu bar, context menu and dock all act on the selection; a gallery cell acts on its own item (see
+    /// `configureExportControl`), and a context menu is bound to the item it was opened on.
+    @objc func downloadOriginal(_ sender: Any?) {
+        guard let item = (sender as? NSMenuItem)?.representedObject as? BrowserItem ?? selectedItem else { NSSound.beep(); return }
+        exportButtonPressed(item)
+    }
+
+    @objc func cancelDownload(_ sender: Any?) { exportTask?.cancel() }
+
+    @objc func revealLastDownload(_ sender: Any?) {
+        let revealed = (sender as? NSButton) === exportStatusButton ? exportCollisionURL ?? lastExportURL : lastExportURL
+        guard let url = revealed, FileManager.default.fileExists(atPath: url.path) else { NSSound.beep(); return }
+        fileRevealer(url)
+    }
+
+    /// A button on a running item cancels it; any other press starts a save, one at a time.
+    private func exportButtonPressed(_ item: BrowserItem) {
+        if exportTask != nil {
+            if exportIdentity == item.identifier { exportTask?.cancel() }
+            else { showStatus("Wait for the current download to finish.", isError: false) }
+            return
+        }
+        if let reason = exportDisabledReason(for: item) { showStatus(reason, isError: true); NSSound.beep(); return }
+        exportIdentity = item.identifier
+        exportCollisionURL = nil
+        exportTask = Task { [weak self] in await self?.runExport(item) }
+        updateControlAvailability()
+    }
+
+    private func runExport(_ item: BrowserItem) async {
+        var temporary: URL?
+        defer {
+            if let temporary { try? FileManager.default.removeItem(at: temporary) }
+            exportTask = nil
+            exportIdentity = nil
+            updateControlAvailability()
+        }
+        var isLocal = false
+        var sourceName = discoverName
+        var choice: URL?
+        var panelCredit: String?
+        let protectedRoots = [originalCache.rootURL, historyStore.root, stateStore.stateURL.deletingLastPathComponent()]
+        do {
+            let source: URL, kind: OriginalKind, name: String
+            var labels: (whereFroms: [String], attribution: [String: String]) = ([], [:])
+            switch item {
+            case .local(let url):
+                // The file is only ever read: the copy is made from it, and it is never opened for writing.
+                isLocal = true
+                let snapshot = Task.detached { try OriginalExport.snapshotLocal(url) }
+                let found = try await withTaskCancellationHandler { try await snapshot.value } onCancel: { snapshot.cancel() }
+                temporary = found.file
+                source = found.file
+                kind = found.kind
+                name = OriginalExport.fileName(base: url.deletingPathExtension().lastPathComponent, fallback: "Wallpaper",
+                                               kind: kind, keepingExtension: url.pathExtension)
+            case .remote(let snapshot):
+                sourceName = snapshot.sourceDisplayName
+                let found = try await validatedOriginal(for: snapshot, forExport: true) { [self] in
+                    showStatus(snapshot.provider == .cma ? "Downloading high-resolution museum JPEG…"
+                               : "Downloading original from \(snapshot.sourceDisplayName)…", isError: false, action: .cancel)
+                }
+                temporary = found.file
+                try Task.checkCancellation()
+                // The type comes from the bytes that will be written, never from the URL.
+                guard let detected = OriginalKind.detect(found.file, allowing: OriginalKind.remote) else { throw RemoteProviderError.mediaRejected }
+                source = found.file
+                kind = detected
+                // The refreshed record is checked to be the same work; its title and credit are the current ones.
+                let current = found.reference
+                name = OriginalExport.fileName(base: DisplayText.clean(current.displayTitle, limit: 80),
+                                               fallback: "\(current.providerIdentifier)-\(current.wallpaperID)", kind: kind)
+                labels = exportLabels(for: current)
+                panelCredit = exportPanelCredit(for: current)
+            }
+            try Task.checkCancellation()
+            choice = await chooseDestination(name: name, kind: kind, isLocal: isLocal,
+                                             protectedRoots: protectedRoots, credit: panelCredit)
+            try Task.checkCancellation()
+            guard let destination = choice else {
+                showStatus("", isError: false)
+                return
+            }
+            let savingNote = Task { [weak self] in
+                try await Task.sleep(nanoseconds: 200_000_000)
+                self?.showStatus("Saving “\(destination.lastPathComponent)”…", isError: false, action: .cancel)
+            }
+            defer { savingNote.cancel() }
+            let froms = labels.whereFroms, attribution = labels.attribution
+            let write = Task.detached(priority: .userInitiated) {
+                try OriginalExport.write(source, to: destination, protectedRoots: protectedRoots, whereFroms: froms, attribution: attribution)
+            }
+            let saved = try await withTaskCancellationHandler { try await write.value } onCancel: { write.cancel() }
+            lastExportURL = saved
+            lastExportDirectory = saved.deletingLastPathComponent()
+            let folder = FileManager.default.displayName(atPath: saved.deletingLastPathComponent().path)
+            var message = isLocal ? "Saved copy “\(saved.lastPathComponent)” to \(folder)." : "Saved “\(saved.lastPathComponent)” to \(folder)."
+            if case .remote(let reference) = item, reference.provider == .wallhaven, let panelCredit {
+                message += " \(panelCredit)"
+            }
+            showStatus(message, isError: false, action: .reveal)
+            logger.info("Saved a copy of \(item.identifier, privacy: .private)")
+        } catch where Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+            showStatus(isLocal ? "Copy cancelled." : "Download cancelled.", isError: false)
+        } catch let error as OriginalExportError {
+            if case .destinationExists = error, let destination = choice {
+                exportCollisionURL = destination
+                showStatus(Self.collisionMessage(destination), isError: true, action: .reveal)
+            } else {
+                presentExportFailure(error, item: item, sourceName: sourceName)
+            }
+        } catch {
+            presentExportFailure(error, item: item, sourceName: sourceName)
+        }
+    }
+
+    nonisolated private static func collisionMessage(_ url: URL) -> String {
+        let folder = FileManager.default.displayName(atPath: url.deletingLastPathComponent().path)
+        return "“\(url.lastPathComponent)” already exists in \(folder). Nothing was replaced."
+    }
+
+    private func exportPanelCredit(for reference: WallpaperReference) -> String {
+        if reference.provider == .wallhaven {
+            let uploader = DisplayText.clean(reference.uploader)
+            let label = uploader.isEmpty ? "Wallhaven" : "Wallhaven · uploaded by \(uploader)"
+            return "\(label). Rights not stated; the original owner retains copyright. For personal use."
+        }
+        var fields = [reference.sourceDisplayName] + [reference.exportCredit, reference.licenseDescription].compactMap { $0 }
+        if reference.provider == .nasa { fields.append("NASA does not endorse this use.") }
+        return fields.joined(separator: " · ")
+    }
+
+    /// Finder's “where from” and a Wallpier attribution record for a remote copy. The credit is whatever the source
+    /// credits as the maker, never Wallhaven's uploader; fields the record doesn't have are left out, not invented.
+    private func exportLabels(for reference: WallpaperReference) -> (whereFroms: [String], attribution: [String: String]) {
+        let page = browsableSourceURL(reference)
+        let license = trustedLicenseURL(reference)
+        let froms = [reference.originalURL, page, license].compactMap { $0?.absoluteString }
+        let fields: [String: String?] = [
+            "title": DisplayText.clean(reference.displayTitle), "credit": reference.exportCredit, "source": reference.sourceDisplayName,
+            "license": reference.licenseDescription, "licenseURL": license?.absoluteString, "sourcePage": page?.absoluteString,
+            "originalURL": reference.originalURL.absoluteString, "provider": reference.providerIdentifier, "id": reference.wallpaperID,
+            "rightsNotice": reference.provider == .wallhaven ? exportPanelCredit(for: reference)
+                : reference.provider == .nasa ? "NASA does not endorse this use." : nil
+        ]
+        return (froms, fields.compactMapValues { $0 }.filter { !$0.value.isEmpty })
+    }
+
+    /// The license page Wallpier itself would open: a canonical deed that matches the reported license.
+    private func trustedLicenseURL(_ reference: WallpaperReference) -> URL? {
+        reference.provider?.isCatalog == true ? CatalogLibrary.licensePage(for: reference)
+            : (reference.licenseIsConsistent ? reference.licenseURL : nil)
+    }
+
+    /// The system Save panel as a sheet on the window, opening in Downloads the first time and then wherever the last
+    /// copy went (this session only; nothing is stored).
+    private final class ExportPanelDelegate: NSObject, NSOpenSavePanelDelegate {
+        let protectedRoots: [URL]
+
+        init(protectedRoots: [URL]) { self.protectedRoots = protectedRoots }
+
+        func panel(_ sender: Any, validate url: URL) throws {
+            do { _ = try OriginalExport.checkedDestination(url, protectedRoots: protectedRoots) }
+            catch OriginalExportError.destinationExists {
+                throw NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteFileExists.rawValue,
+                              userInfo: [NSLocalizedDescriptionKey: MainWindowController.collisionMessage(url)])
+            }
+        }
+    }
+
+    private func chooseDestination(name: String, kind: OriginalKind, isLocal: Bool, protectedRoots: [URL],
+                                   credit: String?) async -> URL? {
+        if let exportDestinationOverride { return await exportDestinationOverride(name, kind) }
+        guard !Task.isCancelled else { return nil }
+        let panel = NSSavePanel()
+        let panelDelegate = ExportPanelDelegate(protectedRoots: protectedRoots)
+        panel.delegate = panelDelegate
+        panel.title = isLocal ? "Save Copy" : "Download Original"
+        panel.prompt = "Save"
+        panel.message = isLocal ? "Choose where to save an exact copy. The original file stays untouched."
+            : ["Choose where to save the full-resolution original.", credit].compactMap { $0 }.joined(separator: "\n")
+        panel.nameFieldStringValue = name
+        panel.allowedContentTypes = kind.contentTypes
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.directoryURL = lastExportDirectory ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<URL?, Never>) in
+                let finish: (NSApplication.ModalResponse) -> Void = { response in
+                    withExtendedLifetime(panelDelegate) {
+                        continuation.resume(returning: response == .OK ? panel.url : nil)
+                    }
+                }
+                if let window { panel.beginSheetModal(for: window, completionHandler: finish) } else { panel.begin(completionHandler: finish) }
+            }
+        } onCancel: {
+            Task { @MainActor in panel.cancel(nil) }
+        }
+    }
+
+    private func presentExportFailure(_ error: Error, item: BrowserItem, sourceName: String) {
+        let isLocal: Bool
+        if case .local = item { isLocal = true } else { isLocal = false }
+        let title = isLocal ? "Could Not Save Copy" : "Could Not Download Original"
+        let message = friendlyMessage(for: error, source: sourceName)
+        showStatus("\(isLocal ? "Couldn’t save copy" : "Couldn’t download original"): \(message)", isError: true)
+        logger.error("Saving a copy failed: \(error.localizedDescription, privacy: .public)")
+        guard let window else { return }
+        let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = title; alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        // The source's own page, for failures that mean the original itself is the problem.
+        var recovery: URL?
+        if case .remote(let reference) = item,
+           (error is WallhavenExportOriginal.Restricted ||
+            (error as? RemoteProviderError).map { [.untrustedURL, .notOpenAccess, .catalogOriginalIneligible, .originalUnavailable,
+                                                     .licenseNeedsReview, .exportRightsUnverified].contains($0) } == true),
+           let page = browsableSourceURL(reference) {
+            recovery = page
+            alert.addButton(withTitle: (error as? RemoteProviderError) == .licenseNeedsReview
+                            ? "Review Original Source" : "Open on \(reference.sourceDisplayName)")
+        }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response == .alertSecondButtonReturn, let recovery { self?.urlOpener(recovery) }
+        }
+    }
+
+    /// The gallery cell's save control, bound to the item the cell shows rather than to whatever is selected.
+    private func configureExportControl(_ cell: WallpaperCollectionViewItem, for item: BrowserItem) {
+        let busy = exportTask != nil && exportIdentity == item.identifier
+        let local: Bool
+        if case .local = item { local = true } else { local = false }
+        let restriction = exportDisabledReason(for: item)
+        cell.configureDownload(available: busy || restriction == nil, busy: busy,
+                               label: local ? "Save copy" : "Download original",
+                               toolTip: restriction ?? "\(exportTitle(item)) (⇧⌘S)",
+                               help: restriction ?? (local ? "Saves an exact copy of this image to a folder you choose."
+                                                          : "Saves the full-resolution original to a folder you choose."),
+                               action: { [weak self] in self?.exportButtonPressed(item) })
+    }
+
+    /// Dock button, preview overlay and every visible gallery cell, from the current selection and export.
+    private func updateExportControls() {
+        let item = selectedItem
+        let exporting = exportTask != nil
+        let busy = exporting && item?.identifier == exportIdentity
+        let reason = item.flatMap { exportDisabledReason(for: $0) }
+        let enabled = item != nil && reason == nil && (!exporting || busy)
+        var local = false
+        if case .local? = item { local = true }
+        let title = item.map { exportTitle($0) } ?? "Download Original…"
+        let idle = reason ?? (exporting && !busy ? "Wait for the current download to finish." : "\(title) (⇧⌘S)")
+        downloadButton.isHidden = item == nil
+        downloadButton.isEnabled = enabled
+        downloadButton.alphaValue = enabled ? 1 : 0.45
+        downloadButton.image = NSImage(systemSymbolName: busy ? "xmark" : "arrow.down.to.line", accessibilityDescription: nil)
+        downloadButton.toolTip = busy ? "Cancel Download" : idle
+        downloadButton.setAccessibilityLabel(busy ? "Cancel download" : local ? "Save copy" : "Download original")
+        downloadButton.setAccessibilityHelp(busy ? nil : reason ?? (local ? "Saves a copy of this file to a folder you choose."
+                                                                         : "Saves the full-resolution original to a folder you choose."))
+        stageDownloadButton.isHidden = item == nil
+        stageDownloadButton.isEnabled = enabled
+        stageDownloadButton.idleLabel = local ? "Save copy" : "Download original"
+        stageDownloadButton.idleToolTip = idle
+        stageDownloadButton.idleHelp = reason ?? (local ? "Saves a copy of this file to a folder you choose." : "Saves the full-resolution original to a folder you choose.")
+        stageDownloadButton.isBusy = busy
+        stageDownloadButton.refresh()
+        let items = currentItems
+        for case let cell as WallpaperCollectionViewItem in collectionView.visibleItems() {
+            guard let path = collectionView.indexPath(for: cell), items.indices.contains(path.item) else { continue }
+            configureExportControl(cell, for: items[path.item])
         }
     }
 
@@ -2502,9 +2866,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// Only a canonical deed that matches the reported license is opened.
     @objc func openLicense(_ sender: Any?) {
         guard let ref = selectedReference else { NSSound.beep(); return }
-        let url = ref.provider?.isCatalog == true ? CatalogLibrary.licensePage(for: ref)
-            : (ref.licenseIsConsistent ? ref.licenseURL : nil)
-        guard let url else { NSSound.beep(); return }
+        guard let url = trustedLicenseURL(ref) else { NSSound.beep(); return }
         urlOpener(url)
     }
 
@@ -3129,7 +3491,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         moreButton.isHidden = !hasSelection
         updatePreviewNavigation()
         // An empty gallery shows its own spinner; the bar's is for work behind visible content.
-        let busy = !canMutate || ((isSearching || isLoadingFolder) && !currentItems.isEmpty)
+        updateExportControls()
+        let busy = !canMutate || exportTask != nil || ((isSearching || isLoadingFolder) && !currentItems.isEmpty)
         if busy { busyIndicator.startAnimation(nil) } else { busyIndicator.stopAnimation(nil) }
         busyIndicator.isHidden = !busy
 
@@ -3160,16 +3523,28 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     /// Informational messages fade after a few seconds; errors and in-progress work stay.
-    private func showStatus(_ text: String, isError: Bool, offersUndo: Bool = false) {
+    private func showStatus(_ text: String, isError: Bool, offersUndo: Bool = false, action: ExportStatusAction? = nil) {
         statusClearTask?.cancel()
         if !isError, !text.isEmpty {
             statusClearTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
-                guard let self, !Task.isCancelled, statusLabel.stringValue == text, downloadTask == nil, rotationTask == nil else { return }
+                guard let self, !Task.isCancelled, statusLabel.stringValue == text, downloadTask == nil, rotationTask == nil, exportTask == nil else { return }
                 showStatus("", isError: false)
             }
         }
         statusUndoButton.isHidden = !offersUndo || text.isEmpty
+        exportStatusButton.isHidden = action == nil || text.isEmpty
+        switch action {
+        case .cancel?:
+            exportStatusButton.title = "Cancel"
+            exportStatusButton.action = #selector(cancelDownload(_:))
+            exportStatusButton.setAccessibilityLabel("Cancel download")
+        case .reveal?:
+            exportStatusButton.title = "Show in Finder"
+            exportStatusButton.action = #selector(revealLastDownload(_:))
+            exportStatusButton.setAccessibilityLabel("Show \((exportCollisionURL ?? lastExportURL)?.lastPathComponent ?? "copy") in Finder")
+        case nil: break
+        }
         statusLabel.stringValue = text
         statusLabel.textColor = isError ? Theme.statusError : .secondaryText
         statusLabel.toolTip = text
@@ -3210,6 +3585,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         ← → — previous or next wallpaper (also ⌘[ and ⌘])
         Return — Set Wallpaper
         ⌘D — Add to or Remove from Favorites
+        ⇧⌘S — Download Original… (Save a Copy… for a local file); ⌘. cancels
         F — focus mode in the preview; Esc brings the details back
         Esc — leave the preview or an artist's works
         ⌘F — search the current source
@@ -3291,6 +3667,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
         add("Set Wallpaper", #selector(setWallpaper(_:)))
         add(isViewerVisible ? "Back to Gallery" : "Preview on Desktop", #selector(toggleViewer(_:)))
+        if let item = selectedItem {
+            // Bound to the item this menu was opened on, so a selection change can't redirect it.
+            let save = menu.addItem(withTitle: exportTitle(item), action: #selector(downloadOriginal(_:)), keyEquivalent: "")
+            save.target = self
+            save.representedObject = item
+        }
         menu.addItem(.separator())
         if let ref = selectedReference {
             if let creator = pivotCreator { add("More by \(creator.name)", #selector(showCreator(_:))); menu.addItem(.separator()) }
@@ -3422,6 +3804,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case #selector(previousWallpaper(_:)): return canNavigate(-1)
         case #selector(nextWallpaper(_:)): return canNavigate(1)
         case #selector(undoWallpaperChange(_:)): return canUndoWallpaper && canMutate
+        case #selector(downloadOriginal(_:)):
+            // The main menu acts on the selection; a context menu on the item it was opened for.
+            guard let item = (menuItem.representedObject as? BrowserItem) ?? selectedItem else { return false }
+            menuItem.title = exportTitle(item)
+            let reason = exportDisabledReason(for: item)
+            menuItem.toolTip = reason ?? (exportTask != nil ? "Wait for the current download to finish." : nil)
+            return reason == nil && exportTask == nil
+        case #selector(cancelDownload(_:)): return exportTask != nil
+        case #selector(revealLastDownload(_:)): return lastExportURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         case #selector(toggleFavorite(_:)):
             menuItem.title = selectedReference.map(state.isFavorite) == true ? "Remove from Favorites" : "Add to Favorites"
             return selectedReference != nil && selectedReference?.isBrowseOnly != true
@@ -3481,6 +3872,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         item.isEmphasized = self.collectionView.isSelectionEmphasized
         item.configure(identifier: represented.identifier, title: represented.title, toolTip: represented.toolTip,
                        subtitle: cellSubtitle(for: represented))
+        configureExportControl(item, for: represented)
         // Decode at the cell's pixel size; switch to Wallhaven's larger thumbnail only when cells need it.
         let pixels = galleryLayout.fittedItemSize.width * (window?.backingScaleFactor ?? 2)
         let maximumPixelSize = Int(min(max(pixels, 360), 720))

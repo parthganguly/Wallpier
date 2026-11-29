@@ -132,6 +132,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let wallpaperMenu = submenu("Wallpaper")
         add(wallpaperMenu, "Set Wallpaper", #selector(MainWindowController.setWallpaper(_:)), "\r")
         add(wallpaperMenu, "Undo Wallpaper Change", #selector(MainWindowController.undoWallpaperChange(_:)))
+        // Saves a copy of the selected original; the title becomes “Save a Copy…” for a local file.
+        add(wallpaperMenu, "Download Original…", #selector(MainWindowController.downloadOriginal(_:)), "s", [.command, .shift])
+        add(wallpaperMenu, "Cancel Download", #selector(MainWindowController.cancelDownload(_:)), ".")
+        add(wallpaperMenu, "Show Saved Copy in Finder", #selector(MainWindowController.revealLastDownload(_:)))
         wallpaperMenu.addItem(.separator())
         add(wallpaperMenu, "Previous Wallpaper", #selector(MainWindowController.previousWallpaper(_:)), "[")
         add(wallpaperMenu, "Next Wallpaper", #selector(MainWindowController.nextWallpaper(_:)), "]")
