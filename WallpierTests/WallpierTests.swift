@@ -5742,13 +5742,17 @@ extension WallpierTests {
         // Cancelled operation does not invoke its completion and deallocates without leaking.
         var cancelledCallbackFired = false
         weak var weakCancelledOp: Operation?
+        func cancelAfterDecode(_ operation: Operation) {
+            operation.waitUntilFinished()  // The callback is still queued on main.
+            operation.cancel()
+        }
         do {
             let op = provider.requestThumbnail(for: a, maximumPixelSize: 1800) { _ in
                 cancelledCallbackFired = true
             }
-            XCTAssertNotNil(op)
-            weakCancelledOp = op
-            op?.cancel()
+            let pending = try XCTUnwrap(op)
+            weakCancelledOp = pending
+            cancelAfterDecode(pending)
         }
 
         // Unretained live request (gallery caller pattern) still delivers, caches, and deallocates.
