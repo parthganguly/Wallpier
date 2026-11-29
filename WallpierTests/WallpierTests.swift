@@ -8384,8 +8384,10 @@ extension WallpierTests {
         XCTAssertNil(rejected, "A copy that fails the provider's check is never returned")
         XCTAssertEqual(listing(root), [file.lastPathComponent])
         // The Set path still touches the date, as before.
-        _ = try await cache.cachedURL(for: reference)
-        XCTAssertNotEqual(try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, old)
+        let setFile = try await cache.cachedURL(for: reference)
+        XCTAssertEqual(setFile, file)
+        let updated = try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+        XCTAssertNotEqual(try XCTUnwrap(updated), old)
     }
 
     /// A restricted work never opens the panel or reaches the network. Set remains available for GNU Plasma works.
