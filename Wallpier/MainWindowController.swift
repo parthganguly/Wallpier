@@ -1126,13 +1126,17 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func configureSearchField() {
         searchField.placeholderString = state.discoverProvider.filtersPublishedCatalog
-            ? (state.discoverProvider == .portfolios ? "Search reviewed artist works" : "Filter \(discoverName) wallpapers")
+            ? (state.discoverProvider == .portfolios ? "Search reviewed artist works"
+               : state.discoverProvider == .saam ? "Search SAAM’s published collection"
+               : "Filter \(discoverName) wallpapers")
             : "Search \(discoverName)"
         switch state.discoverProvider {
         case .wallhaven: searchField.setAccessibilityHelp("Searches safe-for-work wallpapers on Wallhaven")
         case .openverse: searchField.setAccessibilityHelp("Searches openly licensed Wikimedia Commons images on Openverse")
         case .portfolios: searchField.setAccessibilityHelp("Searches Wallpier’s reviewed collection of openly licensed illustrations and game scenes")
         case .cma: searchField.setAccessibilityHelp("Searches open-access works at the Cleveland Museum of Art")
+        case .saam:
+            searchField.setAccessibilityHelp("Searches the Smithsonian American Art Museum’s published CC0 snapshot bundled with Wallpier")
         default: searchField.setAccessibilityHelp(searchField.placeholderString)
         }
         searchField.toolTip = "Search \(discoverName) (⌘F). Results appear in Discover."
@@ -1913,9 +1917,17 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
     }
 
+    /// Why an item's save flow speaks of the "published JPEG" instead of an original: the museum publishes this
+    /// JPEG for download from its open-access mirror; the DAMS master behind it is never served, so calling the
+    /// file an original would mislabel it. Only SAAM's snapshot works this way.
+    private func isPublishedJPEGExport(_ item: BrowserItem) -> Bool {
+        if case .remote(let reference) = item { return reference.provider == .saam }
+        return false
+    }
+
     private func exportTitle(_ item: BrowserItem) -> String {
         if case .local = item { return "Save Copy…" }
-        return "Download Original…"
+        return isPublishedJPEGExport(item) ? "Save Published JPEG…" : "Download Original…"
     }
 
     /// The menu bar, context menu and dock all act on the selection; a gallery cell acts on its own item (see
@@ -1977,8 +1989,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             case .remote(let snapshot):
                 sourceName = snapshot.sourceDisplayName
                 let found = try await validatedOriginal(for: snapshot, forExport: true) { [self] in
-                    showStatus(snapshot.provider == .cma ? "Downloading high-resolution museum JPEG…"
-                               : "Downloading original from \(snapshot.sourceDisplayName)…", isError: false, action: .cancel)
+                    let what = snapshot.provider == .cma ? "high-resolution museum JPEG"
+                        : snapshot.provider == .saam ? "published JPEG"
+                        : "original"
+                    showStatus("Downloading \(what) from \(snapshot.sourceDisplayName)…", isError: false, action: .cancel)
                 }
                 temporary = found.file
                 try Task.checkCancellation()
@@ -1995,6 +2009,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             }
             try Task.checkCancellation()
             choice = await chooseDestination(name: name, kind: kind, isLocal: isLocal,
+                                             publishedJPEG: isPublishedJPEGExport(item),
                                              protectedRoots: protectedRoots, credit: panelCredit)
             try Task.checkCancellation()
             guard let destination = choice else {
@@ -2045,6 +2060,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             let label = uploader.isEmpty ? "Wallhaven" : "Wallhaven · uploaded by \(uploader)"
             return "\(label). Rights not stated; the original owner retains copyright. For personal use."
         }
+        // SAAM's own credit line already opens with the museum's name; don't repeat it.
+        if reference.provider == .saam {
+            return [reference.exportCredit, reference.licenseDescription].compactMap { $0 }.joined(separator: " · ")
+        }
         var fields = [reference.sourceDisplayName] + [reference.exportCredit, reference.licenseDescription].compactMap { $0 }
         if reference.provider == .nasa { fields.append("NASA does not endorse this use.") }
         return fields.joined(separator: " · ")
@@ -2088,17 +2107,18 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
     }
 
-    private func chooseDestination(name: String, kind: OriginalKind, isLocal: Bool, protectedRoots: [URL],
-                                   credit: String?) async -> URL? {
+    private func chooseDestination(name: String, kind: OriginalKind, isLocal: Bool, publishedJPEG: Bool,
+                                   protectedRoots: [URL], credit: String?) async -> URL? {
         if let exportDestinationOverride { return await exportDestinationOverride(name, kind) }
         guard !Task.isCancelled else { return nil }
         let panel = NSSavePanel()
         let panelDelegate = ExportPanelDelegate(protectedRoots: protectedRoots)
         panel.delegate = panelDelegate
-        panel.title = isLocal ? "Save Copy" : "Download Original"
+        panel.title = isLocal ? "Save Copy" : publishedJPEG ? "Save Published JPEG" : "Download Original"
         panel.prompt = "Save"
         panel.message = isLocal ? "Choose where to save an exact copy. The original file stays untouched."
-            : ["Choose where to save the full-resolution original.", credit].compactMap { $0 }.joined(separator: "\n")
+            : ["Choose where to save \(publishedJPEG ? "the museum’s published JPEG" : "the full-resolution original").", credit]
+                .compactMap { $0 }.joined(separator: "\n")
         panel.nameFieldStringValue = name
         panel.allowedContentTypes = kind.contentTypes
         panel.canCreateDirectories = true
@@ -2121,9 +2141,16 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private func presentExportFailure(_ error: Error, item: BrowserItem, sourceName: String) {
         let isLocal: Bool
         if case .local = item { isLocal = true } else { isLocal = false }
-        let title = isLocal ? "Could Not Save Copy" : "Could Not Download Original"
+        let title: String
+        if isLocal { title = "Could Not Save Copy" }
+        else if isPublishedJPEGExport(item) { title = "Could Not Save Published JPEG" }
+        else { title = "Could Not Download Original" }
         let message = friendlyMessage(for: error, source: sourceName)
-        showStatus("\(isLocal ? "Couldn’t save copy" : "Couldn’t download original"): \(message)", isError: true)
+        let status: String
+        if isLocal { status = "Couldn’t save copy" }
+        else if isPublishedJPEGExport(item) { status = "Couldn’t save published JPEG" }
+        else { status = "Couldn’t download original" }
+        showStatus("\(status): \(message)", isError: true)
         logger.error("Saving a copy failed: \(error.localizedDescription, privacy: .public)")
         guard let window else { return }
         let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = title; alert.informativeText = message
@@ -2150,11 +2177,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let local: Bool
         if case .local = item { local = true } else { local = false }
         let restriction = exportDisabledReason(for: item)
+        let saving = local ? "Save copy" : isPublishedJPEGExport(item) ? "Save published JPEG" : "Download original"
         cell.configureDownload(available: busy || restriction == nil, busy: busy,
-                               label: local ? "Save copy" : "Download original",
+                               label: saving,
                                toolTip: restriction ?? "\(exportTitle(item)) (⇧⌘S)",
                                help: restriction ?? (local ? "Saves an exact copy of this image to a folder you choose."
-                                                          : "Saves the full-resolution original to a folder you choose."),
+                                                          : "Saves \(isPublishedJPEGExport(item) ? "the museum’s published JPEG" : "the full-resolution original") to a folder you choose."),
                                action: { [weak self] in self?.exportButtonPressed(item) })
     }
 
@@ -2168,15 +2196,16 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         var local = false
         if case .local? = item { local = true }
         let title = item.map { exportTitle($0) } ?? "Download Original…"
+        let saving = local ? "Save copy" : isPublishedJPEGExport(item) ? "Save published JPEG" : "Download original"
         let idle = reason ?? (exporting && !busy ? "Wait for the current download to finish." : "\(title) (⇧⌘S)")
         downloadButton.isHidden = item == nil
         downloadButton.isEnabled = enabled
         downloadButton.alphaValue = enabled ? 1 : 0.45
         downloadButton.image = NSImage(systemSymbolName: busy ? "xmark" : "arrow.down.to.line", accessibilityDescription: nil)
         downloadButton.toolTip = busy ? "Cancel Download" : idle
-        downloadButton.setAccessibilityLabel(busy ? "Cancel download" : local ? "Save copy" : "Download original")
+        downloadButton.setAccessibilityLabel(busy ? "Cancel download" : saving)
         downloadButton.setAccessibilityHelp(busy ? nil : reason ?? (local ? "Saves a copy of this file to a folder you choose."
-                                                                         : "Saves the full-resolution original to a folder you choose."))
+                                                                         : "Saves \(isPublishedJPEGExport(item) ? "the museum’s published JPEG" : "the full-resolution original") to a folder you choose."))
         stageDownloadButton.isHidden = item == nil
         stageDownloadButton.isEnabled = enabled
         stageDownloadButton.idleLabel = local ? "Save copy" : "Download original"
@@ -2952,14 +2981,14 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         func catalog(_ id: RemoteProviderID, _ symbol: String) -> SidebarNode {
             SidebarNode(.catalog(id), title: id.displayName, symbolName: symbol)
         }
-        // All ten sources, each in exactly one group.
+        // All eleven sources, each in exactly one group.
         let wallpapers = [
             SidebarNode(.discover, title: RemoteProviderID.wallhaven.displayName, symbolName: "globe"),
             catalog(.plasma, "desktopcomputer"), catalog(.pepper, "paintbrush"), catalog(.portfolios, "person.crop.square")
         ]
         let museums = [
             SidebarNode(.cma, title: RemoteProviderID.cma.displayName, symbolName: "building.columns"),
-            catalog(.met, "building.columns"), catalog(.wellcome, "books.vertical")
+            catalog(.met, "building.columns"), catalog(.wellcome, "books.vertical"), catalog(.saam, "building.columns")
         ]
         let photography = [
             SidebarNode(.openverse, title: RemoteProviderID.openverse.displayName, symbolName: "camera"),
@@ -3585,7 +3614,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         ← → — previous or next wallpaper (also ⌘[ and ⌘])
         Return — Set Wallpaper
         ⌘D — Add to or Remove from Favorites
-        ⇧⌘S — Download Original… (Save a Copy… for a local file); ⌘. cancels
+        ⇧⌘S — Download Original… (Save Published JPEG… for SAAM; Save a Copy… for a local file); ⌘. cancels
         F — focus mode in the preview; Esc brings the details back
         Esc — leave the preview or an artist's works
         ⌘F — search the current source

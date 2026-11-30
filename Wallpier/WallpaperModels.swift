@@ -168,6 +168,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case openverse
     case cma
     case plasma, pepper, met, wellcome, inaturalist, nasa
+    case saam
     case portfolios
 
     var isCatalog: Bool {
@@ -177,7 +178,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         }
     }
 
-    var filtersPublishedCatalog: Bool { self == .plasma || self == .pepper || self == .portfolios }
+    var filtersPublishedCatalog: Bool { self == .plasma || self == .pepper || self == .portfolios || self == .saam }
 
     var displayName: String {
         switch self {
@@ -190,6 +191,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .wellcome: return "Wellcome Collection"
         case .inaturalist: return "iNaturalist"
         case .nasa: return "NASA Images"
+        case .saam: return "Smithsonian American Art"
         case .portfolios: return "Artist Portfolios"
         }
     }

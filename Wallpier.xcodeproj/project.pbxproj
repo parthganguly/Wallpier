@@ -39,6 +39,10 @@
 		C3AE91A43041EC41004BF2F2 /* openverse-detail.json in Resources */ = {isa = PBXBuildFile; fileRef = C3AE91A53041EC41004BF2F2 /* openverse-detail.json */; };
 		B2AE91553041EC40004BF2F2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B2AE91543041EC40004BF2F2 /* Assets.xcassets */; };
 		B7721100FAAA000000000017 /* CatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000017 /* CatalogTests.swift */; };
+		B77211005A41000000000001 /* SAAMCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = B77211005A41000000000002 /* SAAMCatalog.swift */; };
+		B77211005A41000000000003 /* SAAMCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B77211005A41000000000004 /* SAAMCatalogAdapter.swift */; };
+		B77211005A41000000000005 /* SAAMCatalog.jsonz in Resources */ = {isa = PBXBuildFile; fileRef = B77211005A41000000000006 /* SAAMCatalog.jsonz */; };
+		B77211005A41000000000007 /* SAAMCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B77211005A41000000000008 /* SAAMCatalogTests.swift */; };
 		B2AE91633041EC41004BF2F2 /* WallpierTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91623041EC41004BF2F2 /* WallpierTests.swift */; };
 		B2AE916D3041EC41004BF2F2 /* WallpierUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE916C3041EC41004BF2F2 /* WallpierUITests.swift */; };
 		B2AE916F3041EC41004BF2F2 /* WallpierUITestsLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE916E3041EC41004BF2F2 /* WallpierUITestsLaunchTests.swift */; };
@@ -97,6 +101,10 @@
 		B2AE915E3041EC41004BF2F2 /* WallpierTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WallpierTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B7721100FAB0000000000011 /* PortfolioCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortfolioCatalogAdapter.swift; sourceTree = "<group>"; };
 		B7721100FAB0000000000017 /* CatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogTests.swift; sourceTree = "<group>"; };
+		B77211005A41000000000002 /* SAAMCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SAAMCatalog.swift; sourceTree = "<group>"; };
+		B77211005A41000000000004 /* SAAMCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SAAMCatalogAdapter.swift; sourceTree = "<group>"; };
+		B77211005A41000000000006 /* SAAMCatalog.jsonz */ = {isa = PBXFileReference; lastKnownFileType = file; path = SAAMCatalog.jsonz; sourceTree = "<group>"; };
+		B77211005A41000000000008 /* SAAMCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SAAMCatalogTests.swift; sourceTree = "<group>"; };
 		B2AE91623041EC41004BF2F2 /* WallpierTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpierTests.swift; sourceTree = "<group>"; };
 		B2AE91683041EC41004BF2F2 /* WallpierUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WallpierUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B2AE916C3041EC41004BF2F2 /* WallpierUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpierUITests.swift; sourceTree = "<group>"; };
@@ -173,6 +181,9 @@
 				B7721100FAB000000000000F /* PepperCatalogAdapter.swift */,
 				B7721100FAB0000000000010 /* INaturalistCatalogAdapter.swift */,
 				B7721100FAB0000000000011 /* PortfolioCatalogAdapter.swift */,
+				B77211005A41000000000002 /* SAAMCatalog.swift */,
+				B77211005A41000000000004 /* SAAMCatalogAdapter.swift */,
+				B77211005A41000000000009 /* Resources */,
 				C4AE91B33041EC41004BF2F2 /* CMAProvider.swift */,
 				C4AE91B13041EC41004BF2F2 /* DisplayText.swift */,
 				B2AE91953041EC41004BF2F2 /* RemoteWallpaperCache.swift */,
@@ -187,10 +198,19 @@
 			isa = PBXGroup;
 			children = (
 				B7721100FAB0000000000017 /* CatalogTests.swift */,
+				B77211005A41000000000008 /* SAAMCatalogTests.swift */,
 				B2AE91623041EC41004BF2F2 /* WallpierTests.swift */,
 				B2AE919C3041EC41004BF2F2 /* Fixtures */,
 			);
 			path = WallpierTests;
+			sourceTree = "<group>";
+		};
+		B77211005A41000000000009 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				B77211005A41000000000006 /* SAAMCatalog.jsonz */,
+			);
+			path = Resources;
 			sourceTree = "<group>";
 		};
 		B2AE919C3041EC41004BF2F2 /* Fixtures */ = {
@@ -318,6 +338,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B2AE91553041EC40004BF2F2 /* Assets.xcassets in Resources */,
+				B77211005A41000000000005 /* SAAMCatalog.jsonz in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -368,6 +389,8 @@
 				B7721100FAAA00000000000F /* PepperCatalogAdapter.swift in Sources */,
 				B7721100FAAA000000000010 /* INaturalistCatalogAdapter.swift in Sources */,
 				B7721100FAAA000000000011 /* PortfolioCatalogAdapter.swift in Sources */,
+				B77211005A41000000000001 /* SAAMCatalog.swift in Sources */,
+				B77211005A41000000000003 /* SAAMCatalogAdapter.swift in Sources */,
 				C4AE91B23041EC41004BF2F2 /* CMAProvider.swift in Sources */,
 				C4AE91B03041EC41004BF2F2 /* DisplayText.swift in Sources */,
 				B2AE91943041EC41004BF2F2 /* RemoteWallpaperCache.swift in Sources */,
@@ -380,6 +403,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B7721100FAAA000000000017 /* CatalogTests.swift in Sources */,
+				B77211005A41000000000007 /* SAAMCatalogTests.swift in Sources */,
 				B2AE91633041EC41004BF2F2 /* WallpierTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
