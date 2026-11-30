@@ -179,6 +179,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case flickr
     /// The author's own WordPress gallery feed, read from his site's documented REST collection.
     case tysonTan
+    case artic
 
     var isCatalog: Bool {
         switch self {
@@ -202,6 +203,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .nasa: return "NASA Images"
         case .flickr: return "Flickr"
         case .saam: return "Smithsonian American Art"
+        case .artic: return "Art Institute of Chicago"
         case .portfolios: return "Artist Portfolios"
         case .opengameart: return "OpenGameArt"
         case .rijksmuseum: return "Rijksmuseum"
