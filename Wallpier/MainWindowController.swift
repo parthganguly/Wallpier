@@ -279,6 +279,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     let reviewSourceButton = NSButton(title: "Review Original Source", target: nil, action: nil)
     /// Cleveland Museum of Art: what the source is, shown whenever its results are.
     let cmaNoticeLabel = NSTextField(labelWithString: "Open-access (CC0) works from the Cleveland Museum of Art.")
+    /// Weasyl's scope, shown whenever its results are: text and source lines only, never pictures.
+    let weasylNoticeLabel = NSTextField(labelWithString: "Recent visual submissions. Open a result on Weasyl to see the artwork.")
     /// Opens the selected work's credited creator, one level deep, in place of the gallery.
     let moreByButton = NSButton(title: "More by", target: nil, action: nil)
     /// The museum's own page for a work that can only be browsed.
@@ -642,7 +644,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         loadMoreButton.toolTip = "Load the next page of Openverse results"
         reviewSourceButton.toolTip = selectedReference?.useRestriction?.errorDescription
         loadMoreButton.isHidden = true
-        discoverBar.leadingGroup.setViews([categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp, openverseLicensePopUp, openverseNoticeLabel, cmaNoticeLabel], in: .leading)
+        discoverBar.leadingGroup.setViews([categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp, openverseLicensePopUp, openverseNoticeLabel, cmaNoticeLabel, weasylNoticeLabel], in: .leading)
         pendingSearchLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         pendingSearchLabel.textColor = .secondaryLabelColor
         pendingSearchLabel.lineBreakMode = .byTruncatingTail
@@ -1133,6 +1135,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .openverse: searchField.setAccessibilityHelp("Searches openly licensed Wikimedia Commons images on Openverse")
         case .portfolios: searchField.setAccessibilityHelp("Searches Wallpier’s reviewed collection of openly licensed illustrations and game scenes")
         case .cma: searchField.setAccessibilityHelp("Searches open-access works at the Cleveland Museum of Art")
+        case .weasyl: searchField.setAccessibilityHelp("Searches titles, uploader accounts and tags in Weasyl’s public frontpage")
         default: searchField.setAccessibilityHelp(searchField.placeholderString)
         }
         searchField.toolTip = "Search \(discoverName) (⌘F). Results appear in Discover."
@@ -1331,7 +1334,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                     showStatus("\(query.provider.displayName) allows \(remaining) more requests this minute.", isError: false)
                 }
                 if result.hiddenCount > 0 {
-                    showStatus("\(hiddenResults) \(query.provider.displayName) result\(hiddenResults == 1 ? " was" : "s were") hidden: the image host, license or links couldn’t be verified.", isError: false)
+                    let reason = query.provider == .weasyl
+                        ? "they were not visual, general-audience submissions"
+                        : "the image host, license or links couldn’t be verified"
+                    showStatus("\(hiddenResults) \(query.provider.displayName) result\(hiddenResults == 1 ? " was" : "s were") hidden: \(reason).", isError: false)
                 }
                 if appending { finishPendingAdvance(generation) }
                 DispatchQueue.main.async { [weak self] in self?.loadMoreIfNeeded() }
@@ -1394,6 +1400,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         cmaNoticeLabel.textColor = .secondaryText
         cmaNoticeLabel.lineBreakMode = .byTruncatingTail
         cmaNoticeLabel.toolTip = "Works the Cleveland Museum of Art has released as CC0 open access. Each work credits its maker and links to the museum’s own page."
+        weasylNoticeLabel.font = small
+        weasylNoticeLabel.textColor = .secondaryText
+        weasylNoticeLabel.lineBreakMode = .byTruncatingTail
+        weasylNoticeLabel.toolTip = "Wallpier lists each Weasyl submission’s title, the account that uploaded it and a direct link to its page. No pictures are shown or downloaded."
 
         for button in [moreByButton, viewOnMuseumButton, creatorLinkButton] {
             button.controlSize = .small
@@ -1901,6 +1911,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// Why this item can't be saved, in the words the controls show; nil when it can. A local file can always be copied.
     private func exportDisabledReason(for item: BrowserItem) -> String? {
         guard case .remote(let reference) = item else { return nil }
+        if reference.provider == .weasyl {
+            return "Wallpier lists Weasyl submissions as text only. View the submission on Weasyl."
+        }
         if reference.cmaKind == .metadataOnly { return "No downloadable image is listed for this record. View it on the Cleveland Museum of Art." }
         guard let restriction = reference.exportRestriction else { return nil }
         switch restriction {
@@ -2952,10 +2965,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         func catalog(_ id: RemoteProviderID, _ symbol: String) -> SidebarNode {
             SidebarNode(.catalog(id), title: id.displayName, symbolName: symbol)
         }
-        // All ten sources, each in exactly one group.
+        // All eleven sources, each in exactly one group.
         let wallpapers = [
             SidebarNode(.discover, title: RemoteProviderID.wallhaven.displayName, symbolName: "globe"),
-            catalog(.plasma, "desktopcomputer"), catalog(.pepper, "paintbrush"), catalog(.portfolios, "person.crop.square")
+            catalog(.plasma, "desktopcomputer"), catalog(.pepper, "paintbrush"), catalog(.portfolios, "person.crop.square"),
+            catalog(.weasyl, "paintpalette")
         ]
         let museums = [
             SidebarNode(.cma, title: RemoteProviderID.cma.displayName, symbolName: "building.columns"),
@@ -3278,6 +3292,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         [categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp].forEach { $0.isHidden = source != .wallhaven }
         [openverseLicensePopUp, openverseNoticeLabel].forEach { $0.isHidden = source != .openverse }
         cmaNoticeLabel.isHidden = source != .cma
+        weasylNoticeLabel.isHidden = source != .weasyl
         // Blank browsing lists open-access works with images; typed text searches all public records.
         cmaNoticeLabel.stringValue = state.cmaSearch.trimmedQuery.isEmpty
             ? "Open-access (CC0) works with images from the Cleveland Museum of Art."
@@ -3418,6 +3433,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                     emptyStateView.show(symbolName: "magnifyingglass", title: "No Results",
                                         message: "No wide, large Wikimedia Commons JPEGs with this public-domain license matched on Openverse." + hidden)
                 }
+            } else if state.discoverProvider == .weasyl {
+                emptyStateView.show(symbolName: "magnifyingglass", title: "No Results",
+                                    message: "No Weasyl submission in the frontpage’s recent feed matched. Wallpier filters that feed to visual, general-audience submissions, listed as text only.")
             } else if state.discoverProvider.isCatalog {
                 if hasUnloadedResults {
                     emptyStateView.show(symbolName: "magnifyingglass", title: "No Verifiable Results Yet",
@@ -3565,6 +3583,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
         Openverse results are wide, large, non-mature Wikimedia Commons JPEGs reported as CC0 or public domain. Wallpier shows each \
         one's creator, source and reported license; Openverse doesn't verify licenses, so review the source page before reuse.
+
+        Weasyl is listed as text only: Wallpier reads the site's public frontpage feed and shows each eligible submission’s title, \
+        the account that uploaded it and a direct link to the submission, without any pictures. Only visual, general-audience \
+        submissions appear, and the feed is fetched once when you ask for it, never kept on disk or refreshed on its own.
 
         “More by” opens a creator’s works when the source identifies that creator. Click “Back to” or press Esc to return. \
         Works labeled for browsing open on their source site. The preview shows available credit and rights information.
@@ -3890,6 +3912,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                                     .compactMap { $0 }.joined(separator: "\n"), style: .text)
                 return item
             case .settable?, nil: break
+            }
+            // Weasyl is a text catalogue: its card carries the title, the uploading account and the
+            // direct source URL, and no thumbnail is ever requested for it.
+            if ref.provider == .weasyl {
+                item.setCaption(WeasylCatalogAdapter.cardText(for: ref), style: .text)
+                return item
             }
             guard let url = ref.galleryThumbnailURL(large: pixels > 340) else { item.setThumbnail(nil); return item }
             remoteThumbnailProvider.requestThumbnail(for: url, maximumPixelSize: maximumPixelSize) { [weak item] image in

@@ -169,6 +169,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case cma
     case plasma, pepper, met, wellcome, inaturalist, nasa
     case portfolios
+    case weasyl
 
     var isCatalog: Bool {
         switch self {
@@ -191,6 +192,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .inaturalist: return "iNaturalist"
         case .nasa: return "NASA Images"
         case .portfolios: return "Artist Portfolios"
+        case .weasyl: return "Weasyl"
         }
     }
 }
@@ -282,6 +284,8 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
         switch provider {
         case .openverse?: return uploader.map(DisplayText.creator)
         case .cma?: return cmaCreditName
+        // Weasyl's frontpage names the uploading account, not a verified maker: no creator is claimed.
+        case .weasyl?: return nil
         case .wallhaven?, nil: return uploader
         default: return uploader.map(DisplayText.creator)
         }
