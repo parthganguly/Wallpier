@@ -1,5 +1,6 @@
 import AppKit
 import os.log
+import UniformTypeIdentifiers
 
 /// Archival paper (light) or darkroom charcoal (dark) the wallpapers sit on, following appearance changes.
 private final class BackdropView: NSView {
@@ -179,6 +180,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private(set) lazy var state = stateStore.load()
 
     private var localURLs: [URL] = []
+    /// File > Choose Image…: the one file shown instead of the folder; never persisted.
+    private var chosenImage: URL?
     private(set) var remoteResults: [WallpaperReference] = []
     private var currentPage = 0
     private var lastPage = 0
@@ -1053,7 +1056,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if let creatorLevel { return creatorLevel.results.map(BrowserItem.remote) }
         switch state.currentSource {
         case .discover: return remoteResults.map(BrowserItem.remote)
-        case .local: return localURLs.map(BrowserItem.local)
+        case .local: return chosenImage.map { [BrowserItem.local($0)] } ?? localURLs.map(BrowserItem.local)
         case .favorites: return state.favorites.map(BrowserItem.remote)
         case .collections: return selectedCollection?.wallpapers.map(BrowserItem.remote) ?? []
         }
@@ -1154,7 +1157,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
     }
 
-    private func selectSource(_ source: LibrarySource) {
+    private func selectSource(_ source: LibrarySource, keepingChosenImage: Bool = false) {
+        if !keepingChosenImage, chosenImage != nil {
+            chosenImage = nil   // Any other navigation ends the transient view and shows the real folder again.
+            let path = state.folderPath
+            folderPathLabel.stringValue = path.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? ""; folderPathLabel.toolTip = path
+        }
         searchTask?.cancel()
         searchGeneration = UUID()
         searchTask = nil
@@ -1738,6 +1746,39 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             guard response == .OK, let folderURL = panel.url, let self else { return }
             openFolder(folderURL)
         }
+    }
+
+    /// File > Choose Image… temporarily shows the selected file in the Folder gallery.
+    @objc func chooseImage(_ sender: Any?) {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose an Image"; panel.prompt = "Choose Image"
+        panel.message = "Choose a JPEG, PNG or HEIC image to preview."
+        panel.canChooseDirectories = false; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = SupportedWallpaperFiles.extensions.sorted().compactMap { UTType(filenameExtension: $0) }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.openImage(url)
+        }
+    }
+
+    func openImage(_ imageURL: URL) {
+        guard SupportedWallpaperFiles.isSupported(imageURL) else {
+            presentError(title: "Could Not Open Image", message: "Choose a JPEG, PNG or HEIC image.")
+            return
+        }
+        // Transient single-image view in the Folder gallery: that file only. The configured folder, its
+        // contents, selection, rotation place and schedule, and the desktop are all left untouched.
+        let url = imageURL.standardizedFileURL
+        chosenImage = url
+        selectSource(.local, keepingChosenImage: true)
+        folderPathLabel.stringValue = (url.path as NSString).abbreviatingWithTildeInPath; folderPathLabel.toolTip = url.path
+    }
+
+    /// An exact static homepage from SourceNavigation; opened in the browser, never fetched here.
+    @objc func openWebsite(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        urlOpener(url)
     }
 
     func openFolder(_ folderURL: URL) { selectSource(.local); loadFolder(folderURL, persistSelection: true) }
@@ -2363,7 +2404,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private func rememberSelection(_ item: BrowserItem) {
         selectionRevision += 1
         switch item {
-        case .local(let url): state.selectedImagePath = url.path
+        case .local(let url): if chosenImage == nil { state.selectedImagePath = url.path }
         case .remote(let ref):
             state.selectedRemoteIdentity = ref.identityKey
             if creatorLevel != nil { creatorLevel?.selectedIdentity = ref.identityKey }
@@ -2952,23 +2993,18 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private func refreshSidebar() {
         let rotating = state.rotationInterval != .off
         let folderName = state.folderPath.map { URL(fileURLWithPath: $0).lastPathComponent }
-        func catalog(_ id: RemoteProviderID, _ symbol: String) -> SidebarNode {
-            SidebarNode(.catalog(id), title: id.displayName, symbolName: symbol)
+        func source(_ id: RemoteProviderID) -> SidebarNode {
+            let item: SidebarItem
+            switch id {
+            case .wallhaven: item = .discover
+            case .openverse: item = .openverse
+            case .cma: item = .cma
+            default: item = .catalog(id)
+            }
+            return SidebarNode(item, title: id.displayName, symbolName: id.sidebarSymbol)
         }
-        // All eleven sources, each in exactly one group.
-        let wallpapers = [
-            SidebarNode(.discover, title: RemoteProviderID.wallhaven.displayName, symbolName: "globe"),
-            catalog(.plasma, "desktopcomputer"), catalog(.pepper, "paintbrush"), catalog(.portfolios, "person.crop.square"),
-            catalog(.opengameart, "gamecontroller")
-        ]
-        let museums = [
-            SidebarNode(.cma, title: RemoteProviderID.cma.displayName, symbolName: "building.columns"),
-            catalog(.met, "building.columns"), catalog(.wellcome, "books.vertical"), catalog(.rijksmuseum, "building.columns")
-        ]
-        let photography = [
-            SidebarNode(.openverse, title: RemoteProviderID.openverse.displayName, symbolName: "camera"),
-            catalog(.inaturalist, "leaf"), catalog(.nasa, "sparkles")
-        ]
+        // Every source, each in exactly one group, from the same list the View menu uses.
+        let sourceGroups = SourceNavigation.groups.map { SidebarNode(group: $0.title, children: $0.providers.map(source)) }
         let library = [
             SidebarNode(.favorites, title: "Favorites", symbolName: "heart", count: state.favorites.count),
             SidebarNode(.local, title: folderName ?? "Folder", symbolName: "folder",
@@ -2982,11 +3018,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         // The user's own library first, with `+` in the Collections header; then the sources, grouped.
         let groups = [
             SidebarNode(group: "Library", children: library),
-            SidebarNode(group: "Collections", children: collections, hasAddButton: true),
-            SidebarNode(group: "Museums & Archives", children: museums),
-            SidebarNode(group: "Photography & Space", children: photography),
-            SidebarNode(group: "Wallpapers & Digital", children: wallpapers)
-        ]
+            SidebarNode(group: "Collections", children: collections, hasAddButton: true)
+        ] + sourceGroups
         sidebar.reload(groups: groups, selection: currentSidebarItem)
     }
 
@@ -3335,6 +3368,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             // Names the request the results came from, which the edited controls may no longer describe.
             window.subtitle = totalResults > 0 ? "\(resultOptions?.resultsDescription ?? "Results") on \(discoverName) · \(remoteResults.count.formatted()) of \(totalResults.formatted())" : ""
         case .local:
+            if let chosenImage { window.title = chosenImage.lastPathComponent; window.subtitle = "Chosen image"; break }
             window.title = state.folderPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Folder"
             window.subtitle = state.folderPath == nil || isLoadingFolder ? "" : wallpapers
         case .favorites:
