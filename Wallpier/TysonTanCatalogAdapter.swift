@@ -117,7 +117,7 @@ struct TysonTanCatalogAdapter: CatalogAdapter {
             return RemoteSearchPage(wallpapers: [], currentPage: requested, lastPage: 1, total: 0,
                                     rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil))
         }
-        let records = try await corpus(transport: transport)
+        let records = try await corpus(transport)
         let query = options.trimmedQuery
         var wallpapers: [WallpaperReference] = []
         var hidden = 0
@@ -143,7 +143,7 @@ struct TysonTanCatalogAdapter: CatalogAdapter {
         guard reference.providerIdentifier == id.rawValue, let identifier = Self.identifier(reference.wallpaperID) else {
             throw RemoteProviderError.catalogOriginalIneligible
         }
-        let records = try await corpus(transport: transport)
+        let records = try await corpus(transport)
         guard let fresh = records.first(where: { $0.id == identifier }).flatMap(Self.reference(from:)),
               fresh.wallpaperID == reference.wallpaperID else { throw RemoteProviderError.catalogOriginalIneligible }
         return fresh
