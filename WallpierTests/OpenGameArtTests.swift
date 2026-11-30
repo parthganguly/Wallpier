@@ -163,14 +163,15 @@ extension WallpierTests {
         _ = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: transport)
         XCTAssertEqual(client.requests.count, 4)
         XCTAssertEqual(clock.pauses, [10, 10])
-        XCTAssertTrue(OpenGameArtCatalogAdapter.sampleNotice(store: adapter.store).contains("Not searchable here"))
+        XCTAssertTrue(OpenGameArtCatalogAdapter.sampleNotice(store: adapter.store).contains("Search filters the latest and popular"))
     }
 
     func testOpenGameArtDownloadMustMatchTheObservedFileAndLaterWithholdingDowngrades() async throws {
         let png = Self.ogaPNG
         let item = ogaItem("100", slug: "native", files: [ogaFile("tiles.png", length: png.count)])
         let (adapter, transport, _, _) = ogaSetup([item])
-        let reference = try XCTUnwrap(adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: transport).wallpapers.first)
+        let result = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: transport)
+        let reference = try XCTUnwrap(result.wallpapers.first)
         let refreshed = try await adapter.refresh(reference, transport: transport)
         XCTAssertEqual(refreshed.originalURL, reference.originalURL)
 
