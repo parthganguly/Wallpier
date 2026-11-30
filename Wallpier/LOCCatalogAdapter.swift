@@ -268,6 +268,11 @@ final class LOCCorpus {
     }
 }
 
+private struct LOCPersonEntry: Decodable {
+    let name: String?, role: String?
+    enum CodingKeys: String, CodingKey { case name = "Name", role = "Role" }
+}
+
 private extension KeyedDecodingContainer {
     func texts(_ key: Key) -> [String] {
         if let list = try? decode([String?].self, forKey: key) {
@@ -281,11 +286,7 @@ private extension KeyedDecodingContainer {
     }
 
     func people(_ key: Key) -> [LOCRecord.Person] {
-        struct Entry: Decodable {
-            let name: String?, role: String?
-            enum CodingKeys: String, CodingKey { case name = "Name", role = "Role" }
-        }
-        guard let list = try? decode([Entry?].self, forKey: key) else { return [] }
+        guard let list = try? decode([LOCPersonEntry?].self, forKey: key) else { return [] }
         return list.compactMap { entry in
             // Names stay exactly as the record gives them (initials keep their periods).
             guard let name = entry?.name?.trimmingCharacters(in: CharacterSet(charactersIn: " ,\n")), !name.isEmpty else { return nil }
