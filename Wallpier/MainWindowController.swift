@@ -100,7 +100,7 @@ private struct CreatorLevel {
     var returnedCount = 0
 
     /// Every shown work is explicit CC0, so "Open-access works" is true of the whole view.
-    var allOpenAccess: Bool { provider != .cma || results.allSatisfy { $0.cma?.isCC0 == true } }
+    var allOpenAccess: Bool { provider != .artic && (provider != .cma || results.allSatisfy { $0.cma?.isCC0 == true }) }
     var isTruncated: Bool { (matchTotal ?? 0) > returnedCount }
     var cacheKey: String { "\(provider.rawValue):\(isAccount ? "account:" : "")\(creatorID)" }
     var subtitle: String {
@@ -1136,6 +1136,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private func configureSearchField() {
         searchField.placeholderString = state.discoverProvider == .nga ? "Search the Gallery snapshot"
             : state.discoverProvider == .saam ? "Search the Smithsonian snapshot"
+            : state.discoverProvider == .artic ? "Search the Art Institute snapshot"
             : state.discoverProvider == .flickr ? "Filter recent Flickr art"
             : state.discoverProvider == .locFreeToUse ? LOCCatalogAdapter.searchLabel()
             : state.discoverProvider.filtersPublishedCatalog
@@ -1150,6 +1151,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .cma: searchField.setAccessibilityHelp("Searches open-access works at the Cleveland Museum of Art")
         case .locFreeToUse: searchField.setAccessibilityHelp("Searches only the Library of Congress Free to Use and Reuse dataset, not the whole Library")
         case .nga: searchField.setAccessibilityHelp(NGACatalogAdapter.snapshotDescription)
+        case .artic: searchField.setAccessibilityHelp(ArticCatalogAdapter.snapshotDescription)
         case .weasyl: searchField.setAccessibilityHelp("Searches titles, uploader accounts and tags in Weasyl’s public frontpage")
         case .flickr: searchField.setAccessibilityHelp("Filters Flickr’s own public tagged recent-upload feeds on this Mac; Flickr itself is never searched")
         case .saam:
@@ -1524,11 +1526,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// What the page's "More by" opens: the creator the selected work credits plainly, from the work's own record.
     private var pivotCreator: CatalogCreator? {
         guard creatorLevel == nil, let reference = selectedReference else { return nil }
-        // A browse-only row pivots only where the source's own record verifies its creator (Tyson
-        // Tan's gallery); account rows pivot through `pivotAccount` instead, as accounts, not artists.
-        if reference.isBrowseOnly, reference.provider != .tysonTan { return nil }
+        if reference.isBrowseOnly, reference.provider != .tysonTan, reference.provider != .artic { return nil }
         if let cma = reference.cmaPivot { return CatalogCreator(id: String(cma.id), name: cma.name) }
-        guard let provider = reference.provider, [.met, .wellcome, .portfolios, .rijksmuseum, .endlessSky, .nga, .tysonTan].contains(provider),
+        guard let provider = reference.provider, [.met, .wellcome, .portfolios, .rijksmuseum, .endlessSky, .nga, .tysonTan, .artic].contains(provider),
               let creator = reference.catalog?.creator, !creator.id.isEmpty,
               !DisplayText.clean(creator.name).isEmpty else { return nil }
         return CatalogCreator(id: creator.id, name: DisplayText.creator(creator.name))
@@ -2003,6 +2003,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         guard case .remote(let reference) = item else { return nil }
         if reference.provider == .weasyl {
             return "Wallpier lists Weasyl submissions as text only. View the submission on Weasyl."
+        }
+        if reference.provider == .artic {
+            return "Open this catalogue record on the Art Institute of Chicago website."
         }
         if reference.cmaKind == .metadataOnly { return "No downloadable image is listed for this record. View it on the Cleveland Museum of Art." }
         guard let restriction = reference.exportRestriction else { return nil }
@@ -4084,6 +4087,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             if ref.provider == .opengameart, ref.isBrowseOnly {
                 let lines: [String?] = [ref.displayTitle, ref.catalog?.credit, "Open on OpenGameArt"]
                 item.setCaption(lines.compactMap { $0 }.joined(separator: "\n"), style: .text)
+                return item
+            }
+            if ref.provider == .artic {
+                item.setCaption([ref.displayTitle, ref.catalog?.credit, ref.catalog?.dateText,
+                                 "Open on Art Institute of Chicago ↗"]
+                                .compactMap { $0 }.joined(separator: "\n"), style: .text)
                 return item
             }
             // Weasyl is a text catalogue: its card carries the title, the uploading account and the

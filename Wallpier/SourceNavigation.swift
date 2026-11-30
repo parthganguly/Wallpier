@@ -9,7 +9,7 @@ enum SourceNavigation {
     }
 
     static let groups: [Group] = [
-        Group(title: "Museums & Archives", providers: [.cma, .met, .wellcome, .rijksmuseum, .locFreeToUse, .nga, .saam]),
+        Group(title: "Museums & Archives", providers: [.cma, .met, .wellcome, .rijksmuseum, .locFreeToUse, .nga, .saam, .artic]),
         Group(title: "Photography & Space", providers: [.openverse, .inaturalist, .nasa]),
         Group(title: "Artist Communities", providers: [.weasyl, .flickr, .tysonTan]),
         Group(title: "Wallpapers & Digital", providers: [.wallhaven, .plasma, .pepper, .portfolios, .opengameart, .endlessSky])
@@ -46,9 +46,6 @@ enum SourceNavigation {
             site("VGen", "https://vgen.co/"), site("Lospec Gallery", "https://lospec.com/gallery"),
             site("Pixel Joint", "https://pixeljoint.com/"),
             site("Wallpaper Abyss", "https://wall.alphacoders.com/")
-        ]),
-        WebsiteGroup(title: "Institutions", sites: [
-            site("Art Institute of Chicago", "https://www.artic.edu/collection"),
         ])
     ]
 }
@@ -58,7 +55,7 @@ extension RemoteProviderID {
         switch self {
         case .wallhaven: return "globe"
         case .openverse: return "camera"
-        case .cma, .met, .rijksmuseum, .nga, .saam: return "building.columns"
+        case .cma, .met, .rijksmuseum, .nga, .saam, .artic: return "building.columns"
         case .wellcome, .locFreeToUse: return "books.vertical"
         case .plasma: return "desktopcomputer"
         case .tysonTan: return "person.crop.square"

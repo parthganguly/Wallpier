@@ -758,8 +758,8 @@ extension WallpierTests {
             XCTAssertEqual(actual, 0)
         }
 
-        // Titles sort, so paging is deterministic; the titled work lands first.
-        XCTAssertEqual(first.wallpapers.first?.displayTitle, "Butte aux Cailles")
+        // The catalogue keeps the archive's stable artwork ID order across pages.
+        XCTAssertEqual(first.wallpapers.map(\.wallpaperID), (1...20).map(String.init))
         XCTAssertEqual(first.wallpapers.first?.catalog?.creator?.id, "24")
 
         // Search matches the title or the maker names; the creator pivot uses the constituent ID alone.
@@ -873,6 +873,224 @@ extension WallpierTests {
         catch { XCTAssertEqual(error as? RemoteProviderError, .notOpenAccess) }
         do { _ = try await CatalogLibrary(client: CatalogFixtureClient()).checkedReference(for: ghost); XCTFail("expected a refusal") }
         catch { XCTAssertEqual(error as? RemoteProviderError, .catalogBrowseOnly) }
+    }
+
+    // MARK: Art Institute of Chicago
+
+    /// One compact row, exactly as `Scripts/build-artic-corpus.py` writes it.
+    private func articRow(_ id: Int, title: String? = nil, date: String? = nil, artistDisplay: String? = nil,
+                          artistTitle: String? = nil, artistID: Int? = nil, medium: String? = nil,
+                          type: String? = nil, origin: String? = nil, referenceNumber: String? = nil) -> [String: Any] {
+        var row: [String: Any] = ["i": id, "t": title ?? "Study \(id)"]
+        for (key, value) in [("d", date), ("a", artistDisplay), ("n", artistTitle), ("m", medium),
+                             ("y", type), ("o", origin), ("r", referenceNumber)] {
+            if let value { row[key] = value }
+        }
+        if let artistID { row["v"] = artistID }
+        return row
+    }
+
+    /// A corpus in the generator's exact wire format, deflated the way the generator deflates it.
+    private func articCorpus(rows: [[String: Any]]) throws -> ArticCorpus {
+        let document: [String: Any] = [
+            "source": "artic",
+            "archiveSHA256": "632d9b8796015c577ca54120a5466a8cd916ad24ff522b2650a9ef29573f7892",
+            "snapshotDate": "2026-10-18",
+            "generatedAt": "2026-11-30T00:00:00Z",
+            "counts": ["rows": rows.count, "kept": rows.count, "noCreator": 0, "excludedBy": [String: Int]()],
+            "rows": rows
+        ]
+        let json = try JSONSerialization.data(withJSONObject: document)
+        return try ArticCorpus.decode(try (json as NSData).compressed(using: .zlib) as Data)
+    }
+
+    func testCatalogArticCorpusDecodeShowsThePinnedSnapshot() throws {
+        let corpus = try articCorpus(rows: [
+            articRow(26627, title: "A Sunday on La Grande Jatte — 1884", date: "1884/86",
+                     artistDisplay: "Georges Seurat\nFrench, 1859-1891", artistTitle: "Georges Seurat",
+                     artistID: 27732, medium: "Oil on canvas", type: "Painting", origin: "France",
+                     referenceNumber: "1926.224")
+        ])
+        XCTAssertEqual(corpus.header.source, "artic")
+        XCTAssertEqual(corpus.header.archiveSHA256, "632d9b8796015c577ca54120a5466a8cd916ad24ff522b2650a9ef29573f7892")
+        XCTAssertEqual(corpus.header.snapshotDate, "2026-10-18")
+        let work = try XCTUnwrap(corpus.work(id: 26627))
+        XCTAssertEqual(work.title, "A Sunday on La Grande Jatte — 1884")
+        XCTAssertEqual(work.date, "1884/86")
+        XCTAssertEqual(work.artistDisplay, "Georges Seurat\nFrench, 1859-1891")
+        XCTAssertEqual(work.artistTitle, "Georges Seurat")
+        XCTAssertEqual(work.artistID, 27732)
+        XCTAssertEqual([work.medium, work.type, work.origin, work.referenceNumber],
+                       ["Oil on canvas", "Painting", "France", "1926.224"])
+        XCTAssertEqual(work.credit, "Georges Seurat\nFrench, 1859-1891")
+
+        // A row with only the mandatory keys decodes with every optional field absent, never empty fiction.
+        let minimal = try articCorpus(rows: [articRow(9)])
+        let bare = try XCTUnwrap(minimal.works.first)
+        XCTAssertNil(bare.date); XCTAssertNil(bare.artistDisplay); XCTAssertNil(bare.artistTitle)
+        XCTAssertNil(bare.artistID); XCTAssertNil(bare.medium); XCTAssertNil(bare.type)
+        XCTAssertNil(bare.origin); XCTAssertNil(bare.referenceNumber)
+        XCTAssertNil(minimal.work(id: 8))
+        XCTAssertEqual(bare.credit, nil)
+
+        // Corrupt bytes are an error, never a silently empty corpus.
+        XCTAssertThrowsError(try ArticCorpus.decode(Data("not deflate".utf8)))
+    }
+
+    func testCatalogArticSearchPagingAndCreatorPivot() async throws {
+        let rows = (1...25).map { index -> [String: Any] in
+            articRow(index, title: index == 7 ? "Butte aux Cailles" : "Study \(index)",
+                     date: "1890", artistDisplay: index % 2 == 1 ? "Félix Buhot\nFrench, 1847-1898" : "Mary Cassatt",
+                     artistTitle: index % 2 == 1 ? "Félix Buhot" : "Mary Cassatt",
+                     artistID: index % 2 == 1 ? 24 : 31, medium: index == 7 ? "Etching on laid paper" : nil,
+                     type: index == 7 ? "Print" : nil)
+        }
+        let adapter = ArticCatalogAdapter(corpus: try articCorpus(rows: rows))
+        let transport = CatalogTransport(hosts: [], client: CatalogFixtureClient())
+        func search(_ query: String, creator: CatalogCreator? = nil, page: Int) async throws -> RemoteSearchPage {
+            try await adapter.search(CatalogSearchOptions(query: query, creator: creator), page: page, transport: transport)
+        }
+        let first = try await search("", page: 1)
+        XCTAssertEqual(first.wallpapers.count, 20)
+        XCTAssertEqual(first.lastPage, 2)
+        XCTAssertEqual(first.total, 25)
+        XCTAssertEqual(first.hiddenCount, 0)
+        XCTAssertTrue(first.hasMorePages)
+        do {
+            let actual = try await search("", page: 2).wallpapers.count
+            XCTAssertEqual(actual, 5)
+        }
+        do {
+            let actual = try await search("", page: 3).wallpapers.count
+            XCTAssertEqual(actual, 0)
+        }
+
+        // Titles sort, so paging is deterministic; the titled work lands first.
+        XCTAssertEqual(first.wallpapers.first?.displayTitle, "Butte aux Cailles")
+        XCTAssertEqual(first.wallpapers.first?.catalog?.creator?.id, "24")
+
+        // Search matches the title, maker, medium and type; the creator pivot uses the row's own artist id.
+        do {
+            let actual = try await search("aux Cailles", page: 1).wallpapers.map(\.wallpaperID)
+            XCTAssertEqual(actual, ["7"])
+        }
+        do {
+            let actual = try await search("Cassatt", page: 1).total
+            XCTAssertEqual(actual, 12)
+        }
+        do {
+            let actual = try await search("Etching", page: 1).total
+            XCTAssertEqual(actual, 1)
+        }
+        do {
+            let actual = try await search("print", page: 1).total
+            XCTAssertEqual(actual, 1)
+        }
+        do {
+            let actual = try await search("", creator: CatalogCreator(id: "24", name: "Félix Buhot"), page: 1).total
+            XCTAssertEqual(actual, 13)
+        }
+        do {
+            let actual = try await search("", creator: CatalogCreator(id: "99", name: "Nobody"), page: 1).total
+            XCTAssertEqual(actual, 0)
+        }
+    }
+
+    func testCatalogArticIsTextOnlyAndLinksTheOfficialRecord() async throws {
+        let corpus = try articCorpus(rows: [
+            articRow(26627, title: "A Sunday on La Grande Jatte — 1884", date: "1884/86",
+                     artistDisplay: "Georges Seurat\nFrench, 1859-1891", artistTitle: "Georges Seurat",
+                     artistID: 27732),
+            // A qualified, multiple attribution keeps its verbatim text but never gains a pivot id.
+            articRow(100, title: "Etching after van Dyck",
+                     artistDisplay: "Robert van Voerst (Flemish, 1597-1636/37)\nafter Anthony van Dyck (Flemish, 1599-1641)",
+                     artistTitle: "Robert van Voerst", artistID: 27558)
+        ])
+        let adapter = ArticCatalogAdapter(corpus: corpus)
+        let work = try XCTUnwrap(corpus.work(id: 26627))
+        let reference = try XCTUnwrap(ArticCatalogAdapter.reference(for: work))
+        let page = try XCTUnwrap(URL(string: "https://www.artic.edu/artworks/26627"))
+        XCTAssertEqual(reference.sourcePageURL, page)
+        XCTAssertEqual(CatalogLibrary.sourcePage(for: reference), page)
+        XCTAssertNil(CatalogLibrary.licensePage(for: reference))
+        XCTAssertNil(reference.licenseDescription)
+        XCTAssertEqual(reference.catalog?.creator, CatalogCreator(id: "27732", name: "Georges Seurat"))
+        XCTAssertEqual(reference.catalog?.browseOnly, true)
+        XCTAssertEqual(reference.catalog?.dateText, "1884/86")
+
+        // The card's lines: the record's title, its verbatim attribution with qualifiers, and its date.
+        XCTAssertEqual(reference.displayTitle, "A Sunday on La Grande Jatte — 1884")
+        XCTAssertTrue(reference.catalog?.credit?.contains("French, 1859-1891") ?? false)
+        let qualified = try XCTUnwrap(ArticCatalogAdapter.reference(for: XCTUnwrap(corpus.work(id: 100))))
+        XCTAssertTrue(qualified.catalog?.credit?.contains("after Anthony van Dyck") ?? false)
+        XCTAssertNil(qualified.catalog?.creator)
+
+        // Text-only: no URL whatsoever is a media rendition, whatever it claims to be.
+        let iiif = try XCTUnwrap(URL(string: "https://www.artic.edu/iiif/2/e85b4d55-a3c0-1dd2-4b8c-05f5e2ad5eb3/full/843,/0/default.jpg"))
+        XCTAssertFalse(adapter.allowsMedia(page, id: "26627", original: true))
+        XCTAssertFalse(adapter.allowsMedia(page, id: "26627", original: false))
+        XCTAssertFalse(adapter.allowsMedia(iiif, id: "26627", original: true))
+        XCTAssertFalse(adapter.allowsMedia(iiif, id: "26627", original: false))
+        XCTAssertFalse(adapter.allowsMedia(iiif, id: "100", original: true))
+        XCTAssertNil(reference.galleryThumbnailURL(large: false))
+        XCTAssertNil(reference.galleryThumbnailURL(large: true))
+        XCTAssertNil(reference.remotePreview)
+        XCTAssertFalse(CatalogLibrary.canUse(reference))
+        XCTAssertEqual(reference.useRestriction, .catalogBrowseOnly)
+        XCTAssertTrue(reference.isBrowseOnly)
+        XCTAssertEqual(adapter.hosts, ["www.artic.edu"])
+        XCTAssertNil(adapter.expectedSHA256(for: "26627"))
+
+        // Only the record's own exact official page opens; another id's page never does.
+        XCTAssertTrue(adapter.allowsPage(page, id: "26627"))
+        XCTAssertFalse(adapter.allowsPage(ArticCatalogAdapter().endpoint, id: "26627"))
+        XCTAssertFalse(adapter.allowsPage(try XCTUnwrap(URL(string: "https://www.artic.edu/artworks/100")), id: "26627"))
+        XCTAssertFalse(adapter.allowsPage(try XCTUnwrap(URL(string: "https://www.artic.edu/artworks/26627/")) , id: "26627"))
+        XCTAssertFalse(adapter.allowsPage(try XCTUnwrap(URL(string: "http://www.artic.edu/artworks/26627")), id: "26627"))
+        XCTAssertFalse(adapter.allowsPage(page, id: "notanumber"))
+
+        // Refresh hands back the pinned record under the same identity; an unknown id is not open access.
+        let refreshed = try await adapter.refresh(reference, transport: CatalogTransport(hosts: [], client: CatalogFixtureClient()))
+        XCTAssertEqual(refreshed.identityKey, reference.identityKey)
+        XCTAssertEqual(refreshed.catalog, reference.catalog)
+        let unknown = WallpaperReference(providerIdentifier: "artic", wallpaperID: "9", sourcePageURL: reference.sourcePageURL,
+                                         originalURL: reference.originalURL, previewURL: reference.previewURL,
+                                         thumbnailURL: reference.thumbnailURL, width: 0, height: 0, uploader: nil,
+                                         tags: [], cachedLocalPath: nil, title: "Ghost",
+                                         catalog: CatalogRecord(credit: nil, browseOnly: true))
+        do { _ = try await adapter.refresh(unknown, transport: CatalogTransport(hosts: [], client: CatalogFixtureClient())); XCTFail("expected a refusal") }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .notOpenAccess) }
+        do { _ = try await CatalogLibrary(client: CatalogFixtureClient()).checkedReference(for: reference); XCTFail("expected a refusal") }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .catalogBrowseOnly) }
+    }
+
+    /// The bundled snapshot must decode and read as the generator wrote it; a broken resource is a
+    /// broken build, not an empty source.
+    func testCatalogArticBundledSnapshotIsThePinnedTextOnlySource() async throws {
+        let adapter = ArticCatalogAdapter()
+        let corpus = try XCTUnwrap(adapter.corpus, "the bundled AIC snapshot must decode; regenerate Wallpier/Resources/artic-corpus.json.deflate")
+        XCTAssertEqual(corpus.header.source, "artic")
+        XCTAssertEqual(corpus.header.snapshotDate, "2026-10-18")
+        XCTAssertEqual(corpus.header.archiveSHA256, "632d9b8796015c577ca54120a5466a8cd916ad24ff522b2650a9ef29573f7892")
+        XCTAssertEqual(corpus.header.counts.kept, 139_751)
+        XCTAssertEqual(corpus.works.count, corpus.header.counts.kept)
+        XCTAssertEqual(Set(corpus.works.map(\.id)).count, corpus.works.count, "rows are unique by id")
+        XCTAssertTrue(corpus.works.allSatisfy { $0.id > 0 && !$0.title.isEmpty })
+        let seurat = try XCTUnwrap(corpus.work(id: 27992))
+        XCTAssertEqual(seurat.title, "A Sunday on La Grande Jatte — 1884")
+        XCTAssertEqual(seurat.creator, CatalogCreator(id: "40810", name: "Georges Seurat"))
+
+        // Every row that carries a pivot id also carries a maker title: the generator only ever
+        // copies `artist_id` as recorded, and only when `artist_title` matches it.
+        for work in corpus.works.prefix(500) where work.artistID != nil {
+            XCTAssertFalse(work.artistTitle?.isEmpty ?? true)
+        }
+
+        let page = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: CatalogTransport(hosts: [], client: CatalogFixtureClient()))
+        XCTAssertEqual(page.wallpapers.count, 20)
+        XCTAssertTrue(page.wallpapers.allSatisfy { $0.useRestriction == .catalogBrowseOnly && $0.provider == .artic })
+        XCTAssertTrue(page.wallpapers.allSatisfy { $0.sourcePageURL.absoluteString.hasPrefix("https://www.artic.edu/artworks/") })
+        XCTAssertNil(page.wallpapers.first?.galleryThumbnailURL(large: true))
     }
 }
 
