@@ -212,7 +212,8 @@ final class CatalogLibrary {
         do {
             try Task.checkCancellation()
             let mime = response.mimeType?.lowercased()
-            guard let image = Self.inspect(file), mime == image.mime || mime == "application/octet-stream",
+            let genericMIME = mime == "application/octet-stream" || (adapter.pinsDownloads && mime == "binary/octet-stream")
+            guard let image = Self.inspect(file), mime == image.mime || genericMIME,
                   Self.matches(image.width, image.height, reference: current) else { throw RemoteProviderError.mediaRejected }
             if let pinned = adapter.expectedSHA256(for: current.wallpaperID),
                try WallpaperHistoryStore.sha256(of: file) != pinned { throw RemoteProviderError.mediaRejected }
