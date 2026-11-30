@@ -174,6 +174,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case locFreeToUse
     case endlessSky
     case nga
+    case weasyl
 
     var isCatalog: Bool {
         switch self {
@@ -201,6 +202,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .locFreeToUse: return "LoC Free to Use and Reuse"
         case .endlessSky: return "Endless Sky"
         case .nga: return "National Gallery of Art"
+        case .weasyl: return "Weasyl"
         }
     }
 }
@@ -292,6 +294,8 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
         switch provider {
         case .openverse?: return uploader.map(DisplayText.creator)
         case .cma?: return cmaCreditName
+        // Weasyl's frontpage names the uploading account, not a verified maker: no creator is claimed.
+        case .weasyl?: return nil
         case .wallhaven?, nil: return uploader
         default: return uploader.map(DisplayText.creator)
         }
