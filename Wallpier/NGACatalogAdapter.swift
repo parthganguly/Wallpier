@@ -198,6 +198,6 @@ extension NGACorpus.Work: Decodable {
         height = try container.decode(Int.self, forKey: .h)
         thumbnail = try container.decode(String.self, forKey: .th)
         let pairs = try container.decodeIfPresent([[String]].self, forKey: .k) ?? []
-        artists = pairs.compactMap { pair in pair.count == 2 ? Artist(id: pair[0], name: pair[1]) : nil }
+        artists = pairs.compactMap { pair in pair.count == 2 ? NGACorpus.Artist(id: pair[0], name: pair[1]) : nil }
     }
 }
