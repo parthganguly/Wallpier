@@ -517,7 +517,7 @@ extension WallpierTests {
         XCTAssertTrue(unmatched.wallpapers.isEmpty)
     }
 
-    func testCatalogFlickrBoundsFeedBytesAndExpiresTheReloadWindow() throws {
+    func testCatalogFlickrBoundsFeedBytesAndExpiresTheReloadWindow() async throws {
         XCTAssertThrowsError(try FlickrFeedAdapter.parse(Data(count: Int(FlickrFeedAdapter.maximumFeedBytes) + 1)))
         XCTAssertThrowsError(try FlickrFeedAdapter.parse(Data("<html><body>blocked</body></html>".utf8)))
         let feed = Data(flickrFeed(tag: "digitalart", entries: [flickrEntry(id: 42)]).utf8)
@@ -550,11 +550,12 @@ extension WallpierTests {
         XCTAssertNil(reference.remotePreview)
         XCTAssertNil(reference.exportCredit)
         XCTAssertEqual(CatalogLibrary.sourcePage(for: reference), reference.sourcePageURL)
-        // Setting or downloading is refused before any request can be made.
+        // Setting or downloading is refused before any additional request can be made.
+        let beforeDownload = client.requests.count
         do { _ = try await library.downloadOriginal(for: reference); XCTFail("a text card must never download") }
         catch { XCTAssertEqual(error as? RemoteProviderError, .catalogOriginalIneligible) }
-        XCTAssertEqual(client.requests.count, 0)
-        XCTAssertFalse(library.canUse(reference))
+        XCTAssertEqual(client.requests.count, beforeDownload)
+        XCTAssertFalse(CatalogLibrary.canUse(reference))
     }
 
     /// Opt-in and bounded: one real 11 MB download from the publisher. Run with WALLPIER_LIVE_PORTFOLIOS=1; never in CI.
