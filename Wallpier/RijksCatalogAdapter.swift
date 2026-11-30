@@ -97,6 +97,36 @@ struct RijksCatalogAdapter: CatalogAdapter {
         let object: WebResource?
     }
 
+    private struct LinkedWork: Decodable {
+        struct Production: Decodable {
+            struct Actor: Decodable { let id: String? }
+            struct Credit: Decodable {
+                let content: String?
+                let language: [Actor]?
+            }
+            let part: [Production]?
+            let carried_out_by: [Actor]?
+            let referred_to_by: [Credit]?
+
+            var exactActors: [String] {
+                (carried_out_by ?? []).compactMap(\.id) + (part ?? []).flatMap(\.exactActors)
+            }
+
+            var credit: String? {
+                let statements = referred_to_by ?? []
+                for language in ["300388277", "300388256"] {
+                    if let value = statements.first(where: { statement in
+                        statement.language?.contains { $0.id == "http://vocab.getty.edu/aat/" + language } == true
+                    })?.content, !DisplayText.clean(value).isEmpty { return DisplayText.clean(value) }
+                }
+                return nil
+            }
+        }
+
+        let id: String?
+        let produced_by: Production?
+    }
+
     struct IIIFInfo: Decodable {
         let id: String?
         let width: Int?
@@ -229,6 +259,10 @@ struct RijksCatalogAdapter: CatalogAdapter {
         CatalogURL.make("https://\(dataHost)/\(number)", [URLQueryItem(name: "_profile", value: "edm-framed")])
     }
 
+    private static func linkedURL(_ number: String) -> URL {
+        CatalogURL.make("https://\(dataHost)/\(number)", [URLQueryItem(name: "_profile", value: "la-framed")])
+    }
+
     /// Resolves each number from its own record, four at a time, caching the outcome for this query.
     private func resolve(_ numbers: [String], key: String, transport: CatalogTransport) async throws -> [String: Resolved] {
         var results: [String: Resolved] = [:]
@@ -257,7 +291,7 @@ struct RijksCatalogAdapter: CatalogAdapter {
         try Task.checkCancellation()
         do {
             let record = try await transport.json(Record.self, from: detailURL(number))
-            return resolved(from: record, number: number)
+            return try await credited(record, number: number, transport: transport)
         } catch let error as RemoteProviderError {
             if case .rateLimited = error { throw error }
             return nil
@@ -276,7 +310,7 @@ struct RijksCatalogAdapter: CatalogAdapter {
         guard reference.providerIdentifier == RemoteProviderID.rijksmuseum.rawValue, Self.isNumber(reference.wallpaperID),
               let stored = Self.micrioID(of: reference.originalURL) else { throw RemoteProviderError.unsupportedProvider }
         let record = try await transport.json(Record.self, from: Self.detailURL(reference.wallpaperID), revalidate: true)
-        guard var fresh = Self.resolved(from: record, number: reference.wallpaperID).reference,
+        guard var fresh = try await Self.credited(record, number: reference.wallpaperID, transport: transport).reference,
               let current = Self.micrioID(of: fresh.originalURL), current == stored else {
             throw RemoteProviderError.catalogOriginalIneligible
         }
@@ -343,9 +377,35 @@ struct RijksCatalogAdapter: CatalogAdapter {
 
     // MARK: Mapping
 
-    static func resolved(from record: Record, number: String) -> Resolved {
-        let creators = Set((record.aggregatedCHO?.creator?.items ?? []).compactMap(\.id))
-        return Resolved(reference: reference(from: record, number: number), creators: creators)
+    private static func credited(_ record: Record, number: String, transport: CatalogTransport) async throws -> Resolved {
+        guard var work = reference(from: record, number: number) else { return Resolved(reference: nil, creators: []) }
+        let institution = record.dataProvider?.label?.best ?? "Rijksmuseum"
+        let edmAgents = record.aggregatedCHO?.creator?.items ?? []
+        var exact = Set<String>()
+        var identity: CatalogCreator?
+        var credit = institution
+        if !edmAgents.isEmpty {
+            do {
+                let linked = try await transport.json(LinkedWork.self, from: linkedURL(number), maximumBytes: 1_500_000)
+                if linked.id == "https://id.rijksmuseum.nl/\(number)", let production = linked.produced_by {
+                    exact = Set(production.exactActors).intersection(edmAgents.compactMap(\.id))
+                    identity = edmAgents.compactMap { agent -> CatalogCreator? in
+                        guard let id = agent.id, exact.contains(id), let name = agent.label?.best else { return nil }
+                        return CatalogCreator(id: id, name: name)
+                    }.first
+                    if let display = production.credit ?? identity?.name { credit = "\(display) · \(institution)" }
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .cancelled {
+                throw CancellationError()
+            } catch {
+                // The image grant is independent. Keep the work and omit a maker claim if the credit cannot be checked.
+            }
+        }
+        work.uploader = identity?.name
+        work.catalog = CatalogRecord(creator: identity, credit: credit)
+        return Resolved(reference: work, creators: exact)
     }
 
     /// Every check of the record, exactly; any mismatch yields nil.

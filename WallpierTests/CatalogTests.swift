@@ -471,7 +471,7 @@ extension WallpierTests {
     }
 
     /// A fake of the Rijksmuseum API: 30 numbers per search page (tokens tok1, tok2, …), 300 in total.
-    private func rijksServer(hostileNext: Bool = false, cc0: Set<String> = []) -> RijksRouteClient {
+    private func rijksServer(hostileNext: Bool = false, cc0: Set<String> = [], qualified: Set<String> = []) -> RijksRouteClient {
         RijksRouteClient { url in
             if url.host == "data.rijksmuseum.nl", url.path == "/search/collection" {
                 var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
@@ -485,7 +485,16 @@ extension WallpierTests {
             }
             if url.host == "data.rijksmuseum.nl", let number = Int(url.lastPathComponent) {
                 let text = String(number)
-                return Self.rijksJSON(rijksRecord(text, creator: number % 2 == 0 ? rijksCreatorB : rijksCreatorA) { record in
+                let actor = number % 2 == 0 ? rijksCreatorB : rijksCreatorA
+                if url.query == "_profile=la-framed" {
+                    var part: [String: Any] = ["carried_out_by": [["id": actor]]]
+                    if qualified.contains(text) { part = ["assigned_by": [["assigned": [["id": actor]]]]] }
+                    let name = "Maker \(actor.suffix(4))" + (qualified.contains(text) ? " (possibly)" : "")
+                    return Self.rijksJSON(["id": "https://id.rijksmuseum.nl/\(text)", "produced_by": [
+                        "part": [part], "referred_to_by": [["content": name, "language": [["id": "http://vocab.getty.edu/aat/300388277"]]]]
+                    ]])
+                }
+                return Self.rijksJSON(rijksRecord(text, creator: actor) { record in
                     if cc0.contains(text) { record["edmRights"] = "http://creativecommons.org/publicdomain/zero/1.0/" }
                 })
             }
@@ -620,17 +629,22 @@ extension WallpierTests {
     }
 
     func testCatalogRijksPivotFiltersByExactCreatorURIAndSkipsUnqualifiedImages() async throws {
-        let client = rijksServer(cc0: ["200000003"])
+        let client = rijksServer(cc0: ["200000003"], qualified: ["200000005"])
         let library = CatalogLibrary(client: client)
         let plain = try await library.search(.rijksmuseum, query: CatalogSearchOptions(query: ""), page: 1)
         XCTAssertEqual(plain.hiddenCount, 1)
         XCTAssertFalse(plain.wallpapers.map(\.wallpaperID).contains("200000003"), "CC0 is not accepted")
+        let qualified = try XCTUnwrap(plain.wallpapers.first { $0.wallpaperID == "200000005" })
+        XCTAssertNil(qualified.catalog?.creator)
+        XCTAssertTrue(qualified.catalog?.credit?.contains("(possibly)") == true)
+
         let creator = try XCTUnwrap(plain.wallpapers.first?.catalog?.creator)
         XCTAssertEqual(creator.id, rijksCreatorA)
         // The fake ignores the provider's name filter, as a name collision would: only the exact URI survives.
         let pivot = try await library.search(.rijksmuseum, query: CatalogSearchOptions(query: "", creator: creator), page: 1)
         XCTAssertFalse(pivot.wallpapers.isEmpty)
         XCTAssertTrue(pivot.wallpapers.allSatisfy { $0.catalog?.creator?.id == rijksCreatorA && Int($0.wallpaperID)! % 2 == 1 })
+        XCTAssertFalse(pivot.wallpapers.contains { $0.wallpaperID == "200000005" })
         XCTAssertGreaterThan(pivot.hiddenCount, 0)
         XCTAssertTrue(client.requests.contains { $0.query == "creator=Maker%203429&imageAvailable=true" })
         XCTAssertFalse(client.requests.contains { $0.host == "iiif.micr.io" })
