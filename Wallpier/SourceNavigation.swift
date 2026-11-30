@@ -11,7 +11,7 @@ enum SourceNavigation {
     static let groups: [Group] = [
         Group(title: "Museums & Archives", providers: [.cma, .met, .wellcome, .rijksmuseum, .locFreeToUse]),
         Group(title: "Photography & Space", providers: [.openverse, .inaturalist, .nasa]),
-        Group(title: "Wallpapers & Digital", providers: [.wallhaven, .plasma, .pepper, .portfolios, .opengameart])
+        Group(title: "Wallpapers & Digital", providers: [.wallhaven, .plasma, .pepper, .portfolios, .opengameart, .endlessSky])
     ]
 
     /// Browser-only sites: opened in the user's browser, never fetched by Wallpier.
@@ -63,6 +63,7 @@ extension RemoteProviderID {
         case .cma, .met, .rijksmuseum: return "building.columns"
         case .wellcome, .locFreeToUse: return "books.vertical"
         case .plasma: return "desktopcomputer"
+        case .endlessSky: return "sparkles"
         case .pepper, .opengameart: return "paintbrush"
         case .inaturalist: return "leaf"
         case .nasa: return "sparkles"

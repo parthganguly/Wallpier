@@ -1503,7 +1503,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private var pivotCreator: CatalogCreator? {
         guard creatorLevel == nil, let reference = selectedReference, !reference.isBrowseOnly else { return nil }
         if let cma = reference.cmaPivot { return CatalogCreator(id: String(cma.id), name: cma.name) }
-        guard let provider = reference.provider, [.met, .wellcome, .portfolios, .rijksmuseum].contains(provider),
+        guard let provider = reference.provider, [.met, .wellcome, .portfolios, .rijksmuseum, .endlessSky].contains(provider),
               let creator = reference.catalog?.creator, !creator.id.isEmpty,
               !DisplayText.clean(creator.name).isEmpty else { return nil }
         return CatalogCreator(id: creator.id, name: DisplayText.creator(creator.name))

@@ -172,6 +172,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case opengameart
     case rijksmuseum
     case locFreeToUse
+    case endlessSky
 
     var isCatalog: Bool {
         switch self {
@@ -197,6 +198,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .opengameart: return "OpenGameArt"
         case .rijksmuseum: return "Rijksmuseum"
         case .locFreeToUse: return "LoC Free to Use and Reuse"
+        case .endlessSky: return "Endless Sky"
         }
     }
 }
