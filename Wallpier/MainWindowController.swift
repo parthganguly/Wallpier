@@ -1965,7 +1965,13 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func exportTitle(_ item: BrowserItem) -> String {
         if case .local = item { return "Save Copy…" }
-        return isDatasetImage(item) ? "Save Dataset Image…" : "Download Original…"
+        return isDatasetImage(item) ? "Save Dataset Image…"
+            : isPublishedJPEGExport(item) ? "Save Published JPEG…" : "Download Original…"
+    }
+
+    private func isPublishedJPEGExport(_ item: BrowserItem?) -> Bool {
+        if case .remote(let reference)? = item { return reference.provider == .rijksmuseum }
+        return false
     }
 
     /// The Library of Congress file is the dataset's released JPEG derivative, never called the original.
@@ -1979,6 +1985,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if case .local? = item { return ("Save copy", "Saves an exact copy of this image to a folder you choose.") }
         if isDatasetImage(item) {
             return ("Save dataset image", "Saves the dataset’s JPEG scan, a released derivative, not the original, to a folder you choose.")
+        }
+        if isPublishedJPEGExport(item) {
+            return ("Save published JPEG", "Saves the largest JPEG the museum publishes.")
         }
         return ("Download original", "Saves the full-resolution original to a folder you choose.")
     }
@@ -2061,7 +2070,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             }
             try Task.checkCancellation()
             choice = await chooseDestination(name: name, kind: kind, isLocal: isLocal,
-                                             protectedRoots: protectedRoots, credit: panelCredit, isDataset: isDatasetImage(item))
+                                             protectedRoots: protectedRoots, credit: panelCredit, isDataset: isDatasetImage(item),
+                                             publishedJPEG: isPublishedJPEGExport(item))
             try Task.checkCancellation()
             guard let destination = choice else {
                 showStatus("", isError: false)
@@ -2164,16 +2174,17 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func chooseDestination(name: String, kind: OriginalKind, isLocal: Bool, protectedRoots: [URL],
-                                   credit: String?, isDataset: Bool = false) async -> URL? {
+                                   credit: String?, isDataset: Bool = false, publishedJPEG: Bool = false) async -> URL? {
         if let exportDestinationOverride { return await exportDestinationOverride(name, kind) }
         guard !Task.isCancelled else { return nil }
         let panel = NSSavePanel()
         let panelDelegate = ExportPanelDelegate(protectedRoots: protectedRoots)
         panel.delegate = panelDelegate
-        panel.title = isLocal ? "Save Copy" : isDataset ? "Save Dataset Image" : "Download Original"
+        panel.title = isLocal ? "Save Copy" : isDataset ? "Save Dataset Image"
+            : publishedJPEG ? "Save Published JPEG" : "Download Original"
         panel.prompt = "Save"
         let lead = isDataset ? "Choose where to save the dataset’s JPEG scan. It is a released derivative, not the original or master."
-            : "Choose where to save the full-resolution original."
+            : publishedJPEG ? "Choose where to save the largest JPEG the museum publishes." : "Choose where to save the full-resolution original."
         panel.message = isLocal ? "Choose where to save an exact copy. The original file stays untouched."
             : [lead, credit].compactMap { $0 }.joined(separator: "\n")
         panel.nameFieldStringValue = name
