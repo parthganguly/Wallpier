@@ -175,6 +175,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case endlessSky
     case nga
     case weasyl
+    case flickr
 
     var isCatalog: Bool {
         switch self {
@@ -196,6 +197,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .wellcome: return "Wellcome Collection"
         case .inaturalist: return "iNaturalist"
         case .nasa: return "NASA Images"
+        case .flickr: return "Flickr"
         case .portfolios: return "Artist Portfolios"
         case .opengameart: return "OpenGameArt"
         case .rijksmuseum: return "Rijksmuseum"
@@ -296,6 +298,8 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
         case .cma?: return cmaCreditName
         // Weasyl's frontpage names the uploading account, not a verified maker: no creator is claimed.
         case .weasyl?: return nil
+        // Flickr's feed credits an uploader; without a verified maker the name is never one.
+        case .flickr?: return nil
         case .wallhaven?, nil: return uploader
         default: return uploader.map(DisplayText.creator)
         }

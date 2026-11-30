@@ -1130,7 +1130,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func configureSearchField() {
-        searchField.placeholderString = state.discoverProvider == .locFreeToUse ? LOCCatalogAdapter.searchLabel()
+        searchField.placeholderString = state.discoverProvider == .flickr ? "Filter recent Flickr art"
+            : state.discoverProvider == .locFreeToUse ? LOCCatalogAdapter.searchLabel()
             : state.discoverProvider.filtersPublishedCatalog
             ? (state.discoverProvider == .portfolios ? "Search reviewed artist works"
                : state.discoverProvider == .opengameart ? "Filter this OpenGameArt sample" : "Filter \(discoverName) wallpapers")
@@ -1143,6 +1144,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .locFreeToUse: searchField.setAccessibilityHelp("Searches only the Library of Congress Free to Use and Reuse dataset, not the whole Library")
         case .nga: searchField.setAccessibilityHelp(NGACatalogAdapter.snapshotDescription)
         case .weasyl: searchField.setAccessibilityHelp("Searches titles, uploader accounts and tags in Weasyl’s public frontpage")
+        case .flickr: searchField.setAccessibilityHelp("Filters Flickr’s own public tagged recent-upload feeds on this Mac; Flickr itself is never searched")
         default: searchField.setAccessibilityHelp(searchField.placeholderString)
         }
         searchField.toolTip = "Search \(discoverName) (⌘F). Results appear in Discover."
@@ -3992,6 +3994,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             // direct source URL, and no thumbnail is ever requested for it.
             if ref.provider == .weasyl {
                 item.setCaption(WeasylCatalogAdapter.cardText(for: ref), style: .text)
+                return item
+            }
+            // Flickr rows are the feed's own sample as source-linked text: no image is ever fetched.
+            if let card = ref.flickrCardText {
+                item.setCaption(card, style: .text)
                 return item
             }
             guard let url = ref.galleryThumbnailURL(large: pixels > 340) else { item.setThumbnail(nil); return item }

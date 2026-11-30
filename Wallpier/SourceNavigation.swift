@@ -11,7 +11,7 @@ enum SourceNavigation {
     static let groups: [Group] = [
         Group(title: "Museums & Archives", providers: [.cma, .met, .wellcome, .rijksmuseum, .locFreeToUse, .nga]),
         Group(title: "Photography & Space", providers: [.openverse, .inaturalist, .nasa]),
-        Group(title: "Artist Communities", providers: [.weasyl]),
+        Group(title: "Artist Communities", providers: [.weasyl, .flickr]),
         Group(title: "Wallpapers & Digital", providers: [.wallhaven, .plasma, .pepper, .portfolios, .opengameart, .endlessSky])
     ]
 
@@ -39,7 +39,7 @@ enum SourceNavigation {
             // A pinboard, not a gallery with downloads: browsing only, never imported from.
             site("Pinterest", "https://www.pinterest.com/"),
             // Official root per the Artfol terms of service URL (artfol.app), not www.
-            site("Artfol", "https://artfol.app/"), site("Flickr Explore", "https://www.flickr.com/explore")
+            site("Artfol", "https://artfol.app/")
         ]),
         WebsiteGroup(title: "Specialist", sites: [
             site("The Rookies", "https://www.therookies.co/"), site("ART street", "https://medibang.com/"),
@@ -62,6 +62,7 @@ extension RemoteProviderID {
         case .cma, .met, .rijksmuseum, .nga: return "building.columns"
         case .wellcome, .locFreeToUse: return "books.vertical"
         case .plasma: return "desktopcomputer"
+        case .flickr: return "camera"
         case .weasyl: return "paintpalette"
         case .endlessSky: return "sparkles"
         case .pepper, .opengameart: return "paintbrush"
