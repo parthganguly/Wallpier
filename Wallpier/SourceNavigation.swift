@@ -35,7 +35,7 @@ enum SourceNavigation {
             site("DeviantArt", "https://www.deviantart.com/"), site("ArtStation", "https://www.artstation.com/"),
             site("Behance", "https://www.behance.net/"), site("Newgrounds Art", "https://www.newgrounds.com/art"),
             site("Sheezy", "https://sheezy.art/"), site("Itaku", "https://itaku.ee/"),
-            site("Weasyl", "https://www.weasyl.com/frontpage"), site("Flickr", "https://www.flickr.com/explore"),
+            site("Weasyl", "https://www.weasyl.com/"), site("Flickr", "https://www.flickr.com/explore"),
             site("Weasyl", "https://www.weasyl.com/"),
             // A pinboard, not a gallery with downloads: browsing only, never imported from.
             site("Pinterest", "https://www.pinterest.com/"),
@@ -45,12 +45,12 @@ enum SourceNavigation {
         WebsiteGroup(title: "Specialist", sites: [
             site("The Rookies", "https://www.therookies.co/"), site("ART street", "https://medibang.com/"),
             site("VGen", "https://vgen.co/"), site("Lospec Gallery", "https://lospec.com/gallery"),
-            site("Pixel Joint", "https://pixeljoint.com/"), site("Tyson Tan", "https://tysontan.com/gallery/gallery-mascots/"),
+            site("Pixel Joint", "https://pixeljoint.com/"), site("Tyson Tan", "https://tysontan.com/"),
             site("Wallpaper Abyss", "https://wall.alphacoders.com/")
         ]),
         WebsiteGroup(title: "Institutions", sites: [
             site("Art Institute of Chicago", "https://www.artic.edu/collection"),
-            site("Smithsonian American Art Museum", "https://americanart.si.edu/collections"),
+            site("Smithsonian American Art Museum", "https://americanart.si.edu/art"),
             site("Smithsonian Open Access", "https://www.si.edu/openaccess"),
             site("National Gallery of Art", "https://www.nga.gov/artworks"),
         ])
