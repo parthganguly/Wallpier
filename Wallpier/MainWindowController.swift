@@ -1146,6 +1146,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .nga: searchField.setAccessibilityHelp(NGACatalogAdapter.snapshotDescription)
         case .weasyl: searchField.setAccessibilityHelp("Searches titles, uploader accounts and tags in Weasyl’s public frontpage")
         case .flickr: searchField.setAccessibilityHelp("Filters Flickr’s own public tagged recent-upload feeds on this Mac; Flickr itself is never searched")
+        case .saam:
+            searchField.setAccessibilityHelp("Searches the Smithsonian American Art Museum’s published CC0 snapshot bundled with Wallpier")
         default: searchField.setAccessibilityHelp(searchField.placeholderString)
         }
         searchField.toolTip = "Search \(discoverName) (⌘F). Results appear in Discover."
@@ -1980,9 +1982,18 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
     }
 
+    /// Why an item's save flow speaks of the "published JPEG" instead of an original: the museum publishes this
+    /// JPEG for download from its open-access mirror; the DAMS master behind it is never served, so calling the
+    /// file an original would mislabel it. Only SAAM's snapshot works this way.
+    private func isPublishedJPEGExport(_ item: BrowserItem?) -> Bool {
+        if case .remote(let reference)? = item { return reference.provider == .saam }
+        return false
+    }
+
     private func exportTitle(_ item: BrowserItem) -> String {
         if case .local = item { return "Save Copy…" }
-        return isDatasetImage(item) ? "Save Dataset Image…" : "Download Original…"
+        return isDatasetImage(item) ? "Save Dataset Image…"
+            : isPublishedJPEGExport(item) ? "Save Published JPEG…" : "Download Original…"
     }
 
     /// The Library of Congress file is the dataset's released JPEG derivative, never called the original.
@@ -1996,6 +2007,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if case .local? = item { return ("Save copy", "Saves an exact copy of this image to a folder you choose.") }
         if isDatasetImage(item) {
             return ("Save dataset image", "Saves the dataset’s JPEG scan, a released derivative, not the original, to a folder you choose.")
+        }
+        if isPublishedJPEGExport(item) {
+            return ("Save published JPEG", "Saves the museum’s published JPEG to a folder you choose.")
         }
         return ("Download original", "Saves the full-resolution original to a folder you choose.")
     }
@@ -2078,7 +2092,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             }
             try Task.checkCancellation()
             choice = await chooseDestination(name: name, kind: kind, isLocal: isLocal,
-                                             protectedRoots: protectedRoots, credit: panelCredit, isDataset: isDatasetImage(item))
+                                             protectedRoots: protectedRoots, credit: panelCredit, isDataset: isDatasetImage(item),
+                                             publishedJPEG: isPublishedJPEGExport(item))
             try Task.checkCancellation()
             guard let destination = choice else {
                 showStatus("", isError: false)
@@ -2127,6 +2142,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             let uploader = DisplayText.clean(reference.uploader)
             let label = uploader.isEmpty ? "Wallhaven" : "Wallhaven · uploaded by \(uploader)"
             return "\(label). Rights not stated; the original owner retains copyright. For personal use."
+        }
+        // SAAM's own credit line already opens with the museum's name; don't repeat it.
+        if reference.provider == .saam {
+            return [reference.exportCredit, reference.licenseDescription].compactMap { $0 }.joined(separator: " · ")
         }
         var fields = [reference.sourceDisplayName] + [reference.exportCredit, reference.licenseDescription].compactMap { $0 }
         if reference.provider == .nasa { fields.append("NASA does not endorse this use.") }
@@ -2181,16 +2200,17 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func chooseDestination(name: String, kind: OriginalKind, isLocal: Bool, protectedRoots: [URL],
-                                   credit: String?, isDataset: Bool = false) async -> URL? {
+                                   credit: String?, isDataset: Bool = false, publishedJPEG: Bool = false) async -> URL? {
         if let exportDestinationOverride { return await exportDestinationOverride(name, kind) }
         guard !Task.isCancelled else { return nil }
         let panel = NSSavePanel()
         let panelDelegate = ExportPanelDelegate(protectedRoots: protectedRoots)
         panel.delegate = panelDelegate
-        panel.title = isLocal ? "Save Copy" : isDataset ? "Save Dataset Image" : "Download Original"
+        panel.title = isLocal ? "Save Copy" : isDataset ? "Save Dataset Image"
+            : publishedJPEG ? "Save Published JPEG" : "Download Original"
         panel.prompt = "Save"
         let lead = isDataset ? "Choose where to save the dataset’s JPEG scan. It is a released derivative, not the original or master."
-            : "Choose where to save the full-resolution original."
+            : publishedJPEG ? "Choose where to save the museum’s published JPEG." : "Choose where to save the full-resolution original."
         panel.message = isLocal ? "Choose where to save an exact copy. The original file stays untouched."
             : [lead, credit].compactMap { $0 }.joined(separator: "\n")
         panel.nameFieldStringValue = name
@@ -2215,9 +2235,16 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private func presentExportFailure(_ error: Error, item: BrowserItem, sourceName: String) {
         let isLocal: Bool
         if case .local = item { isLocal = true } else { isLocal = false }
-        let title = isLocal ? "Could Not Save Copy" : "Could Not Download Original"
+        let title: String
+        if isLocal { title = "Could Not Save Copy" }
+        else if isPublishedJPEGExport(item) { title = "Could Not Save Published JPEG" }
+        else { title = "Could Not Download Original" }
         let message = friendlyMessage(for: error, source: sourceName)
-        showStatus("\(isLocal ? "Couldn’t save copy" : "Couldn’t download original"): \(message)", isError: true)
+        let status: String
+        if isLocal { status = "Couldn’t save copy" }
+        else if isPublishedJPEGExport(item) { status = "Couldn’t save published JPEG" }
+        else { status = "Couldn’t download original" }
+        showStatus("\(status): \(message)", isError: true)
         logger.error("Saving a copy failed: \(error.localizedDescription, privacy: .public)")
         guard let window else { return }
         let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = title; alert.informativeText = message
@@ -3685,7 +3712,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         ← → — previous or next wallpaper (also ⌘[ and ⌘])
         Return — Set Wallpaper
         ⌘D — Add to or Remove from Favorites
-        ⇧⌘S — Download Original… (Save a Copy… for a local file); ⌘. cancels
+        ⇧⌘S — Download Original… (Save Published JPEG… for SAAM; Save a Copy… for a local file); ⌘. cancels
         F — focus mode in the preview; Esc brings the details back
         Esc — leave the preview or an artist's works
         ⌘F — search the current source
