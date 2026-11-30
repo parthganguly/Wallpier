@@ -1153,7 +1153,7 @@ extension WallpierTests {
         func row(_ title: String) -> SidebarNode? { sidebar.rows.first { $0.title == title } }
         XCTAssertEqual(sidebar.rows.map(\.title), [
             "Library", "Favorites", "Folder", "Collections", "Evening Light", "Quiet Mornings",
-            "Museums & Archives", "Cleveland Museum of Art", "The Met", "Wellcome Collection",
+            "Museums & Archives", "Cleveland Museum of Art", "The Met", "Wellcome Collection", "Rijksmuseum",
             "Photography & Space", "Openverse", "iNaturalist", "NASA Images",
             "Wallpapers & Digital", "Wallhaven", "KDE Plasma", "Pepper&Carrot", "Artist Portfolios", "OpenGameArt"
         ])

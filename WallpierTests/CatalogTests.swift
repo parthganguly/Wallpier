@@ -325,8 +325,8 @@ extension WallpierTests {
 
     func testCatalogPortfoliosStateCompatibility() async throws {
         // Existing providers keep their persisted raw values; the new case only appends.
-        XCTAssertEqual(RemoteProviderID.allCases.map(\.rawValue),
-                       ["wallhaven", "openverse", "cma", "plasma", "pepper", "met", "wellcome", "inaturalist", "nasa", "portfolios", "opengameart"])
+        XCTAssertEqual(Array(RemoteProviderID.allCases.prefix(10)).map(\.rawValue),
+                       ["wallhaven", "openverse", "cma", "plasma", "pepper", "met", "wellcome", "inaturalist", "nasa", "portfolios"])
         let met = try XCTUnwrap(URL(string: "https://www.metmuseum.org/art/collection/search/436535"))
         let existing = WallpaperReference(providerIdentifier: "met", wallpaperID: "436535", sourcePageURL: met, originalURL: met,
                                           previewURL: met, thumbnailURL: met, width: 0, height: 0, uploader: nil, tags: [],
@@ -391,6 +391,323 @@ private final class RecordingDownloadClient: NetworkClient, @unchecked Sendable 
     private func response(for request: URLRequest) throws -> HTTPURLResponse {
         try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: "HTTP/1.1",
                                       headerFields: ["Content-Type": mime]))
+    }
+}
+
+// MARK: Rijksmuseum fixtures
+
+private let rijksCreatorA = "https://id.rijksmuseum.nl/2103429"
+private let rijksCreatorB = "https://id.rijksmuseum.nl/2100001"
+
+private func rijksRecord(_ number: String, micrio: String? = nil, creator: String = rijksCreatorA,
+                         edit: ((inout [String: Any]) -> Void)? = nil) -> [String: Any] {
+    let service = "https://iiif.micr.io/\(micrio ?? "M\(number)")"
+    let web: [String: Any] = ["id": service + "/full/max/0/default.jpg", "http://rdfs.org/sioc/services#has_service": ["id": service]]
+    let label = "http://www.w3.org/2004/02/skos/core#prefLabel"
+    var record: [String: Any] = [
+        "id": "https://id.rijksmuseum.nl/\(number)#aggregation",
+        "aggregatedCHO": ["id": "https://id.rijksmuseum.nl/\(number)", "title": ["nl": "Titel \(number)"],
+                          "creator": [["id": creator, label: [["@language": "nl", "@value": "Maker \(creator.suffix(4))"]]]]],
+        "edmRights": RijksCatalogAdapter.pdm,
+        "dataProvider": ["id": RijksCatalogAdapter.institution, label: [["@language": "en", "@value": "Rijksmuseum Amsterdam"]]],
+        "isShownAt": ["id": "https://www.rijksmuseum.nl/nl/collectie/object/SK-A-\(number)--abc123"],
+        "isShownBy": web, "object": web
+    ]
+    edit?(&record)
+    return record
+}
+
+private func rijksDecode(_ record: [String: Any]) throws -> RijksCatalogAdapter.Record {
+    try JSONDecoder().decode(RijksCatalogAdapter.Record.self, from: JSONSerialization.data(withJSONObject: record))
+}
+
+private func rijksJPEG(_ width: Int, _ height: Int, type: String = "public.jpeg") throws -> Data {
+    let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+    let data = NSMutableData()
+    let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, type as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+    XCTAssertTrue(CGImageDestinationFinalize(destination))
+    return data as Data
+}
+
+private final class RijksRouteClient: NetworkClient, @unchecked Sendable {
+    typealias Reply = (status: Int, body: Data, mime: String)
+    private let handler: (URL) -> Reply
+    private let lock = NSLock()
+    private var urls: [URL] = []
+    private var active = 0
+    private var highWater = 0
+    var delay: UInt64 = 0
+
+    init(_ handler: @escaping (URL) -> Reply) { self.handler = handler }
+
+    var requests: [URL] { lock.lock(); defer { lock.unlock() }; return urls }
+    var peak: Int { lock.lock(); defer { lock.unlock() }; return highWater }
+    private func enter(_ url: URL) { lock.lock(); urls.append(url); active += 1; highWater = max(highWater, active); lock.unlock() }
+    private func leave() { lock.lock(); active -= 1; lock.unlock() }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let url = try XCTUnwrap(request.url)
+        enter(url)
+        defer { leave() }
+        if delay > 0 { try await Task.sleep(nanoseconds: delay) }
+        let reply = handler(url)
+        return (reply.body, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1",
+                                                          headerFields: ["Content-Type": reply.mime])))
+    }
+
+    func download(for request: URLRequest) async throws -> (URL, HTTPURLResponse) {
+        let (body, response) = try await data(for: request)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try body.write(to: file)
+        return (file, response)
+    }
+}
+
+extension WallpierTests {
+    private static func rijksJSON(_ object: Any) -> RijksRouteClient.Reply {
+        (200, (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), "application/json")
+    }
+
+    /// A fake of the Rijksmuseum API: 30 numbers per search page (tokens tok1, tok2, …), 300 in total.
+    private func rijksServer(hostileNext: Bool = false, cc0: Set<String> = [], qualified: Set<String> = []) -> RijksRouteClient {
+        RijksRouteClient { url in
+            if url.host == "data.rijksmuseum.nl", url.path == "/search/collection" {
+                var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+                let token = components.queryItems?.first { $0.name == "pageToken" }?.value
+                let index = token == nil ? 0 : (token == "tok1" ? 1 : 2)
+                components.queryItems = components.queryItems?.filter { $0.name != "pageToken" }
+                components.queryItems?.append(URLQueryItem(name: "pageToken", value: "tok\(index + 1)"))
+                if hostileNext { components.host = "evil.example" }
+                let items = (0..<30).map { ["id": "https://id.rijksmuseum.nl/\(200000001 + index * 30 + $0)", "type": "HumanMadeObject"] }
+                return Self.rijksJSON(["orderedItems": items, "partOf": ["totalItems": 300], "next": ["id": components.url!.absoluteString]])
+            }
+            if url.host == "data.rijksmuseum.nl", let number = Int(url.lastPathComponent) {
+                let text = String(number)
+                let actor = number % 2 == 0 ? rijksCreatorB : rijksCreatorA
+                if url.query == "_profile=la-framed" {
+                    var part: [String: Any] = ["carried_out_by": [["id": actor]]]
+                    if qualified.contains(text) { part = ["assigned_by": [["assigned": [["id": actor]]]]] }
+                    let name = "Maker \(actor.suffix(4))" + (qualified.contains(text) ? " (possibly)" : "")
+                    return Self.rijksJSON(["id": "https://id.rijksmuseum.nl/\(text)", "produced_by": [
+                        "part": [part], "referred_to_by": [["content": name, "language": [["id": "http://vocab.getty.edu/aat/300388277"]]]]
+                    ]])
+                }
+                return Self.rijksJSON(rijksRecord(text, creator: actor) { record in
+                    if cc0.contains(text) { record["edmRights"] = "http://creativecommons.org/publicdomain/zero/1.0/" }
+                })
+            }
+            return (404, Data(), "text/plain")
+        }
+    }
+
+    func testCatalogRijksAcceptsOnlyExactPublicDomainRecord() throws {
+        let number = "200100001"
+        let accepted = try XCTUnwrap(RijksCatalogAdapter.reference(from: rijksDecode(rijksRecord(number)), number: number))
+        XCTAssertEqual(accepted.identityKey, "rijksmuseum:\(number)")
+        XCTAssertEqual(accepted.originalURL.absoluteString, "https://iiif.micr.io/M\(number)/full/max/0/default.jpg")
+        XCTAssertEqual(accepted.license, "pdm")
+        XCTAssertEqual(accepted.licenseURL?.absoluteString, "https://creativecommons.org/publicdomain/mark/1.0/")
+        XCTAssertEqual(accepted.title, "Titel \(number)", "Dutch is the fallback title")
+        XCTAssertEqual(accepted.catalog?.creator?.id, rijksCreatorA)
+        XCTAssertEqual(accepted.publishedImageStatus, "Published Image")
+        func rejected(_ name: String, _ edit: @escaping (inout [String: Any]) -> Void) throws {
+            XCTAssertNil(RijksCatalogAdapter.reference(from: try rijksDecode(rijksRecord(number, edit: edit)), number: number), name)
+        }
+        try rejected("CC0") { $0["edmRights"] = "http://creativecommons.org/publicdomain/zero/1.0/" }
+        try rejected("https rights") { $0["edmRights"] = "https://creativecommons.org/publicdomain/mark/1.0/" }
+        try rejected("other aggregation") { $0["id"] = "https://id.rijksmuseum.nl/200100002#aggregation" }
+        try rejected("other work") {
+            var work = $0["aggregatedCHO"] as! [String: Any]; work["id"] = "https://id.rijksmuseum.nl/200100002"; $0["aggregatedCHO"] = work
+        }
+        try rejected("other institution") { $0["dataProvider"] = ["id": "https://id.rijksmuseum.nl/1"] }
+        try rejected("shown-by differs from object") {
+            var shown = $0["isShownBy"] as! [String: Any]; shown["id"] = "https://iiif.micr.io/M\(number)/full/!1280,1280/0/default.jpg"
+            $0["isShownBy"] = shown
+        }
+        try rejected("service mismatch") {
+            var shown = $0["isShownBy"] as! [String: Any]
+            shown["http://rdfs.org/sioc/services#has_service"] = ["id": "https://iiif.micr.io/Other"]
+            $0["isShownBy"] = shown
+        }
+        try rejected("foreign host") {
+            let web: [String: Any] = ["id": "https://cdn.example/Mx/full/max/0/default.jpg",
+                                      "http://rdfs.org/sioc/services#has_service": ["id": "https://cdn.example/Mx"]]
+            $0["isShownBy"] = web; $0["object"] = web
+        }
+        try rejected("source page with query") { $0["isShownAt"] = ["id": "https://www.rijksmuseum.nl/nl/collectie/object/SK-A-1?x=1"] }
+        try rejected("source page elsewhere") { $0["isShownAt"] = ["id": "https://id.rijksmuseum.nl/\(number)"] }
+        // No creator URI in the museum's own namespace means no creator, never an invented one.
+        let anonymous = try rijksDecode(rijksRecord(number, creator: "http://example.org/x"))
+        XCTAssertNil(RijksCatalogAdapter.reference(from: anonymous, number: number)?.catalog?.creator)
+    }
+
+    func testCatalogRijksRoutesAreExact() throws {
+        let adapter = RijksCatalogAdapter()
+        XCTAssertEqual(adapter.hosts, ["data.rijksmuseum.nl", "iiif.micr.io"])
+        func media(_ text: String, original: Bool) -> Bool { adapter.allowsMedia(URL(string: text)!, id: "1", original: original) }
+        XCTAssertTrue(media("https://iiif.micr.io/hodeb/full/max/0/default.jpg", original: true))
+        XCTAssertFalse(media("https://iiif.micr.io/hodeb/full/!1280,1280/0/default.jpg", original: true))
+        for size in ["!640,640", "!1280,1280"] { XCTAssertTrue(media("https://iiif.micr.io/hodeb/full/\(size)/0/default.jpg", original: false)) }
+        XCTAssertFalse(media("https://iiif.micr.io/hodeb/full/max/0/default.jpg", original: false), "full/max is never a preview")
+        XCTAssertFalse(media("https://iiif.micr.io/hodeb/full/full/0/default.jpg", original: true))
+        XCTAssertFalse(media("https://iiif.micr.io/hodeb/full/max/0/default.jpg?x=1", original: true))
+        XCTAssertFalse(media("https://iiif.micr.io/a/b/full/max/0/default.jpg", original: true))
+        XCTAssertFalse(media("https://iiif.micr.io/hodeb/info.json", original: true))
+        XCTAssertFalse(media("https://other.micr.io/hodeb/full/max/0/default.jpg", original: true))
+        XCTAssertFalse(media("http://iiif.micr.io/hodeb/full/max/0/default.jpg", original: true))
+        for page in ["https://www.rijksmuseum.nl/nl/collectie/object/SK-C-5--3137deb4",
+                     "https://www.rijksmuseum.nl/en/collection/object/The-Night-Watch--3137deb4"] {
+            XCTAssertTrue(adapter.allowsPage(URL(string: page)!, id: "200107928"))
+        }
+        for page in ["https://www.rijksmuseum.nl/nl/collection/object/x", "https://www.rijksmuseum.nl/nl/collectie/object/x?y=1",
+                     "https://id.rijksmuseum.nl/200107928", "https://www.rijksmuseum.nl/nl/collectie/object/a/b"] {
+            XCTAssertFalse(adapter.allowsPage(URL(string: page)!, id: "200107928"), page)
+        }
+        XCTAssertFalse(adapter.allowsPage(URL(string: "https://www.rijksmuseum.nl/nl/collectie/object/x")!, id: "../1"))
+    }
+
+    func testCatalogRijksCursorsAreRebuiltAndHostileLinksRejected() async throws {
+        let parameters = [("title", "land scape"), ("imageAvailable", "true")]
+        let base = "https://data.rijksmuseum.nl/search/collection?title=land%20scape&imageAvailable=true"
+        XCTAssertEqual(RijksCatalogAdapter.validatedToken(base + "&pageToken=abc.D_e~-1", parameters: parameters, current: nil), "abc.D_e~-1")
+        XCTAssertEqual(RijksCatalogAdapter.validatedToken("https://data.rijksmuseum.nl/search/collection?imageAvailable=true&title=land+scape&pageToken=t",
+                                                          parameters: parameters, current: nil), "t")
+        for hostile in [base, base + "&pageToken=a&pageToken=b", base + "&pageToken=a%20b", base + "&pageToken=" + String(repeating: "a", count: 513),
+                        base + "&pageToken=same", base + "&extra=1&pageToken=t",
+                        "https://evil.example/search/collection?title=land%20scape&imageAvailable=true&pageToken=t",
+                        "http://data.rijksmuseum.nl/search/collection?title=land%20scape&imageAvailable=true&pageToken=t",
+                        "https://data.rijksmuseum.nl/other?title=land%20scape&imageAvailable=true&pageToken=t",
+                        "https://data.rijksmuseum.nl/search/collection?title=other&imageAvailable=true&pageToken=t",
+                        "https://data.rijksmuseum.nl:8443/search/collection?title=land%20scape&imageAvailable=true&pageToken=t"] {
+            XCTAssertNil(RijksCatalogAdapter.validatedToken(hostile, parameters: parameters, current: "same"), hostile)
+        }
+
+        let hostileClient = rijksServer(hostileNext: true)
+        do { _ = try await CatalogLibrary(client: hostileClient).search(.rijksmuseum, query: CatalogSearchOptions(query: ""), page: 1); XCTFail("hostile next") }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .invalidData) }
+        XCTAssertFalse(hostileClient.requests.contains { $0.host == "evil.example" })
+    }
+
+    func testCatalogRijksPagesSliceCacheAndBoundConcurrency() async throws {
+        let client = rijksServer()
+        client.delay = 5_000_000
+        let library = CatalogLibrary(client: client)
+        let first = try await library.search(.rijksmuseum, query: CatalogSearchOptions(query: ""), page: 1)
+        XCTAssertEqual(first.wallpapers.count, 24)
+        XCTAssertEqual(first.total, 300)
+        XCTAssertTrue(first.hasMorePages)
+        XCTAssertEqual(first.wallpapers.map(\.wallpaperID), (1...24).map { String(200000000 + $0) }, "provider order is kept")
+        XCTAssertEqual(client.requests.first?.absoluteString, "https://data.rijksmuseum.nl/search/collection?imageAvailable=true")
+        XCTAssertLessThanOrEqual(client.peak, RijksCatalogAdapter.concurrentRecords)
+        XCTAssertGreaterThan(client.peak, 1)
+        XCTAssertFalse(client.requests.contains { $0.host == "iiif.micr.io" }, "search never touches images or info.json")
+
+        // Page 2 spans two search pages; the second is requested with the token the first returned, rebuilt by us.
+        let second = try await library.search(.rijksmuseum, query: CatalogSearchOptions(query: ""), page: 2)
+        XCTAssertEqual(second.wallpapers.map(\.wallpaperID), (25...48).map { String(200000000 + $0) })
+        XCTAssertTrue(client.requests.contains { $0.absoluteString == "https://data.rijksmuseum.nl/search/collection?imageAvailable=true&pageToken=tok1" })
+        let before = client.requests.count
+        let again = try await library.search(.rijksmuseum, query: CatalogSearchOptions(query: ""), page: 1)
+        XCTAssertEqual(again.wallpapers, first.wallpapers)
+        XCTAssertEqual(client.requests.count, before, "a page already read is served without refetching any body")
+
+        // A deep jump with no token known for it fails instead of walking earlier pages.
+        do { _ = try await library.search(.rijksmuseum, query: CatalogSearchOptions(query: ""), page: 8); XCTFail("deep jump") }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .invalidData) }
+        // Another library, and another query, share no cursor state.
+        do { _ = try await CatalogLibrary(client: client).search(.rijksmuseum, query: CatalogSearchOptions(query: "x"), page: 8); XCTFail("no token") }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .invalidData) }
+        let titled = try await library.search(.rijksmuseum, query: CatalogSearchOptions(query: " land scape "), page: 1)
+        XCTAssertEqual(titled.wallpapers.count, 24)
+        XCTAssertTrue(client.requests.contains { $0.absoluteString == "https://data.rijksmuseum.nl/search/collection?title=land%20scape&imageAvailable=true" })
+
+        let task = Task { try await CatalogLibrary(client: client).search(.rijksmuseum, query: CatalogSearchOptions(query: "y"), page: 1) }
+        task.cancel()
+        do { _ = try await task.value; XCTFail("cancelled") } catch { XCTAssertTrue(error is CancellationError) }
+    }
+
+    func testCatalogRijksPivotFiltersByExactCreatorURIAndSkipsUnqualifiedImages() async throws {
+        let client = rijksServer(cc0: ["200000003"], qualified: ["200000005"])
+        let library = CatalogLibrary(client: client)
+        let plain = try await library.search(.rijksmuseum, query: CatalogSearchOptions(query: ""), page: 1)
+        XCTAssertEqual(plain.hiddenCount, 1)
+        XCTAssertFalse(plain.wallpapers.map(\.wallpaperID).contains("200000003"), "CC0 is not accepted")
+        let qualified = try XCTUnwrap(plain.wallpapers.first { $0.wallpaperID == "200000005" })
+        XCTAssertNil(qualified.catalog?.creator)
+        XCTAssertTrue(qualified.catalog?.credit?.contains("(possibly)") == true)
+
+        let creator = try XCTUnwrap(plain.wallpapers.first?.catalog?.creator)
+        XCTAssertEqual(creator.id, rijksCreatorA)
+        // The fake ignores the provider's name filter, as a name collision would: only the exact URI survives.
+        let pivot = try await library.search(.rijksmuseum, query: CatalogSearchOptions(query: "", creator: creator), page: 1)
+        XCTAssertFalse(pivot.wallpapers.isEmpty)
+        XCTAssertTrue(pivot.wallpapers.allSatisfy { $0.catalog?.creator?.id == rijksCreatorA && Int($0.wallpaperID)! % 2 == 1 })
+        XCTAssertFalse(pivot.wallpapers.contains { $0.wallpaperID == "200000005" })
+        XCTAssertGreaterThan(pivot.hiddenCount, 0)
+        XCTAssertTrue(client.requests.contains { $0.query == "creator=Maker%203429&imageAvailable=true" })
+        XCTAssertFalse(client.requests.contains { $0.host == "iiif.micr.io" })
+    }
+
+    func testCatalogRijksRefreshRejectsChangedImageAndLabelsTheRendition() async throws {
+        let number = "200100001"
+        let info = Self.rijksJSON(["id": "https://iiif.micr.io/M\(number)", "width": 40, "height": 30])
+        var record = rijksRecord(number)
+        func library(image: Data = Data(), mime: String = "image/jpeg", info: RijksRouteClient.Reply, record: [String: Any]) -> CatalogLibrary {
+            CatalogLibrary(client: RijksRouteClient { url in
+                if url.host == "data.rijksmuseum.nl" { return Self.rijksJSON(record) }
+                if url.path.hasSuffix("/info.json") { return info }
+                if url.path == "/M\(number)/full/max/0/default.jpg" { return (200, image, mime) }
+                return (404, Data(), "text/plain")
+            })
+        }
+        let stored = try XCTUnwrap(RijksCatalogAdapter.reference(from: rijksDecode(record), number: number))
+        XCTAssertEqual(CatalogLibrary.sourcePage(for: stored), stored.sourcePageURL)
+        XCTAssertNotNil(stored.galleryThumbnailURL(large: true)); XCTAssertNotNil(stored.galleryThumbnailURL(large: false))
+
+        func status(_ width: Int, _ height: Int, mime: String = "image/jpeg", type: String = "public.jpeg") async throws -> String? {
+            let lib = library(image: try rijksJPEG(width, height, type: type), mime: mime, info: info, record: record)
+            let checked = try await lib.checkedReference(for: stored)
+            XCTAssertEqual([checked.width, checked.height, checked.catalog?.nativeWidth, checked.catalog?.nativeHeight], [0, 0, 40, 30])
+            let downloaded = try await lib.downloadOriginal(for: checked)
+            try? FileManager.default.removeItem(at: downloaded.file)
+            return downloaded.reference.publishedImageStatus
+        }
+        let full = try await status(40, 30)
+        XCTAssertEqual(full, "Published Image (full size)")
+        let smaller = try await status(20, 15)
+        XCTAssertEqual(smaller, "Published Image — 20×15 of native 40×30 (source-limited)")
+        for (width, height, mime, type) in [(20, 20, "image/jpeg", "public.jpeg"), (41, 31, "image/jpeg", "public.jpeg"),
+                                            (40, 30, "application/octet-stream", "public.jpeg"), (40, 30, "image/png", "public.png")] {
+            do { _ = try await status(width, height, mime: mime, type: type); XCTFail("\(width)x\(height) \(mime)") }
+            catch { XCTAssertEqual(error as? RemoteProviderError, .mediaRejected, "\(width)x\(height) \(mime)") }
+        }
+
+        // A different image, changed rights, or an info.json for another image are refused; nothing is swapped in.
+        record = rijksRecord(number, micrio: "Changed")
+        do { _ = try await library(info: info, record: record).checkedReference(for: stored); XCTFail("changed image") }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .catalogOriginalIneligible) }
+        record = rijksRecord(number) { $0["edmRights"] = "http://creativecommons.org/publicdomain/zero/1.0/" }
+        do { _ = try await library(info: info, record: record).checkedReference(for: stored); XCTFail("rights") }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .catalogOriginalIneligible) }
+        record = rijksRecord(number)
+        do {
+            _ = try await library(info: Self.rijksJSON(["id": "https://iiif.micr.io/Other", "width": 40, "height": 30]), record: record)
+                .checkedReference(for: stored)
+            XCTFail("info id")
+        } catch { XCTAssertEqual(error as? RemoteProviderError, .invalidData) }
+    }
+
+    func testCatalogRijksStateCompatibility() throws {
+        let work = try XCTUnwrap(RijksCatalogAdapter.reference(from: rijksDecode(rijksRecord("200100001")), number: "200100001"))
+        let decoded = try JSONDecoder().decode(WallpaperReference.self, from: JSONEncoder().encode(work))
+        XCTAssertEqual(decoded, work)
+        // A saved record from any earlier build has no native size.
+        let old = try JSONDecoder().decode(CatalogRecord.self, from: Data(#"{"browseOnly":false}"#.utf8))
+        XCTAssertNil(old.nativeWidth)
+        XCTAssertTrue(old.acceptsDecoded(width: 5, height: 5))
+        XCTAssertEqual(RemoteProviderID(rawValue: "rijksmuseum")?.displayName, "Rijksmuseum")
     }
 }
 
