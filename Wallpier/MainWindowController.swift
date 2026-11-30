@@ -1988,7 +1988,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// JPEG for download from its open-access mirror; the DAMS master behind it is never served, so calling the
     /// file an original would mislabel it. Only SAAM's snapshot works this way.
     private func isPublishedJPEGExport(_ item: BrowserItem?) -> Bool {
-        if case .remote(let reference)? = item { return reference.provider == .saam }
+        if case .remote(let reference)? = item { return reference.provider == .saam || reference.provider == .rijksmuseum }
         return false
     }
 
