@@ -69,15 +69,16 @@ struct EndlessSkyCatalogAdapter: CatalogAdapter {
             if trimmed.isEmpty { commit(); continue }
             if trimmed.hasPrefix("#") { continue }
             if line.hasPrefix(" ") || line.hasPrefix("\t") {
-                guard let key, current != nil else { continue }
-                let folded = trimmed.isEmpty ? "" : " " + trimmed
+                guard let key, var stanza = current else { continue }
+                let folded = " " + trimmed
                 switch key {
-                case "files": current?.files.append(contentsOf: folded.split(whereSeparator: { $0.isWhitespace }).map(String.init))
-                case "copyright": current?.copyright = (current?.copyright ?? "") + folded
-                case "license": current?.license = (current?.license ?? "") + folded
-                case "comment": current?.comment = (current?.comment ?? "") + folded
+                case "files": stanza.files.append(contentsOf: trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init))
+                case "copyright": stanza.copyright = (stanza.copyright ?? "") + folded
+                case "license": stanza.license = (stanza.license ?? "") + folded
+                case "comment": stanza.comment = (stanza.comment ?? "") + folded
                 default: break
                 }
+                current = stanza
                 continue
             }
             guard let separator = trimmed.firstIndex(of: ":") else { continue }
