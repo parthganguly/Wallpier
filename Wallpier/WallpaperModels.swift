@@ -169,6 +169,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case cma
     case plasma, pepper, met, wellcome, inaturalist, nasa
     case portfolios
+    case flickr
 
     var isCatalog: Bool {
         switch self {
@@ -190,6 +191,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .wellcome: return "Wellcome Collection"
         case .inaturalist: return "iNaturalist"
         case .nasa: return "NASA Images"
+        case .flickr: return "Flickr"
         case .portfolios: return "Artist Portfolios"
         }
     }
@@ -282,6 +284,8 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
         switch provider {
         case .openverse?: return uploader.map(DisplayText.creator)
         case .cma?: return cmaCreditName
+        // Flickr's feed credits an uploader; without a verified maker the name is never one.
+        case .flickr?: return nil
         case .wallhaven?, nil: return uploader
         default: return uploader.map(DisplayText.creator)
         }

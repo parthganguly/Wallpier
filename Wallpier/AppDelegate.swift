@@ -27,7 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .center; paragraph.paragraphSpacing = 6
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]
         let credits = NSAttributedString(string: "Browses \(sources). Each work shows its credit and license as its source reports them.\n"
-                                         + "Powered by Openverse; not endorsed by Openverse.", attributes: attributes)
+                                         + "Powered by Openverse; not endorsed by Openverse.\n"
+                                         + FlickrFeedAdapter.attributionNotice, attributes: attributes)
         NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "Wallpier", .credits: credits])
     }
 
@@ -97,14 +98,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(viewMenu, "Hide Sidebar", #selector(MainWindowController.toggleSidebar(_:)), "s", [.command, .control])
         viewMenu.addItem(.separator())
         add(viewMenu, "Discover", #selector(MainWindowController.showDiscover(_:)), "1")
-        // All ten sources, grouped as in the sidebar, each by its full name.
+        // All eleven sources, grouped as in the sidebar, each by its full name.
         let sources = NSMenu(title: "Discover Sources")
         let sourceItem = NSMenuItem(title: sources.title, action: nil, keyEquivalent: "")
         sourceItem.submenu = sources
         viewMenu.addItem(sourceItem)
         let groups: [(String, [RemoteProviderID])] = [
             ("Museums & Archives", [.cma, .met, .wellcome]),
-            ("Photography & Space", [.openverse, .inaturalist, .nasa]),
+            ("Photography & Space", [.openverse, .inaturalist, .nasa, .flickr]),
             ("Wallpapers & Digital", [.wallhaven, .plasma, .pepper, .portfolios])
         ]
         for (index, group) in groups.enumerated() {
