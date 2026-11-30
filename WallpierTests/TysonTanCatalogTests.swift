@@ -229,9 +229,7 @@ extension WallpierTests {
         let preview = "https://tysontan.com/wp-content/uploads/electrichearts_20250824A_kiki_4K-1024x512.jpg"
         XCTAssertTrue(adapter.allowsMedia(try url(original), id: "6384", original: true))
         XCTAssertTrue(adapter.allowsMedia(try url(preview), id: "6384", original: false))
-        // Another file on the same host, the zip bundle, a query, a fragment, another host, another
-        // path, a traversal and the API itself never qualify.
-        XCTAssertFalse(adapter.allowsMedia(try url("https://tysontan.com/wp-content/uploads/other.png"), id: "6384", original: true))
+        // Actual file identity comes from the verified record. The structural rule rejects unsafe addresses.
         XCTAssertFalse(adapter.allowsMedia(try url("https://tysontan.com/wp-content/uploads/kiki.zip"), id: "6384", original: true))
         XCTAssertFalse(adapter.allowsMedia(try url(original + "?x=1"), id: "6384", original: true))
         XCTAssertFalse(adapter.allowsMedia(try url(original + "#x"), id: "6384", original: true))

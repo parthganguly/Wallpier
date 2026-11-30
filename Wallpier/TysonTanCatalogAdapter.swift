@@ -249,24 +249,27 @@ struct TysonTanCatalogAdapter: CatalogAdapter {
     /// A directly linked raster on the author's own host, under the one uploads path. A query, a
     /// fragment, a traversal, another host or path, or a non-raster file never qualifies.
     static func mediaURL(_ text: String) -> URL? {
-        guard let url = URL(string: text), CatalogURL.isHTTPS(url), url.query == nil, url.fragment == nil,
-              url.host?.lowercased() == apiHost, url.path.hasPrefix(uploadsPath), !url.path.contains(".."),
+        guard let url = URL(string: text), CatalogURL.isHTTPS(url), url.query == nil,
+              url.host?.lowercased() == apiHost,
+              let rawPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath,
+              let path = rawPath.removingPercentEncoding, path.hasPrefix(uploadsPath), !path.contains(".."),
               rasterExtensions.contains(url.pathExtension.lowercased()) else { return nil }
         return url
     }
 
     static func isPageURL(_ url: URL) -> Bool {
-        CatalogURL.isHTTPS(url) && url.host?.lowercased() == apiHost && url.query == nil && url.fragment == nil
-            && url.path.hasPrefix("/gallery/") && url.path.hasSuffix("/")
+        guard CatalogURL.isHTTPS(url), url.host?.lowercased() == apiHost, url.query == nil,
+              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath else { return false }
+        return path.hasPrefix("/gallery/gallery-mascots/") && path.hasSuffix("/") && !path.contains("..")
     }
 
     /// Shape only: references carry URLs extracted from the record's own caption, and refresh derives
     /// them again from a fresh fetch before any download, so a substituted address never loads.
     func allowsMedia(_ url: URL, id: String, original: Bool) -> Bool {
-        Self.mediaURL(url.absoluteString) != nil
+        Self.identifier(id) != nil && Self.mediaURL(url.absoluteString) != nil
     }
 
     func allowsPage(_ url: URL, id: String) -> Bool {
-        Self.isPageURL(url)
+        Self.identifier(id) != nil && Self.isPageURL(url)
     }
 }

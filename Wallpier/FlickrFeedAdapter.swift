@@ -99,6 +99,8 @@ struct FlickrFeedAdapter: CatalogAdapter {
         guard Int64(data.count) <= maximumFeedBytes else { throw RemoteProviderError.invalidData }
         let parser = FeedParser()
         let xml = XMLParser(data: data)
+        xml.shouldProcessNamespaces = true
+        xml.shouldResolveExternalEntities = false
         xml.delegate = parser
         guard xml.parse(), parser.sawFeed else { throw RemoteProviderError.invalidData }
         return (parser.entries, parser.dropped)
@@ -109,8 +111,10 @@ struct FlickrFeedAdapter: CatalogAdapter {
     /// photo ID the entry's `tag:flickr.com,2005:/photo/<id>` identity is bound to.
     private static func photoPage(_ url: URL, photo: Int? = nil) -> (url: URL, id: String)? {
         guard CatalogURL.isHTTPS(url), url.host?.lowercased() == "www.flickr.com", url.query == nil else { return nil }
-        let parts = url.path.split(separator: "/")
-        guard url.path.hasSuffix("/"), parts.count == 3, parts[0] == "photos" else { return nil }
+        guard let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath,
+              path.hasSuffix("/") else { return nil }
+        let parts = path.split(separator: "/")
+        guard parts.count == 3, parts[0] == "photos" else { return nil }
         let slug = String(parts[1]), identifier = String(parts[2])
         guard !slug.isEmpty, let number = Int(identifier), number > 0, String(number) == identifier,
               photo == nil || photo == number else { return nil }

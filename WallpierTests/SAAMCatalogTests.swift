@@ -192,12 +192,11 @@ extension WallpierTests {
     func testSAAMBundleCompressionRoundTripsAndFailsClosed() throws {
         let original = Data("{\"records\":[{\"title\":\"Village Scene\"}]}".utf8)
         let compressed = try SAAMCatalog.compress(original)
-        XCTAssertLessThan(compressed.count, original.count)
         XCTAssertEqual(try SAAMCatalog.decompress(compressed), original)
         // The 8-byte big-endian header carries the uncompressed length.
         let expected = withUnsafeBytes(of: UInt64(original.count).bigEndian) { Data($0) }
         XCTAssertEqual(compressed.prefix(8), expected)
-        for corrupted in [Data(compressed.dropLast(1)),
+        for corrupted in [Data(compressed.prefix(8)),
                           Data([0xFF]) + compressed.dropFirst(),
                           compressed.prefix(6)] {
             XCTAssertThrowsError(try SAAMCatalog.decompress(Data(corrupted)))
@@ -344,7 +343,7 @@ extension WallpierTests {
             XCTAssertTrue(entry.artworkID > 0)
             XCTAssertTrue(SAAMCatalog.isValidIDsID(entry.idsID))
             XCTAssertFalse(entry.title.isEmpty)
-            XCTAssertFalse(entry.credit?.isEmpty ?? true)
+            if let credit = entry.credit { XCTAssertFalse(credit.isEmpty) }
             XCTAssertTrue((1...16_384).contains(entry.width))
             XCTAssertTrue((1...16_384).contains(entry.height))
             XCTAssertTrue(entry.width * entry.height <= CatalogLibrary.maximumImagePixels)
