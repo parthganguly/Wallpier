@@ -97,13 +97,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(viewMenu, "Hide Sidebar", #selector(MainWindowController.toggleSidebar(_:)), "s", [.command, .control])
         viewMenu.addItem(.separator())
         add(viewMenu, "Discover", #selector(MainWindowController.showDiscover(_:)), "1")
-        // All ten sources, grouped as in the sidebar, each by its full name.
+        // All eleven sources, grouped as in the sidebar, each by its full name.
         let sources = NSMenu(title: "Discover Sources")
         let sourceItem = NSMenuItem(title: sources.title, action: nil, keyEquivalent: "")
         sourceItem.submenu = sources
         viewMenu.addItem(sourceItem)
         let groups: [(String, [RemoteProviderID])] = [
-            ("Museums & Archives", [.cma, .met, .wellcome]),
+            ("Museums & Archives", [.cma, .met, .wellcome, .locFreeToUse]),
             ("Photography & Space", [.openverse, .inaturalist, .nasa]),
             ("Wallpapers & Digital", [.wallhaven, .plasma, .pepper, .portfolios])
         ]
