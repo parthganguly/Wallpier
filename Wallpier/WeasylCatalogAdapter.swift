@@ -186,7 +186,7 @@ struct WeasylCatalogAdapter: CatalogAdapter {
     /// Only the verified submission page itself, naming the exact ID of the shown work.
     func allowsPage(_ url: URL, id: String) -> Bool {
         guard let linkedID = Int(id), linkedID > 0 else { return false }
-        return submissionLink(url.absoluteString, id: linkedID) == url
+        return Self.submissionLink(url.absoluteString, id: linkedID) == url
     }
 }
 
