@@ -663,8 +663,8 @@ extension WallpierTests {
             XCTAssertEqual(actual, 0)
         }
 
-        // Titles sort, so paging is deterministic; the titled work lands first.
-        XCTAssertEqual(first.wallpapers.first?.displayTitle, "Butte aux Cailles")
+        // The catalogue keeps the archive's stable artwork ID order across pages.
+        XCTAssertEqual(first.wallpapers.map(\.wallpaperID), (1...20).map(String.init))
         XCTAssertEqual(first.wallpapers.first?.catalog?.creator?.id, "24")
 
         // Search matches the title or the maker names; the creator pivot uses the constituent ID alone.

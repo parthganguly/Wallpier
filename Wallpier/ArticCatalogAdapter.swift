@@ -163,10 +163,7 @@ struct ArticCorpus: Decodable, Equatable {
 
     init(header: Header, works: [Work]) {
         self.header = header
-        self.works = works.sorted { lhs, rhs in
-            let order = lhs.title.localizedStandardCompare(rhs.title)
-            return order != .orderedSame ? order == .orderedAscending : lhs.id < rhs.id
-        }
+        self.works = works.sorted { $0.id < $1.id }
         index = Dictionary(works.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         searchText = self.works.map { work in
             let fields = [work.title, work.date, work.artistDisplay, work.artistTitle,
