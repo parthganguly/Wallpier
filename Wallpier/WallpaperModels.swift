@@ -176,6 +176,8 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case nga
     case weasyl
     case flickr
+    /// The author's own WordPress gallery feed, read from his site's documented REST collection.
+    case tysonTan
 
     var isCatalog: Bool {
         switch self {
@@ -205,6 +207,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .endlessSky: return "Endless Sky"
         case .nga: return "National Gallery of Art"
         case .weasyl: return "Weasyl"
+        case .tysonTan: return "Tyson Tan (钛山)"
         }
     }
 }

@@ -1140,6 +1140,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .wallhaven: searchField.setAccessibilityHelp("Searches safe-for-work wallpapers on Wallhaven")
         case .openverse: searchField.setAccessibilityHelp("Searches openly licensed Wikimedia Commons images on Openverse")
         case .portfolios: searchField.setAccessibilityHelp("Searches Wallpier’s reviewed collection of openly licensed illustrations and game scenes")
+        case .tysonTan: searchField.setAccessibilityHelp("Searches Tyson Tan’s own mascot gallery on tysontan.com, as his site’s collection reports it")
         case .cma: searchField.setAccessibilityHelp("Searches open-access works at the Cleveland Museum of Art")
         case .locFreeToUse: searchField.setAccessibilityHelp("Searches only the Library of Congress Free to Use and Reuse dataset, not the whole Library")
         case .nga: searchField.setAccessibilityHelp(NGACatalogAdapter.snapshotDescription)
@@ -1516,7 +1517,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private var pivotCreator: CatalogCreator? {
         guard creatorLevel == nil, let reference = selectedReference, !reference.isBrowseOnly else { return nil }
         if let cma = reference.cmaPivot { return CatalogCreator(id: String(cma.id), name: cma.name) }
-        guard let provider = reference.provider, [.met, .wellcome, .portfolios, .rijksmuseum, .endlessSky].contains(provider),
+        guard let provider = reference.provider, [.met, .wellcome, .portfolios, .rijksmuseum, .endlessSky, .nga, .tysonTan].contains(provider),
               let creator = reference.catalog?.creator, !creator.id.isEmpty,
               !DisplayText.clean(creator.name).isEmpty else { return nil }
         return CatalogCreator(id: creator.id, name: DisplayText.creator(creator.name))

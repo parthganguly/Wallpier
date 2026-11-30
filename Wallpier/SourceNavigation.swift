@@ -11,7 +11,7 @@ enum SourceNavigation {
     static let groups: [Group] = [
         Group(title: "Museums & Archives", providers: [.cma, .met, .wellcome, .rijksmuseum, .locFreeToUse, .nga]),
         Group(title: "Photography & Space", providers: [.openverse, .inaturalist, .nasa]),
-        Group(title: "Artist Communities", providers: [.weasyl, .flickr]),
+        Group(title: "Artist Communities", providers: [.weasyl, .flickr, .tysonTan]),
         Group(title: "Wallpapers & Digital", providers: [.wallhaven, .plasma, .pepper, .portfolios, .opengameart, .endlessSky])
     ]
 
@@ -62,6 +62,7 @@ extension RemoteProviderID {
         case .cma, .met, .rijksmuseum, .nga: return "building.columns"
         case .wellcome, .locFreeToUse: return "books.vertical"
         case .plasma: return "desktopcomputer"
+        case .tysonTan: return "person.crop.square"
         case .flickr: return "camera"
         case .weasyl: return "paintpalette"
         case .endlessSky: return "sparkles"
