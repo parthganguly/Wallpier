@@ -283,7 +283,7 @@ struct EndlessSkyCatalogAdapter: CatalogAdapter {
         private var release: ResolvedRelease?
         private var etag: String?
         private var checkedAt = Date.distantPast
-        private var loading: Task<(ResolvedRelease, String?), Error>?
+        private var loading: Task<(release: ResolvedRelease, etag: String?), Error>?
 
         func current(using transport: CatalogTransport, force: Bool) async throws -> ResolvedRelease {
             if !force, let release, Date().timeIntervalSince(checkedAt) < EndlessSkyCatalogAdapter.releaseTTL {
