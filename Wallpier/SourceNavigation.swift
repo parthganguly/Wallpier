@@ -44,12 +44,12 @@ enum SourceNavigation {
         WebsiteGroup(title: "Specialist", sites: [
             site("The Rookies", "https://www.therookies.co/"), site("ART street", "https://medibang.com/"),
             site("VGen", "https://vgen.co/"), site("Lospec Gallery", "https://lospec.com/gallery"),
-            site("Pixel Joint", "https://pixeljoint.com/"),
+            site("Pixel Joint", "https://pixeljoint.com/"), site("Tyson Tan", "https://tysontan.com/"),
             site("Wallpaper Abyss", "https://wall.alphacoders.com/")
         ]),
         WebsiteGroup(title: "Institutions", sites: [
             site("Art Institute of Chicago", "https://www.artic.edu/collection"),
-            site("Smithsonian Open Access", "https://www.si.edu/openaccess"),
+            site("Smithsonian American Art Museum", "https://americanart.si.edu/art"),
             site("National Gallery of Art", "https://www.nga.gov/artworks"),
         ])
     ]
