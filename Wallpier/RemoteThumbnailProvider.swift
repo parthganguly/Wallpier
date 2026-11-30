@@ -24,6 +24,7 @@ class RemoteThumbnailProvider {
         let generation: Int
         let priority: Int
     }
+    private static let locDataHost = "data.labs.loc.gov"
     private static let cmaConcurrentRequestLimit = 2
     private static let cmaPreviewPixelSize = 1000
     private var pendingCMATasks: [PendingCMATask] = []
@@ -91,7 +92,8 @@ class RemoteThumbnailProvider {
 
         let request = Self.thumbnailRequest(for: url)
         // Only CMA tasks go through the bounded queue; other providers keep their old behavior.
-        let isCMACDN = url.host?.lowercased() == CMAURLPolicy.imageHost
+        // LoC dataset JPEGs can be several MB each, so they share the same small concurrency cap as CMA.
+        let isCMACDN = url.host?.lowercased() == CMAURLPolicy.imageHost || url.host?.lowercased() == Self.locDataHost
         let task = session.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }
             self.lock.lock()
@@ -204,8 +206,10 @@ class RemoteThumbnailProvider {
         guard (200...299).contains(response.statusCode), (1...maximumThumbnailBytes).contains(byteCount) else { return false }
         if requested.host?.lowercased() == CMAURLPolicy.imageHost,
            !(response.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased().hasPrefix("image/") { return false }
-        if CatalogLibrary.isMediaHost(requested),
-           !["image/jpeg", "image/png", "application/octet-stream"].contains(response.mimeType?.lowercased() ?? "") { return false }
+        let mime = response.mimeType?.lowercased() ?? ""
+        let datasetImage = requested.host == "data.labs.loc.gov" && mime == "binary/octet-stream"
+        if CatalogLibrary.isMediaHost(requested), !datasetImage,
+           !["image/jpeg", "image/png", "application/octet-stream"].contains(mime) { return false }
         return response.url.map { allowsThumbnailResponse(from: requested, to: $0) } ?? false
     }
 

@@ -15,6 +15,7 @@
 		B2AE91853041EC41004BF2F2 /* WallpaperStateStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91843041EC41004BF2F2 /* WallpaperStateStore.swift */; };
 		B2AE91873041EC41004BF2F2 /* ThumbnailProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91863041EC41004BF2F2 /* ThumbnailProvider.swift */; };
 		D0E5A1063041EC50004BF2F2 /* SidebarController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0E5A1053041EC50004BF2F2 /* SidebarController.swift */; };
+		D0E5A1F03041EC50004BF2F2 /* SourceNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0E5A1F13041EC50004BF2F2 /* SourceNavigation.swift */; };
 		D0E5A1043041EC50004BF2F2 /* PreviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0E5A1033041EC50004BF2F2 /* PreviewViews.swift */; };
 		D0E5A1023041EC50004BF2F2 /* GalleryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0E5A1013041EC50004BF2F2 /* GalleryViews.swift */; };
 		B2AE91893041EC41004BF2F2 /* WallpaperCollectionViewItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91883041EC41004BF2F2 /* WallpaperCollectionViewItem.swift */; };
@@ -31,6 +32,8 @@
 		B7721100FAAA000000000010 /* INaturalistCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000010 /* INaturalistCatalogAdapter.swift */; };
 		B7721100FAAA000000000011 /* PortfolioCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000011 /* PortfolioCatalogAdapter.swift */; };
 		B7721100FAAA0000000000AA /* OpenGameArtCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000AA /* OpenGameArtCatalogAdapter.swift */; };
+		B7721100FAAA000000000052 /* RijksCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000052 /* RijksCatalogAdapter.swift */; };
+		B7721100FAAA000000000012 /* LOCCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000012 /* LOCCatalogAdapter.swift */; };
 		C4AE91B23041EC41004BF2F2 /* CMAProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4AE91B33041EC41004BF2F2 /* CMAProvider.swift */; };
 		B2AE91943041EC41004BF2F2 /* RemoteWallpaperCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91953041EC41004BF2F2 /* RemoteWallpaperCache.swift */; };
 		B2AE91963041EC41004BF2F2 /* RemoteThumbnailProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91973041EC41004BF2F2 /* RemoteThumbnailProvider.swift */; };
@@ -41,6 +44,7 @@
 		B2AE91553041EC40004BF2F2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B2AE91543041EC40004BF2F2 /* Assets.xcassets */; };
 		B7721100FAAA000000000017 /* CatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000017 /* CatalogTests.swift */; };
 		B7721100FAAA0000000000AB /* OpenGameArtTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000AB /* OpenGameArtTests.swift */; };
+		B7721100FAAA000000000018 /* LOCCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000018 /* LOCCatalogTests.swift */; };
 		B2AE91633041EC41004BF2F2 /* WallpierTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91623041EC41004BF2F2 /* WallpierTests.swift */; };
 		B2AE916D3041EC41004BF2F2 /* WallpierUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE916C3041EC41004BF2F2 /* WallpierUITests.swift */; };
 		B2AE916F3041EC41004BF2F2 /* WallpierUITestsLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE916E3041EC41004BF2F2 /* WallpierUITestsLaunchTests.swift */; };
@@ -73,6 +77,7 @@
 		B2AE91843041EC41004BF2F2 /* WallpaperStateStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpaperStateStore.swift; sourceTree = "<group>"; };
 		B2AE91863041EC41004BF2F2 /* ThumbnailProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThumbnailProvider.swift; sourceTree = "<group>"; };
 		D0E5A1053041EC50004BF2F2 /* SidebarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarController.swift; sourceTree = "<group>"; };
+		D0E5A1F13041EC50004BF2F2 /* SourceNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceNavigation.swift; sourceTree = "<group>"; };
 		D0E5A1033041EC50004BF2F2 /* PreviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewViews.swift; sourceTree = "<group>"; };
 		D0E5A1013041EC50004BF2F2 /* GalleryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryViews.swift; sourceTree = "<group>"; };
 		B2AE91883041EC41004BF2F2 /* WallpaperCollectionViewItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpaperCollectionViewItem.swift; sourceTree = "<group>"; };
@@ -99,8 +104,12 @@
 		B2AE915E3041EC41004BF2F2 /* WallpierTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WallpierTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B7721100FAB0000000000011 /* PortfolioCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortfolioCatalogAdapter.swift; sourceTree = "<group>"; };
 		B7721100FAB0000000000AA /* OpenGameArtCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenGameArtCatalogAdapter.swift; sourceTree = "<group>"; };
+		B7721100FAB0000000000052 /* RijksCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RijksCatalogAdapter.swift; sourceTree = "<group>"; };
 		B7721100FAB0000000000017 /* CatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogTests.swift; sourceTree = "<group>"; };
 		B7721100FAB0000000000AB /* OpenGameArtTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenGameArtTests.swift; sourceTree = "<group>"; };
+		B7721100FAB0000000000012 /* LOCCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LOCCatalogAdapter.swift; sourceTree = "<group>"; };
+		B7721100FAB0000000000017 /* CatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogTests.swift; sourceTree = "<group>"; };
+		B7721100FAB0000000000018 /* LOCCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LOCCatalogTests.swift; sourceTree = "<group>"; };
 		B2AE91623041EC41004BF2F2 /* WallpierTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpierTests.swift; sourceTree = "<group>"; };
 		B2AE91683041EC41004BF2F2 /* WallpierUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WallpierUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B2AE916C3041EC41004BF2F2 /* WallpierUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpierUITests.swift; sourceTree = "<group>"; };
@@ -163,6 +172,7 @@
                 C20000000000000000000002 /* WallpaperHistoryStore.swift */,
 				B2AE91863041EC41004BF2F2 /* ThumbnailProvider.swift */,
 				D0E5A1053041EC50004BF2F2 /* SidebarController.swift */,
+				D0E5A1F13041EC50004BF2F2 /* SourceNavigation.swift */,
 				D0E5A1033041EC50004BF2F2 /* PreviewViews.swift */,
 				D0E5A1013041EC50004BF2F2 /* GalleryViews.swift */,
 				B2AE91883041EC41004BF2F2 /* WallpaperCollectionViewItem.swift */,
@@ -178,6 +188,8 @@
 				B7721100FAB0000000000010 /* INaturalistCatalogAdapter.swift */,
 				B7721100FAB0000000000011 /* PortfolioCatalogAdapter.swift */,
 				B7721100FAB0000000000AA /* OpenGameArtCatalogAdapter.swift */,
+				B7721100FAB0000000000052 /* RijksCatalogAdapter.swift */,
+				B7721100FAB0000000000012 /* LOCCatalogAdapter.swift */,
 				C4AE91B33041EC41004BF2F2 /* CMAProvider.swift */,
 				C4AE91B13041EC41004BF2F2 /* DisplayText.swift */,
 				B2AE91953041EC41004BF2F2 /* RemoteWallpaperCache.swift */,
@@ -193,6 +205,7 @@
 			children = (
 				B7721100FAB0000000000017 /* CatalogTests.swift */,
 				B7721100FAB0000000000AB /* OpenGameArtTests.swift */,
+				B7721100FAB0000000000018 /* LOCCatalogTests.swift */,
 				B2AE91623041EC41004BF2F2 /* WallpierTests.swift */,
 				B2AE919C3041EC41004BF2F2 /* Fixtures */,
 			);
@@ -360,6 +373,7 @@
                 C20000000000000000000001 /* WallpaperHistoryStore.swift in Sources */,
 				B2AE91873041EC41004BF2F2 /* ThumbnailProvider.swift in Sources */,
 				D0E5A1063041EC50004BF2F2 /* SidebarController.swift in Sources */,
+				D0E5A1F03041EC50004BF2F2 /* SourceNavigation.swift in Sources */,
 				D0E5A1043041EC50004BF2F2 /* PreviewViews.swift in Sources */,
 				D0E5A1023041EC50004BF2F2 /* GalleryViews.swift in Sources */,
 				B2AE91893041EC41004BF2F2 /* WallpaperCollectionViewItem.swift in Sources */,
@@ -375,6 +389,8 @@
 				B7721100FAAA000000000010 /* INaturalistCatalogAdapter.swift in Sources */,
 				B7721100FAAA000000000011 /* PortfolioCatalogAdapter.swift in Sources */,
 				B7721100FAAA0000000000AA /* OpenGameArtCatalogAdapter.swift in Sources */,
+				B7721100FAAA000000000052 /* RijksCatalogAdapter.swift in Sources */,
+				B7721100FAAA000000000012 /* LOCCatalogAdapter.swift in Sources */,
 				C4AE91B23041EC41004BF2F2 /* CMAProvider.swift in Sources */,
 				C4AE91B03041EC41004BF2F2 /* DisplayText.swift in Sources */,
 				B2AE91943041EC41004BF2F2 /* RemoteWallpaperCache.swift in Sources */,
@@ -388,6 +404,7 @@
 			files = (
 				B7721100FAAA000000000017 /* CatalogTests.swift in Sources */,
 				B7721100FAAA0000000000AB /* OpenGameArtTests.swift in Sources */,
+				B7721100FAAA000000000018 /* LOCCatalogTests.swift in Sources */,
 				B2AE91633041EC41004BF2F2 /* WallpierTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
