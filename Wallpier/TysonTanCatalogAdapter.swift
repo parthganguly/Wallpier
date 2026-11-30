@@ -33,8 +33,8 @@ struct TysonTanCatalogAdapter: CatalogAdapter {
     static let uploadsPath = "/wp-content/uploads/"
     /// The label the author's own captions give the full-size figure.
     static let fullsizeLabel = "Download Fullsize"
-    /// Raster types an accepted link may point at. The `.zip` source bundles never qualify.
-    static let rasterExtensions: Set<String> = ["png", "jpg", "jpeg", "webp"]
+    /// Raster types the original download path supports.
+    static let rasterExtensions: Set<String> = ["png", "jpg", "jpeg"]
 
     private static let bySA = "https://creativecommons.org/licenses/by-sa/4.0/"
     /// The site-wide statement: the author's content is CC BY-SA unless otherwise noted.
@@ -188,7 +188,7 @@ struct TysonTanCatalogAdapter: CatalogAdapter {
     /// title, another label, another host, the `.zip` source bundle — is not a grant. The preview is
     /// the same figure's own rendition, and never the original file itself.
     static func fullsizeFigure(in content: String, title: String) -> FullsizeFigure? {
-        let text = DisplayText.clean(content).lowercased()
+        let text = DisplayText.clean(content, limit: .max).lowercased()
         let restrictions = ["all rights reserved", "do not redistribute", "display only", "non-commercial use"]
         guard !restrictions.contains(where: { text.contains($0) }) else { return nil }
         let wanted = DisplayText.clean(title)
