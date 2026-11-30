@@ -220,9 +220,10 @@ final class LOCCorpus {
             if let day = entry.updated.map({ String($0.prefix(10)) }), day.count == 10, day > (newest ?? "") { newest = day }
             let (kind, statement) = classify(entry.rights)
             let dateText = (entry.dateText.first ?? entry.date.first).flatMap { $0.isEmpty ? nil : $0 }
-            let haystack = ([entry.title] + entry.otherTitles + entry.subjects + entry.headings + entry.sets
-                + (entry.creators + entry.contributors).map(\.name) + entry.date + entry.dateText + entry.genre + entry.medium)
-                .joined(separator: "\n")
+            let people = entry.creators + entry.contributors
+            let groups: [[String]] = [[entry.title], entry.otherTitles, entry.subjects, entry.headings, entry.sets,
+                                      people.map(\.name), entry.date, entry.dateText, entry.genre, entry.medium]
+            let haystack = groups.joined().joined(separator: "\n")
             records.append((rank, LOCRecord(
                 id: stem, lccn: lccn, fileURL: url, pageURL: page, md5: file.md5, byteCount: file.size,
                 title: entry.title, subjects: entry.subjects, setName: setName,
