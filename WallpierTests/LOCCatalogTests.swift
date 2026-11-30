@@ -89,6 +89,7 @@ extension WallpierTests {
                        "Search within the LoC Free to Use and Reuse dataset")
     }
 
+    @MainActor
     func testLOCCreditsUseExactRolesAndVerbatimDates() throws {
         let fixture = try LOCFixture()
         let corpus = try LOCCorpus.build(metadata: fixture.metadata, manifest: fixture.manifest)
