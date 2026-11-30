@@ -87,7 +87,7 @@ struct SAAMCatalogAdapter: CatalogAdapter {
     func allowsMedia(_ url: URL, id: String, original: Bool) -> Bool {
         guard CatalogURL.isHTTPS(url), let entry = Self.entry(for: id, in: byArtworkID) else { return false }
         if original {
-            return url.host?.lowercased() == Self.mirrorHost && url.query == nil
+            return Self.canSave(entry) && url.host?.lowercased() == Self.mirrorHost && url.query == nil
                 && url.path == "/media/saam/\(entry.idsID).jpg"
         }
         guard url.host?.lowercased() == Self.idsHost, url.path == "/ids/deliveryService",
@@ -120,6 +120,10 @@ struct SAAMCatalogAdapter: CatalogAdapter {
         return table[artworkID]
     }
 
+    private static func canSave(_ entry: SAAMCatalog.Entry) -> Bool {
+        entry.width > 0 && entry.height > 0 && entry.width <= CatalogLibrary.maximumImagePixels / entry.height
+    }
+
     /// nil unless the entry carries everything the published-credit and download rules need.
     static func reference(for entry: SAAMCatalog.Entry) -> WallpaperReference? {
         guard entry.artworkID > 0, !entry.idsID.isEmpty, entry.width > 0, entry.height > 0,
@@ -133,6 +137,6 @@ struct SAAMCatalogAdapter: CatalogAdapter {
             sourcePageURL: page, originalURL: original, previewURL: preview, thumbnailURL: thumbnail,
             width: entry.width, height: entry.height, uploader: maker, tags: entry.types, cachedLocalPath: nil,
             title: entry.title, sourceName: sourceName, license: "cc0", licenseVersion: "1.0", licenseURL: licenseURL,
-            catalog: CatalogRecord(creator: nil, credit: entry.credit, browseOnly: false))
+            catalog: CatalogRecord(creator: nil, credit: entry.credit, browseOnly: !canSave(entry)))
     }
 }

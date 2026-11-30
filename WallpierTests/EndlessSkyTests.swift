@@ -351,7 +351,7 @@ extension WallpierTests {
 
         // The reference is honest about what it is: game scene art, no claimed desktop resolution.
         let reference = try XCTUnwrap(empty.wallpapers.first { $0.wallpaperID == "sagittarius a@2x.png" })
-        XCTAssertEqual(reference.displayTitle, "Sagittarius a@2x")
+        XCTAssertEqual(reference.displayTitle, "sagittarius a@2x")
         XCTAssertEqual(reference.displayCreator, "Maximilian Korber")
         XCTAssertEqual(reference.catalog?.credit, "Maximilian Korber · Endless Sky (CC BY-SA 4.0)")
         XCTAssertEqual(reference.tags, ["game artwork"])

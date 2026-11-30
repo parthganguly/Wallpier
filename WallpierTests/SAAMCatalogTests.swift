@@ -336,9 +336,11 @@ extension WallpierTests {
         XCTAssertEqual(catalogue.shardCount, 256)
         XCTAssertEqual(catalogue.sourceBytes, 52_435_119)
         XCTAssertEqual(catalogue.records.count, 13_013)
-        // Every entry is fully identified, and no two entries share an artwork ID or a media ID.
+        // Distinct collection objects can explicitly share the same digitization of a group.
         var artworkIDs = Set<Int>()
-        var mediaIDs = Set<String>()
+        var mediaDimensions: [String: [Int]] = [:]
+        var oversizedArtworkIDs = Set<Int>()
+        let adapter = SAAMCatalogAdapter(bundle: catalogue)
         for entry in catalogue.records {
             XCTAssertTrue(entry.artworkID > 0)
             XCTAssertTrue(SAAMCatalog.isValidIDsID(entry.idsID))
@@ -346,10 +348,19 @@ extension WallpierTests {
             if let credit = entry.credit { XCTAssertFalse(credit.isEmpty) }
             XCTAssertTrue((1...16_384).contains(entry.width))
             XCTAssertTrue((1...16_384).contains(entry.height))
-            XCTAssertTrue(entry.width * entry.height <= CatalogLibrary.maximumImagePixels)
             XCTAssertTrue(artworkIDs.insert(entry.artworkID).inserted, "\(entry.artworkID)")
-            XCTAssertTrue(mediaIDs.insert(entry.idsID).inserted, "\(entry.idsID)")
+            let dimensions = [entry.width, entry.height]
+            XCTAssertEqual(mediaDimensions[entry.idsID, default: dimensions], dimensions, entry.idsID)
+            mediaDimensions[entry.idsID] = dimensions
+            if entry.width * entry.height > CatalogLibrary.maximumImagePixels {
+                oversizedArtworkIDs.insert(entry.artworkID)
+                let reference = try XCTUnwrap(SAAMCatalogAdapter.reference(for: entry))
+                XCTAssertEqual(reference.catalog?.browseOnly, true)
+                XCTAssertFalse(adapter.allowsMedia(reference.originalURL, id: reference.wallpaperID, original: true))
+                XCTAssertTrue(adapter.allowsPage(reference.sourcePageURL, id: reference.wallpaperID))
+            }
         }
+        XCTAssertEqual(oversizedArtworkIDs, [73900, 114097, 121003, 122794])
         // The independently verified examples (sol/smithsonian/analysis.json) are in the bundle, at their
         // published sizes — and Village Scene (astra/si-selected.json) is the exact verified record.
         func entry(_ artworkID: Int) -> SAAMCatalog.Entry? { catalogue.records.first { $0.artworkID == artworkID } }

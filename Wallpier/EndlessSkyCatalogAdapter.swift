@@ -197,7 +197,7 @@ struct EndlessSkyCatalogAdapter: CatalogAdapter {
     }
 
     static func validRevision(_ value: String) -> Bool {
-        value.range(of: #"^[a-f0-9]{40}\z"#, options: .regularExpression) != nil
+        value.range(of: #"^[a-f0-9]{40}\z"#, options: .regularExpression) != nil && value.contains { $0 != "0" }
     }
 
     static func validID(_ value: String) -> Bool {
