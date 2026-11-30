@@ -169,6 +169,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case cma
     case plasma, pepper, met, wellcome, inaturalist, nasa
     case portfolios
+    case locFreeToUse
 
     var isCatalog: Bool {
         switch self {
@@ -191,6 +192,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .inaturalist: return "iNaturalist"
         case .nasa: return "NASA Images"
         case .portfolios: return "Artist Portfolios"
+        case .locFreeToUse: return "LoC Free to Use and Reuse"
         }
     }
 }
@@ -344,6 +346,8 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
     /// “CC0 1.0” or “Public Domain Mark 1.0”, as reported; nil when no license was reported.
     var licenseDescription: String? {
         guard let license else { return nil }
+        // The record's own rights wording, never relabelled as a license.
+        if provider == .locFreeToUse { return license }
         let names = ["cc0": "CC0", "pdm": "Public Domain Mark", "cc-by": "CC BY",
                      "cc-by-sa": "CC BY-SA", "nasa": "NASA media guidelines"]
         let name = names[license.lowercased()] ?? license.uppercased()
