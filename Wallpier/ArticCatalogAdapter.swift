@@ -59,14 +59,8 @@ struct ArticCatalogAdapter: CatalogAdapter {
     }
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
-        let query = options.trimmedQuery
         guard let corpus else { throw RemoteProviderError.invalidData }
-        let matches = corpus.works.filter { work in
-            (options.creator.map { creator in work.creator?.id == creator.id } ?? true)
-                && (query.isEmpty || ([work.title, work.date, work.artistDisplay, work.artistTitle,
-                                       work.medium, work.type, work.origin, work.referenceNumber]
-                    .compactMap { $0 }.contains { $0.localizedStandardContains(query) }))
-        }
+        let matches = corpus.matching(options.trimmedQuery, creator: options.creator)
         let size = 20
         let currentPage = max(1, page)
         let lastPage = max(1, (matches.count + size - 1) / size)
@@ -148,8 +142,24 @@ struct ArticCorpus: Decodable, Equatable {
     let header: Header
     let works: [Work]
     private let index: [Int: Work]
+    private let searchText: [String]
 
     func work(id: Int) -> Work? { index[id] }
+
+    func matching(_ query: String, creator: CatalogCreator?) -> [Work] {
+        if query.isEmpty, creator == nil { return works }
+        let needle = Self.fold(query)
+        let artistID = creator.flatMap { Int($0.id) }
+        return works.indices.compactMap { offset in
+            let work = works[offset]
+            if creator != nil, work.artistID != artistID || work.creator == nil { return nil }
+            return needle.isEmpty || searchText[offset].contains(needle) ? work : nil
+        }
+    }
+
+    private static func fold(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+    }
 
     init(header: Header, works: [Work]) {
         self.header = header
@@ -158,6 +168,11 @@ struct ArticCorpus: Decodable, Equatable {
             return order != .orderedSame ? order == .orderedAscending : lhs.id < rhs.id
         }
         index = Dictionary(works.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        searchText = self.works.map { work in
+            let fields = [work.title, work.date, work.artistDisplay, work.artistTitle,
+                          work.medium, work.type, work.origin, work.referenceNumber]
+            return Self.fold(fields.compactMap { $0 }.joined(separator: "\u{0}"))
+        }
     }
 
     static func decode(_ compressed: Data) throws -> ArticCorpus {

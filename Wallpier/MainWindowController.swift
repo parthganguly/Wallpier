@@ -97,7 +97,7 @@ private struct CreatorLevel {
     var returnedCount = 0
 
     /// Every shown work is explicit CC0, so "Open-access works" is true of the whole view.
-    var allOpenAccess: Bool { provider != .cma || results.allSatisfy { $0.cma?.isCC0 == true } }
+    var allOpenAccess: Bool { provider != .artic && (provider != .cma || results.allSatisfy { $0.cma?.isCC0 == true }) }
     var isTruncated: Bool { (matchTotal ?? 0) > returnedCount }
     var cacheKey: String { "\(provider.rawValue):\(creatorID)" }
     var subtitle: String {
