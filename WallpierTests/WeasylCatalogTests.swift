@@ -92,7 +92,7 @@ extension WallpierTests {
         let payload = weasylPayload([
             weasylRecord(100, title: "Sage Motivational Words", owner: "Taross", login: "taross", slug: "sage"),
             weasylRecord(101, title: "quiet pond", owner: "Rowkey", login: "rowkey", slug: "pond", tags: ["landscape", "water"]),
-            weasylRecord(102, title: "Hidden Draft", owner: "Taross", login: "taross", slug: "draft", rating: "mature"),
+            weasylRecord(102, title: "Hidden Draft", owner: "Taross", login: "taross", rating: "mature", slug: "draft"),
             weasylRecord(103, title: "A Character", owner: "Somebody", login: "somebody", type: "character"),
             weasylRecord(104, title: "Desert Wind", owner: "Rowkey", login: "rowkey", slug: "desert", tags: ["desert"]),
             "garbage-entry-that-decodes-as-nothing"
@@ -117,7 +117,7 @@ extension WallpierTests {
         }
         do {
             let actual = try await ids("TAROSS")
-            XCTAssertEqual(actual, ["100", "104"], "login match, case-insensitive")
+            XCTAssertEqual(actual, ["100"], "login match, case-insensitive")
         }
         do {
             let actual = try await ids("Rowkey")
@@ -224,8 +224,8 @@ extension WallpierTests {
             XCTFail("an empty feed must not pass")
         } catch let error as RemoteProviderError { XCTAssertEqual(error, .catalogOriginalIneligible) }
         do {
-            let foreign = WallpaperReference(providerIdentifier: "wallhaven", wallpaperID: "9oe8yd", sourcePageURL: shown.link,
-                                             originalURL: shown.link, previewURL: shown.link, thumbnailURL: shown.link,
+            let foreign = WallpaperReference(providerIdentifier: "wallhaven", wallpaperID: "9oe8yd", sourcePageURL: shown.sourcePageURL,
+                                             originalURL: shown.sourcePageURL, previewURL: shown.sourcePageURL, thumbnailURL: shown.sourcePageURL,
                                              width: 0, height: 0, uploader: nil, tags: [], cachedLocalPath: nil)
             _ = try await adapter.refresh(foreign, transport: weasylTransport(weasylPayload([]), counter: WeasylCallCounter()))
             XCTFail("a reference from another provider must not pass")

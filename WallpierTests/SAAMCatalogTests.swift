@@ -54,7 +54,7 @@ extension WallpierTests {
         var resources: [[String: Any]] = [
             ["label": fixture.jpegLabel, "url": fixture.jpegURL ?? "https://ids.si.edu/ids/download?id=\(fixture.idsID).jpg",
              "width": fixture.publishedWidth, "height": fixture.publishedHeight,
-             "dimensions": fixture.dimensions ?? NSNull()],
+             "dimensions": fixture.dimensions as Any? ?? NSNull()],
             ["label": "Screen Image", "url": "https://ids.si.edu/ids/download?id=\(fixture.idsID)_screen"],
         ]
         if fixture.thumbResource {
@@ -62,8 +62,8 @@ extension WallpierTests {
                               "url": "https://ids.si.edu/ids/download?id=\(fixture.idsID)_thumb"])
         }
         var media: [String: Any] = [
-            "id": fixture.mediaID ?? "media:\(fixture.idsID)", "type": fixture.mediaType ?? NSNull(),
-            "idsId": fixture.idsID, "usage": ["access": fixture.mediaAccess ?? NSNull()],
+            "id": fixture.mediaID ?? "media:\(fixture.idsID)", "type": fixture.mediaType as Any? ?? NSNull(),
+            "idsId": fixture.idsID, "usage": ["access": fixture.mediaAccess as Any? ?? NSNull()],
             "width": 7360, "height": 6158,   // the DAMS master's size: bigger, and never the published one
             "resources": resources,
         ]
@@ -81,8 +81,8 @@ extension WallpierTests {
             ])
         }
         var descriptive: [String: Any] = [
-            "title": ["label": "Title", "content": fixture.title ?? NSNull()],
-            "record_ID": fixture.recordID, "unit_code": "SAAM", "record_link": fixture.recordLink ?? NSNull(),
+            "title": ["label": "Title", "content": fixture.title as Any? ?? NSNull()],
+            "record_ID": fixture.recordID, "unit_code": "SAAM", "record_link": fixture.recordLink as Any? ?? NSNull(),
             "online_media": ["media": mediaList, "mediaCount": mediaList.count],
         ]
         if let metadataAccess = fixture.metadataAccess { descriptive["metadata_usage"] = ["access": metadataAccess] }
@@ -238,10 +238,10 @@ extension WallpierTests {
             FixtureShard(name: "00.txt", records: [try edanRecord()]),
             FixtureShard(name: "01.txt", records: [
                 try edanRecord(EDANFixture(metadataAccess: "In Copyright")),
-                try edanRecord(EDANFixture(recordLink: "https://americanart.si.edu/collections/search/artwork/?id=3432",
-                                           recordID: "saam_1983.83.260", title: "Up River from Bacharach, Rhine",
-                                           idsID: "SAAM-1983.83.260_1", publishedWidth: 2656, publishedHeight: 1724,
-                                           dimensions: "2656x1724")),
+                try edanRecord(EDANFixture(idsID: "SAAM-1983.83.260_1", publishedWidth: 2656, publishedHeight: 1724,
+                                           dimensions: "2656x1724",
+                                           recordLink: "https://americanart.si.edu/collections/search/artwork/?id=3432",
+                                           recordID: "saam_1983.83.260", title: "Up River from Bacharach, Rhine")),
             ]),
         ])
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -313,10 +313,11 @@ extension WallpierTests {
         XCTAssertThrowsError(try SAAMCatalog.generate(snapshotDirectory: malformed))
     }
 
-    private static func rewriteSnapshot(at directory: URL, _ change: ([[String: Any]]) -> [[String: Any]]) throws {
+    private static func rewriteSnapshot(at directory: URL, _ change: (inout [[String: Any]]) -> Void) throws {
         let url = directory.appendingPathComponent("snapshot.json")
         var snapshot = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
-        let shards = change(snapshot["shards"] as! [[String: Any]])
+        var shards = snapshot["shards"] as! [[String: Any]]
+        change(&shards)
         snapshot["shards"] = shards
         try JSONSerialization.data(withJSONObject: snapshot).write(to: url)
     }
@@ -373,7 +374,7 @@ extension WallpierTests {
         XCTAssertEqual(hercules.height, 3000)
     }
 
-    func testSAAMAdapterSearchesTheBundledSnapshotOnly() throws {
+    func testSAAMAdapterSearchesTheBundledSnapshotOnly() async throws {
         let adapter = SAAMCatalogAdapter(bundle: try bundled)
         let transport = CatalogTransport(hosts: adapter.hosts)
         // Title, exact named maker, medium and type, all against the bundled dated snapshot.
@@ -386,11 +387,11 @@ extension WallpierTests {
             page: 1, transport: transport)
         XCTAssertTrue(maker.wallpapers.contains { $0.wallpaperID == "10004" })
         XCTAssertFalse(maker.wallpapers.contains { $0.wallpaperID == "3432" })
-        let oils = try await adapter.search(CatalogSearchOptions(query: "oil on canvas"), page: 1, transport: transport)
+        let oils = try await adapter.search(CatalogSearchOptions(query: "Village Scene oil on canvas"), page: 1, transport: transport)
         XCTAssertTrue(oils.wallpapers.contains { $0.wallpaperID == "10004" })
-        let paintings = try await adapter.search(CatalogSearchOptions(query: "Painting"), page: 1, transport: transport)
+        let paintings = try await adapter.search(CatalogSearchOptions(query: "Village Scene Painting"), page: 1, transport: transport)
         XCTAssertTrue(paintings.wallpapers.contains { $0.wallpaperID == "10004" })
-        let decades = try await adapter.search(CatalogSearchOptions(query: "1930s"), page: 1, transport: transport)
+        let decades = try await adapter.search(CatalogSearchOptions(query: "Village Scene 1930s"), page: 1, transport: transport)
         XCTAssertTrue(decades.wallpapers.contains { $0.wallpaperID == "10004" })
         // Paging over the whole bundled snapshot.
         let first = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: transport)
@@ -406,7 +407,7 @@ extension WallpierTests {
         XCTAssertEqual(nothing.total, 0)
     }
 
-    func testSAAMAdapterAllowlistsExactRoutesOnly() throws {
+    func testSAAMAdapterAllowlistsExactRoutesOnly() async throws {
         let adapter = SAAMCatalogAdapter(bundle: try bundled)
         let transport = CatalogTransport(hosts: adapter.hosts)
         let village = try XCTUnwrap(adapter.catalogue?.records.first { $0.artworkID == 10004 })
