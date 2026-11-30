@@ -28,7 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]
         let credits = NSAttributedString(string: "Browses \(sources). Each work shows its credit and license as its source reports them.\n"
                                          + "Powered by Openverse; not endorsed by Openverse.\n"
-                                         + FlickrFeedAdapter.attributionNotice, attributes: attributes)
+                                         + FlickrFeedAdapter.attributionNotice + "\n"
+                                         + "Flickr feed metadata stays in memory. Wallpier filters it on your Mac and opens work links in your browser.",
+                                         attributes: attributes)
         NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "Wallpier", .credits: credits])
     }
 

@@ -1,10 +1,12 @@
 import Foundation
 
-/// Flickr's public, unkeyed tagged recent-upload Atom feeds, exactly as documented at
-/// https://www.flickr.com/services/feeds/ — `photos_public.gne` filtered to a fixed tag. This is only
-/// what the feed itself lists (its current sample of recent tagged uploads): never a global search,
-/// never galleries. Rows are text-only source cards — no artwork, thumbnail, avatar or enclosure is
-/// ever fetched from any host, so nothing here can be set as a wallpaper.
+/// Flickr's public, unkeyed Atom feeds, exactly as documented at https://www.flickr.com/services/feeds/ —
+/// the tagged `photos_public.gne` recent-upload feeds filtered to a fixed tag, and the same feed pinned
+/// to one account's exact NSID with both art tags and `tagmode=any`. Each feed is only what it itself
+/// lists (its current sample of recent uploads): never a global search, never galleries. Rows are
+/// text-only source cards — no artwork, thumbnail, avatar or enclosure is ever fetched from any host,
+/// so nothing here can be set as a wallpaper. An account feed's rows carry the exact account identity
+/// they verified against, as a posting account — never as an artist.
 struct FlickrFeedAdapter: CatalogAdapter {
     let id: RemoteProviderID = .flickr
     let endpoint = URL(string: FlickrFeedAdapter.serviceURL)!
@@ -23,6 +25,9 @@ struct FlickrFeedAdapter: CatalogAdapter {
     /// The two documented feeds this provider reads, in page order. Each feed is one page of results;
     /// there is no pagination beyond them and no other tag is ever requested.
     private static let feeds = ["digitalart", "illustration"]
+    /// The account feed reads both art tags at once, exactly as the documented route shows:
+    /// https://www.flickr.com/services/feeds/docs/photos_public/ — `id=<NSID>&tags=digitalart,illustration&tagmode=any`.
+    private static let accountTags = "digitalart,illustration"
     /// The photo page's exact shape, bound to the feed's own `tag:flickr.com,2005:/photo/<id>` identity.
     private static let photoIDPrefix = "tag:flickr.com,2005:/photo/"
     private static let serviceURL = "https://www.flickr.com/services/feeds/photos_public.gne"
@@ -34,6 +39,7 @@ struct FlickrFeedAdapter: CatalogAdapter {
     }
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
+        if let account = options.account { return try await accountSearch(account, query: options.trimmedQuery, page: page, transport: transport) }
         guard page >= 1, page <= Self.feeds.count else { throw RemoteProviderError.invalidData }
         let tag = Self.feeds[page - 1]
         let parsed = try await Self.sample(tag, transport: transport, window: window)
@@ -53,11 +59,42 @@ struct FlickrFeedAdapter: CatalogAdapter {
             hiddenCount: parsed.dropped + matched.count - references.count)
     }
 
+    /// One account's feed: the same public feed pinned to the exact NSID, both art tags with
+    /// `tagmode=any`. One fetched response is the whole sample — no second page exists, and no total
+    /// beyond it is invented. Entries the feed returns under any other account are refused, not shown.
+    private func accountSearch(_ account: CatalogCreator, query: String, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
+        guard page == 1 else { throw RemoteProviderError.invalidData }
+        guard let nsid = Self.exactNSID(account.id) else { throw RemoteProviderError.invalidData }
+        let parsed = try await Self.accountSample(nsid, transport: transport, window: window)
+        let lowered = query.lowercased()
+        let ownEntries = parsed.entries.filter { $0.authorNSID == account.id }
+        let matched = ownEntries.filter { entry in
+            lowered.isEmpty
+                || entry.title.lowercased().contains(lowered)
+                || entry.authorName.lowercased().contains(lowered)
+        }
+        let shown = matched.prefix(Self.maximumPhotosPerPage)
+        let references = shown.map { self.accountCard(for: $0, account: account) }
+        let mismatches = parsed.entries.count - ownEntries.count
+        return RemoteSearchPage(
+            wallpapers: references, currentPage: 1, lastPage: 1,
+            total: references.count, rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil),
+            hiddenCount: parsed.dropped + mismatches + matched.count - references.count)
+    }
+
     /// Re-derives a saved card from the feeds' own samples. A photo the feeds no longer list is gone,
     /// never substituted; the call can't fetch or invent media, so nothing else can be offered.
     func refresh(_ reference: WallpaperReference, transport: CatalogTransport) async throws -> WallpaperReference {
         guard reference.providerIdentifier == id.rawValue, Int(reference.wallpaperID) != nil else {
             throw RemoteProviderError.notOpenAccess
+        }
+        if let account = reference.catalog?.account {
+            guard let nsid = Self.exactNSID(account.id) else { throw RemoteProviderError.notOpenAccess }
+            let parsed = try await Self.accountSample(nsid, transport: transport, window: window)
+            guard let entry = parsed.entries.first(where: { $0.photoID == reference.wallpaperID && $0.authorNSID == account.id }) else {
+                throw RemoteProviderError.notOpenAccess
+            }
+            return accountCard(for: entry, account: account)
         }
         for tag in Self.feeds {
             let parsed = try await Self.sample(tag, transport: transport, window: window)
@@ -121,6 +158,30 @@ struct FlickrFeedAdapter: CatalogAdapter {
         return (url, identifier)
     }
 
+    /// The account identity Flickr's own `flickr:nsid` element reports, bounded to its strict ASCII
+    /// shape: `digits@key`, at most 64 characters. Nothing else ever reaches a feed request, and a
+    /// saved account outside these bounds is refused instead of requested.
+    static func exactNSID(_ value: String) -> String? {
+        guard !value.isEmpty, value.count <= 64, let at = value.firstIndex(of: "@") else { return nil }
+        let digits = value[..<at], key = value[value.index(after: at)...]
+        guard !digits.isEmpty, digits.count <= 32,
+              digits.allSatisfy({ $0.isASCII && $0.isWholeNumber }),
+              !key.isEmpty, key.count <= 16,
+              key.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isWholeNumber) }) else { return nil }
+        return value
+    }
+
+    /// The documented account request, byte for byte:
+    /// `photos_public.gne?id=<exact NSID>&tags=digitalart,illustration&tagmode=any&format=atom`.
+    static func accountFeedURL(nsid: String) -> URL {
+        CatalogURL.make(serviceURL, [
+            URLQueryItem(name: "id", value: nsid),
+            URLQueryItem(name: "tags", value: accountTags),
+            URLQueryItem(name: "tagmode", value: "any"),
+            URLQueryItem(name: "format", value: "atom"),
+        ])
+    }
+
     private static func sample(_ tag: String, transport: CatalogTransport, window: FeedWindow) async throws
         -> (entries: [Entry], dropped: Int) {
         if let entries = await window.freshEntries(for: tag) { return (entries, 0) }
@@ -130,6 +191,19 @@ struct FlickrFeedAdapter: CatalogAdapter {
         let data = try await transport.bytes(from: url, maximumBytes: maximumFeedBytes, accept: "application/atom+xml")
         let parsed = try parse(data)
         await window.store(parsed.entries, for: tag)
+        return parsed
+    }
+
+    /// One account feed, kept in the same in-memory window as the tag feeds under its own key, so a
+    /// browsing session doesn't refetch it. Nothing here is ever written to disk.
+    private static func accountSample(_ nsid: String, transport: CatalogTransport, window: FeedWindow) async throws
+        -> (entries: [Entry], dropped: Int) {
+        let key = "account:\(nsid)"
+        if let entries = await window.freshEntries(for: key) { return (entries, 0) }
+        let data = try await transport.bytes(from: accountFeedURL(nsid: nsid), maximumBytes: maximumFeedBytes,
+                                             accept: "application/atom+xml")
+        let parsed = try parse(data)
+        await window.store(parsed.entries, for: key)
         return parsed
     }
 
@@ -143,6 +217,18 @@ struct FlickrFeedAdapter: CatalogAdapter {
             thumbnailURL: entry.photoPage, width: 0, height: 0, uploader: entry.authorName, tags: [tag],
             cachedLocalPath: nil, title: entry.title,
             catalog: CatalogRecord(creator: CatalogCreator(id: entry.authorNSID, name: entry.authorName), browseOnly: true))
+    }
+
+    /// An account feed's row: the same text-only card, with the posting account — the exact NSID the
+    /// request was pinned to, proven equal to the entry's own `flickr:nsid` — in `account`, and no
+    /// creator at all. The account posted the work; Wallpier never claims it was made by the account.
+    func accountCard(for entry: Entry, account: CatalogCreator) -> WallpaperReference {
+        WallpaperReference(
+            providerIdentifier: id.rawValue, wallpaperID: entry.photoID,
+            sourcePageURL: entry.photoPage, originalURL: entry.photoPage, previewURL: entry.photoPage,
+            thumbnailURL: entry.photoPage, width: 0, height: 0, uploader: entry.authorName, tags: [],
+            cachedLocalPath: nil, title: entry.title,
+            catalog: CatalogRecord(account: CatalogCreator(id: account.id, name: entry.authorName), browseOnly: true))
     }
 
     /// The reload window itself: in-memory only, at most 24 hours old, dropped as soon as it expires.
@@ -279,15 +365,20 @@ struct FlickrFeedAdapter: CatalogAdapter {
 
 extension WallpaperReference {
     /// The Flickr row's whole card, shown as source-linked text: the title as the source reported it,
-    /// the uploader as a credit (never as the artist), the feed the row came from, the photo page,
-    /// and the notice Flickr's terms require. Never blank — a title with nothing displayable still
-    /// shows "Untitled" — because the row has no image to fall back to.
+    /// the uploader as a credit (never as the artist), the sample the row came from — the account's
+    /// own feed, or the tag feed by name — the photo page, and the notice Flickr's terms require.
+    /// Never blank — a title with nothing displayable still shows "Untitled" — because the row has no
+    /// image to fall back to.
     var flickrCardText: String? {
         guard provider == .flickr else { return nil }
         var lines = [DisplayText.title(title)]
         let uploader = DisplayText.clean(uploader)
         if !uploader.isEmpty { lines.append("Uploaded by \(uploader)") }
-        if let tag = tags.first, !tag.isEmpty { lines.append("Recent uploads tagged \(tag)") }
+        if catalog?.account != nil {
+            lines.append("Recent uploads from this account’s feed")
+        } else if let tag = tags.first, !tag.isEmpty {
+            lines.append("Recent uploads tagged \(tag)")
+        }
         lines.append("View on Flickr ↗")
         lines.append(FlickrFeedAdapter.attributionNotice)
         return lines.joined(separator: "\n")

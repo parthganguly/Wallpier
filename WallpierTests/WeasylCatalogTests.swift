@@ -32,6 +32,12 @@ extension WallpierTests {
         try! JSONSerialization.data(withJSONObject: items)
     }
 
+    /// The gallery route's object shape, exactly as observed in the reviewed receipt for
+    /// `GET /api/users/scardonia/gallery`: the site's own page cursors, present but never used.
+    private func weasylGalleryPayload(_ items: [Any]) -> Data {
+        try! JSONSerialization.data(withJSONObject: ["backid": NSNull(), "nextid": NSNull(), "submissions": items])
+    }
+
     private func weasylTransport(_ payload: Data, counter: WeasylCallCounter) -> CatalogTransport {
         CatalogTransport(hosts: ["www.weasyl.com"], client: WeasylFixtureClient(payload, counter: counter))
     }
@@ -232,6 +238,86 @@ extension WallpierTests {
         } catch let error as RemoteProviderError { XCTAssertEqual(error, .catalogOriginalIneligible) }
     }
 
+    // MARK: The documented account gallery route
+
+    func testWeasylGalleryShowsOnlyTheExactAccountAsTextCardsWithoutMedia() async throws {
+        // In the shape of the reviewed receipt for `GET /api/users/scardonia/gallery`: one response
+        // holding the account's general visual submissions plus records Wallpier must refuse.
+        let payload = weasylGalleryPayload([
+            weasylRecord(2634098, title: "LOVIN' THAT BRAND NEW 'E' KEY", owner: "Scardonia", login: "scardonia",
+                         slug: "lovin-that-brand-new-e-key"),
+            weasylRecord(2633615, title: "Don't Tell the Customers", owner: "Scardonia", login: "scardonia", rating: "mature"),
+            weasylRecord(2633442, title: "Foreign Account", owner: "Other Account", login: "other", slug: "foreign"),
+        ])
+        let account = CatalogCreator(id: "scardonia", name: "Scardonia")
+        let counter = WeasylCallCounter()
+        let adapter = WeasylCatalogAdapter()
+        let transport = weasylTransport(payload, counter: counter)
+
+        let page = try await adapter.search(CatalogSearchOptions(query: "", account: account), page: 1, transport: transport)
+        // One fetched response is the whole sample: the site's cursors are never used, no total is invented.
+        XCTAssertEqual(page.currentPage, 1)
+        XCTAssertEqual(page.lastPage, 1)
+        XCTAssertFalse(page.hasMorePages)
+        XCTAssertEqual(page.total, page.wallpapers.count)
+        do {
+            _ = try await adapter.search(CatalogSearchOptions(query: "", account: account), page: 2, transport: transport)
+            XCTFail("an account gallery has no second page")
+        } catch { XCTAssertEqual(error as? RemoteProviderError, .invalidData) }
+        XCTAssertEqual(counter.value, 1, "the refused second page never reaches the network")
+        // The request is the documented gallery route for the exact login.
+        XCTAssertEqual(counter.requested.first?.absoluteString, "https://www.weasyl.com/api/users/scardonia/gallery")
+        // Only the exact account's eligible visual, general-audience submissions are shown; a returned
+        // account mismatch is refused, never displayed.
+        XCTAssertEqual(page.wallpapers.map(\.wallpaperID), ["2634098"])
+        XCTAssertEqual(page.hiddenCount, 2, "the mature record and the other account's record stay hidden")
+        let reference = try XCTUnwrap(page.wallpapers.first)
+        XCTAssertEqual(reference.providerIdentifier, "weasyl")
+        XCTAssertEqual(reference.sourcePageURL.absoluteString, "https://www.weasyl.com/submission/2634098/lovin-that-brand-new-e-key")
+        // The exact account identity travels with the row, in the account role — never as the artist.
+        XCTAssertEqual(reference.catalog?.account, CatalogCreator(id: "scardonia", name: "Scardonia"))
+        XCTAssertNil(reference.catalog?.creator)
+        XCTAssertNil(reference.displayCreator)
+        XCTAssertNil(reference.displayCredit)
+        XCTAssertNil(reference.exportCredit)
+        XCTAssertTrue(reference.isBrowseOnly)
+        XCTAssertFalse(CatalogLibrary.canUse(reference))
+        // Text-only: no image is ever requested for an account card.
+        XCTAssertNil(reference.galleryThumbnailURL(large: true))
+        XCTAssertNil(reference.galleryThumbnailURL(large: false))
+        XCTAssertFalse(adapter.allowsMedia(reference.sourcePageURL, id: reference.wallpaperID, original: true))
+        XCTAssertFalse(adapter.allowsMedia(reference.sourcePageURL, id: reference.wallpaperID, original: false))
+        XCTAssertTrue(adapter.allowsPage(reference.sourcePageURL, id: reference.wallpaperID))
+        // The card names the account sample, distinct from the frontpage's card.
+        let card = try XCTUnwrap(WeasylCatalogAdapter.cardText(for: reference))
+        XCTAssertTrue(card.contains("Uploaded by scardonia"))
+        XCTAssertTrue(card.contains("Recent posts from this account’s gallery"))
+        XCTAssertTrue(card.contains("View on Weasyl ↗"))
+        // Refresh re-derives the row from a fresh fetch of the same account gallery, still the exact account.
+        let refreshed = try await adapter.refresh(reference, transport: weasylTransport(payload, counter: WeasylCallCounter()))
+        XCTAssertEqual(refreshed, reference)
+    }
+
+    func testWeasylGalleryDeniesUnsafeLoginsAndKeepsTheFrontpageFeed() async throws {
+        let counter = WeasylCallCounter()
+        let clock = WeasylMutableClock()
+        let adapter = weasylAdapter(clock)
+        let transport = weasylTransport(weasylPayload([weasylRecord(1, title: "one", owner: "o", login: "one-login")]), counter: counter)
+        for unsafe in ["", "Scardonia", "scardonia ", " ../scardonia", "../scardonia", "scardonia/x", "-lead", "_lead", "sc@rdonia",
+                       "scardonia%2F", "scárdonia", String(repeating: "s", count: 61)] {
+            do {
+                _ = try await adapter.search(CatalogSearchOptions(query: "", account: CatalogCreator(id: unsafe, name: "x")),
+                                             page: 1, transport: transport)
+                XCTFail("an unsafe account slug must be denied: \(unsafe)")
+            } catch { XCTAssertEqual(error as? RemoteProviderError, .invalidData) }
+        }
+        XCTAssertEqual(counter.value, 0, "an unsafe login never reaches the network")
+        // The frontpage array feed answers exactly as before.
+        let frontpage = try await adapter.search(CatalogSearchOptions(query: "one"), page: 1, transport: transport)
+        XCTAssertEqual(frontpage.wallpapers.map(\.wallpaperID), ["1"])
+        XCTAssertEqual(counter.value, 1)
+    }
+
     // MARK: Registry
 
     func testWeasylJoinsTheSourceRegistryWithoutDisturbingTheExistingTen() {
@@ -256,12 +342,16 @@ final class WeasylMutableClock {
     }
 }
 
-/// Counts requests, so a cached feed proves itself by not asking again.
+/// Counts requests, so a cached feed proves itself by not asking again, and remembers every URL, so
+/// a test can prove the request was the documented route.
 final class WeasylCallCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
+    private var urls: [URL] = []
     func increment() { lock.lock(); defer { lock.unlock() }; count += 1 }
+    func record(_ url: URL) { lock.lock(); defer { lock.unlock() }; urls.append(url) }
     var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    var requested: [URL] { lock.lock(); defer { lock.unlock() }; return urls }
 }
 
 /// Serves one fixed response, in place of the network. Nothing here can reach the site.
@@ -277,6 +367,7 @@ private struct WeasylFixtureClient: NetworkClient {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         counter.increment()
         let url = try XCTUnwrap(request.url)
+        counter.record(url)
         let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]))
         return (body, response)
     }

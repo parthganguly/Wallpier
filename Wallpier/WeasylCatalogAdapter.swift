@@ -1,18 +1,17 @@
 import Foundation
 
-/// Weasyl: text and source lines only, from the site's documented keyless frontpage feed.
+/// Weasyl: text and source lines only, from the site's documented keyless routes.
 ///
-/// Wallpier contacts exactly one endpoint, `GET /api/submissions/frontpage`
-/// (https://projects.weasyl.com/weasylapi/), with no authentication, and keeps each submission's
-/// title, uploader account and a verified link to its own page (https://www.weasyl.com/policy/tos).
-/// It never decodes the response's `media` object, never requests a picture, and never keeps the
-/// feed on disk: an in-memory copy lives for minutes so one browsing session doesn't refetch it.
-/// Submissions are shown only when they are visual, general-audience, and carry an exact numeric
-/// ID whose verified link names the same ID. Weasyl's frontpage reports an uploader account, not a
-/// verified maker, so Wallpier shows "Uploaded by" and never a creator credit.
-///
-/// A per-account gallery route (`GET /api/users/<owner_login>/gallery`) is deliberately absent: it
-/// is only added once that route's own captured proof has been reviewed.
+/// Wallpier contacts exactly two endpoints, `GET /api/submissions/frontpage` and
+/// `GET /api/users/<owner_login>/gallery` (https://projects.weasyl.com/weasylapi/), with no
+/// authentication, and keeps each submission's title, uploader account and a verified link to its own
+/// page (https://www.weasyl.com/policy/tos). It never decodes the response's `media` object, never
+/// requests a picture, and never keeps a feed on disk: an in-memory copy lives for minutes so one
+/// browsing session doesn't refetch it. Submissions are shown only when they are visual,
+/// general-audience, and carry an exact numeric ID whose verified link names the same ID. Weasyl
+/// reports an uploader account, not a verified maker, so Wallpier shows "Uploaded by" and never a
+/// creator credit; the gallery route's rows additionally carry the exact account identity they
+/// verified against, as a posting account — never as an artist.
 struct WeasylCatalogAdapter: CatalogAdapter {
     let id: RemoteProviderID = .weasyl
     /// The site's own human-browsable front page, opened when "View at source" acts on no selection.
@@ -31,16 +30,27 @@ struct WeasylCatalogAdapter: CatalogAdapter {
     static let maximumLinkLength = 200
 
     private let cache: WeasylFeedCache
+    private let galleryCache: WeasylGalleryCache
 
-    init(cache: WeasylFeedCache = WeasylFeedCache()) {
+    init(cache: WeasylFeedCache = WeasylFeedCache(), galleryCache: WeasylGalleryCache = WeasylGalleryCache()) {
         self.cache = cache
+        self.galleryCache = galleryCache
     }
 
     // MARK: Searching the bounded feed
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
-        // The feed is one bounded, recent sample: there is exactly one page, fetched only on request.
+        // Each route is one bounded, recent sample: there is exactly one page, fetched only on request.
         guard page == 1 else { throw RemoteProviderError.invalidData }
+        if let account = options.account {
+            let sample = try await gallerySample(for: account.id, transport: transport, cachePolicy: .allowCache)
+            let references = sample.submissions.filter { Self.matches(options.trimmedQuery, $0) }
+                .map { Self.accountReference(for: $0, account: account) }
+            return RemoteSearchPage(
+                wallpapers: references, currentPage: 1, lastPage: 1, total: references.count,
+                rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil),
+                hiddenCount: sample.totalRecords - sample.submissions.count)
+        }
         let feed = try await self.feed(transport: transport)
         let matches = feed.submissions.filter { Self.matches(options.trimmedQuery, $0) }.map(Self.reference)
         return RemoteSearchPage(
@@ -57,6 +67,13 @@ struct WeasylCatalogAdapter: CatalogAdapter {
               let submissionID = Int(reference.wallpaperID), submissionID > 0 else {
             throw RemoteProviderError.catalogOriginalIneligible
         }
+        if let account = reference.catalog?.account {
+            let sample = try await gallerySample(for: account.id, transport: transport, cachePolicy: .alwaysFetch)
+            guard let match = sample.submissions.first(where: { $0.id == submissionID }) else {
+                throw RemoteProviderError.catalogOriginalIneligible
+            }
+            return Self.accountReference(for: match, account: account)
+        }
         let feed = try await self.feed(transport: transport, cachePolicy: .alwaysFetch)
         guard let match = feed.submissions.first(where: { $0.id == submissionID }),
               match.ownerLogin == reference.uploader else {
@@ -67,14 +84,20 @@ struct WeasylCatalogAdapter: CatalogAdapter {
 
     // MARK: Text catalogue card
 
-    /// The browse-only card's lines: title, the uploading account, the site, and the direct source URL.
-    /// No creator line: the frontpage identifies an account, not a verified maker.
+    /// The browse-only card's lines: title, the uploading account, the sample the row came from where
+    /// it is an account gallery, the site, and the direct source URL. No creator line: Weasyl
+    /// identifies an account, not a verified maker.
     static func cardText(for reference: WallpaperReference) -> String? {
         guard reference.provider == .weasyl else { return nil }
         let uploadedBy = reference.uploader.map { DisplayText.clean($0) }.flatMap { $0.isEmpty ? nil : "Uploaded by \($0)" }
         let link = DisplayText.clean(reference.sourcePageURL.absoluteString, limit: maximumLinkLength)
-        return [reference.displayTitle, uploadedBy, "View on Weasyl ↗", link]
-            .compactMap { $0 }.joined(separator: "\n")
+        var lines = [reference.displayTitle, uploadedBy]
+        if reference.catalog?.account != nil {
+            lines.append("Recent posts from this account’s gallery")
+        }
+        lines.append("View on Weasyl ↗")
+        lines.append(link)
+        return lines.compactMap { $0 }.joined(separator: "\n")
     }
 
     /// A local filter over the returned feed only: title, the uploading account or its login, and the
@@ -100,6 +123,42 @@ struct WeasylCatalogAdapter: CatalogAdapter {
         return feed
     }
 
+    /// One bounded account gallery fetch: `GET /api/users/<owner_login>/gallery`, the site's
+    /// documented keyless route. The response's `submissions` run through the same visual/general/
+    /// ID/link checks as the frontpage, and then only records whose own `owner_login` names exactly
+    /// this account are shown — a returned mismatch is refused, never displayed. The site's own page
+    /// cursors (`nextid`, `backid`) are never used: one fetched response is the whole sample.
+    private func gallerySample(for login: String, transport: CatalogTransport, cachePolicy: CachePolicy) async throws -> WeasylGalleryCache.Sample {
+        guard let slug = Self.exactLogin(login), let url = Self.galleryURL(login: slug) else {
+            throw RemoteProviderError.invalidData
+        }
+        if cachePolicy == .allowCache, let cached = await galleryCache.current(for: slug) { return cached }
+        let response = try await transport.json(WeasylGalleryResponse.self, from: url, maximumBytes: Self.maximumFeedBytes)
+        let records = response.submissions.prefix(Self.maximumFeedRecords).compactMap(\.value)
+        let mine = records.compactMap(Self.eligible).filter { $0.ownerLogin == slug }
+        let sample = WeasylGalleryCache.Sample(totalRecords: records.count, submissions: mine)
+        await galleryCache.store(sample, for: slug)
+        return sample
+    }
+
+    /// The gallery route's URL for an already-validated login; the slug's strict bounds are what make
+    /// plain interpolation safe.
+    static func galleryURL(login: String) -> URL? {
+        guard let slug = exactLogin(login) else { return nil }
+        return URL(string: "https://www.weasyl.com/api/users/\(slug)/gallery")
+    }
+
+    /// The one account-slug form a request may be built from, denied before any request: 1–60
+    /// lowercase ASCII letters, digits, hyphens or underscores, starting alphanumeric. Anything else —
+    /// mixed case, spaces, `..`, `/`, `@`, `%`, non-ASCII — is refused.
+    static func exactLogin(_ value: String) -> String? {
+        guard !value.isEmpty, value.count <= maximumLoginLength else { return nil }
+        guard value.allSatisfy({ character in
+            character.isASCII && (character.isLowercase || character.isWholeNumber || character == "-" || character == "_")
+        }), let first = value.first, first != "-", first != "_" else { return nil }
+        return value
+    }
+
     /// The response shape as documented and observed; `media` is deliberately absent, so no picture
     /// address ever reaches Wallpier's memory from this source.
     struct WeasylFeedRecord: Decodable, Equatable {
@@ -122,6 +181,11 @@ struct WeasylCatalogAdapter: CatalogAdapter {
             let value: WeasylFeedRecord?
             init(from decoder: Decoder) throws { value = try? WeasylFeedRecord(from: decoder) }
         }
+    }
+
+    /// The one gallery response supplies the sample through its submissions field.
+    struct WeasylGalleryResponse: Decodable {
+        let submissions: [WeasylFeedRecord.Lenient]
     }
 
     /// A submission whose reported identity and links all verified locally.
@@ -178,6 +242,17 @@ struct WeasylCatalogAdapter: CatalogAdapter {
         )
     }
 
+    /// An account gallery's row: the same text-only card, with the exact account in `record`'s
+    /// `account` role — the record's own `owner_login`, which the account filter has already proven
+    /// equals the requested slug — and still no creator. The account posted the work; Wallpier never
+    /// claims the account made it.
+    static func accountReference(for submission: WeasylSubmission, account: CatalogCreator) -> WallpaperReference {
+        var reference = reference(for: submission)
+        reference.catalog = CatalogRecord(account: CatalogCreator(id: submission.ownerLogin, name: submission.owner ?? account.name),
+                                          browseOnly: true)
+        return reference
+    }
+
     // MARK: CatalogAdapter's media and page rules
 
     /// No media is ever allowed from this source: the frontpage's pictures are not used at all.
@@ -224,5 +299,35 @@ actor WeasylFeedCache {
     func clear() {
         feed = nil
         fetchedAt = nil
+    }
+}
+
+/// An in-memory copy of the most recently opened account gallery.
+actor WeasylGalleryCache {
+    struct Sample {
+        /// How many submission records the one response held, before eligibility or account filtering.
+        let totalRecords: Int
+        /// The exact account's eligible visual, general-audience submissions.
+        let submissions: [WeasylCatalogAdapter.WeasylSubmission]
+    }
+
+    static let defaultLifetime: TimeInterval = WeasylFeedCache.defaultLifetime
+    private var entry: (login: String, sample: Sample, fetchedAt: Date)?
+    private let lifetime: TimeInterval
+    private let now: @Sendable () -> Date
+
+    /// `now` is injected so tests can advance time deterministically.
+    init(lifetime: TimeInterval = WeasylGalleryCache.defaultLifetime, now: @escaping @Sendable () -> Date = Date.init) {
+        self.lifetime = lifetime
+        self.now = now
+    }
+
+    func current(for login: String) -> Sample? {
+        guard let entry, entry.login == login, now().timeIntervalSince(entry.fetchedAt) < lifetime else { return nil }
+        return entry.sample
+    }
+
+    func store(_ sample: Sample, for login: String) {
+        entry = (login, sample, now())
     }
 }

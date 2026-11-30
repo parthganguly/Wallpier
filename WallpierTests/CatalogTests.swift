@@ -558,6 +558,101 @@ extension WallpierTests {
         XCTAssertFalse(CatalogLibrary.canUse(reference))
     }
 
+    func testCatalogFlickrAccountFeedShowsOnlyTheExactAccountAsPostingCards() async throws {
+        // In the shape of the reviewed receipt for `photos_public.gne?id=193589205@N06&tags=digitalart,illustration&tagmode=any&format=atom`.
+        let feed = flickrFeed(tag: "digitalart", entries: [
+            flickrEntry(id: 5_568_065_5187),
+            flickrEntry(id: 5_568_065_5188, slug: "loanaibarramazari", title: "Salt &amp; Pepper", author: "Loana Ibarra", nsid: "39251582@N03"),
+            flickrEntry(id: 5_568_065_5189, nsid: nil),
+        ])
+        let account = CatalogCreator(id: "193589205@N06", name: "Cha Moonglow")
+        let adapter = FlickrFeedAdapter()
+        let client = CountingClient(body: Data(feed.utf8))
+        let transport = CatalogTransport(hosts: adapter.hosts, client: client)
+
+        let page = try await adapter.search(CatalogSearchOptions(query: "", account: account), page: 1, transport: transport)
+        // One fetched response is the whole sample: one page, no pagination, no invented total.
+        XCTAssertEqual(page.currentPage, 1)
+        XCTAssertEqual(page.lastPage, 1)
+        XCTAssertFalse(page.hasMorePages)
+        XCTAssertEqual(page.total, page.wallpapers.count)
+        do {
+            _ = try await adapter.search(CatalogSearchOptions(query: "", account: account), page: 2, transport: transport)
+            XCTFail("an account feed has no second page")
+        } catch { XCTAssertEqual(error as? RemoteProviderError, .invalidData) }
+        XCTAssertEqual(client.requests.count, 1, "the refused second page never reaches the network")
+        // The request is the documented account feed, pinned to the exact NSID.
+        XCTAssertEqual(client.requests.first?.absoluteString,
+                       "https://www.flickr.com/services/feeds/photos_public.gne?id=193589205@N06&tags=digitalart,illustration&tagmode=any&format=atom")
+        // A returned account mismatch is refused, never shown.
+        XCTAssertEqual(page.wallpapers.map(\.wallpaperID), ["55680655187"])
+        XCTAssertEqual(page.hiddenCount, 2, "the other account's entry and the unbound one stay hidden")
+        let reference = try XCTUnwrap(page.wallpapers.first)
+        XCTAssertEqual(reference.providerIdentifier, "flickr")
+        XCTAssertEqual(reference.sourcePageURL.absoluteString, "https://www.flickr.com/photos/193589205@N06/55680655187/")
+        // The exact account identity travels with the row, in the account role — never as the artist.
+        XCTAssertEqual(reference.catalog?.account, CatalogCreator(id: "193589205@N06", name: "Cha Moonglow ✧ Moon Dust ☾ Owner"))
+        XCTAssertNil(reference.catalog?.creator)
+        XCTAssertNil(reference.displayCreator)
+        XCTAssertNil(reference.displayCredit)
+        XCTAssertNil(reference.exportCredit)
+        XCTAssertTrue(reference.isBrowseOnly)
+        XCTAssertEqual(reference.useRestriction, .catalogBrowseOnly)
+        // The card names the account sample, and never a tag feed.
+        let card = try XCTUnwrap(reference.flickrCardText)
+        XCTAssertTrue(card.contains("Uploaded by Cha Moonglow ✧ Moon Dust ☾ Owner"))
+        XCTAssertTrue(card.contains("Recent uploads from this account’s feed"))
+        XCTAssertFalse(card.lowercased().contains("tagged"))
+        XCTAssertTrue(card.contains("View on Flickr ↗"))
+        XCTAssertTrue(card.contains(FlickrFeedAdapter.attributionNotice))
+        // Text-only: no media is ever requested, and the exact page is the only link allowed.
+        XCTAssertFalse(adapter.allowsMedia(reference.sourcePageURL, id: reference.wallpaperID, original: true))
+        XCTAssertFalse(adapter.allowsMedia(reference.sourcePageURL, id: reference.wallpaperID, original: false))
+        XCTAssertNil(reference.galleryThumbnailURL(large: true))
+        XCTAssertNil(reference.galleryThumbnailURL(large: false))
+        XCTAssertTrue(adapter.allowsPage(reference.sourcePageURL, id: reference.wallpaperID))
+        // Refresh re-derives the row from a fresh fetch of the same account feed, still the exact account.
+        let refreshed = try await adapter.refresh(reference, transport: CatalogTransport(hosts: adapter.hosts, client: CountingClient(body: Data(feed.utf8))))
+        XCTAssertEqual(refreshed, reference)
+    }
+
+    func testCatalogFlickrAccountDeniesUnsafeIdentifiersAndKeepsTheOldTextFeeds() async throws {
+        let adapter = FlickrFeedAdapter()
+        let client = CountingClient(body: Data(flickrFeed(tag: "digitalart", entries: [flickrEntry(id: 5_568_065_5187)]).utf8))
+        let transport = CatalogTransport(hosts: adapter.hosts, client: client)
+        for unsafe in ["", "   ", "193589205", "@N06", "193589205@", "a@b@c", "1 9@N06", "<script>@", "193589205@N0́",
+                       "193589205@N06 ", String(repeating: "9", count: 33) + "@N06", "193589205@" + String(repeating: "N", count: 17)] {
+            do {
+                _ = try await adapter.search(CatalogSearchOptions(query: "", account: CatalogCreator(id: unsafe, name: "x")),
+                                             page: 1, transport: transport)
+                XCTFail("an unsafe account identity must be denied: \(unsafe)")
+            } catch { XCTAssertEqual(error as? RemoteProviderError, .invalidData) }
+        }
+        XCTAssertEqual(client.requests.count, 0, "an unsafe identity never reaches the network")
+        // The old tagged text feeds behave exactly as before: two pages, tag-labeled cards, no third page.
+        let first = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: transport)
+        XCTAssertEqual(first.lastPage, 2)
+        XCTAssertEqual(first.wallpapers.first?.tags, ["digitalart"])
+        XCTAssertEqual(first.wallpapers.first?.catalog?.creator?.id, "193589205@N06")
+        XCTAssertTrue(try XCTUnwrap(first.wallpapers.first?.flickrCardText).contains("Recent uploads tagged digitalart"))
+        do {
+            _ = try await adapter.search(CatalogSearchOptions(query: ""), page: 3, transport: transport)
+            XCTFail("a third page cannot exist")
+        } catch { XCTAssertEqual(error as? RemoteProviderError, .invalidData) }
+    }
+
+    /// The account role is optional, so references saved by older builds still decode.
+    func testCatalogRecordAccountRoleDecodesOldSavedData() throws {
+        let old = try JSONDecoder().decode(CatalogRecord.self,
+                                           from: Data(#"{"creator":{"id":"2103429","name":"Maker"},"browseOnly":true}"#.utf8))
+        XCTAssertNil(old.account)
+        XCTAssertEqual(old.creator?.id, "2103429")
+        let account = CatalogRecord(account: CatalogCreator(id: "scardonia", name: "Scardonia"), browseOnly: true)
+        let round = try JSONDecoder().decode(CatalogRecord.self, from: JSONEncoder().encode(account))
+        XCTAssertEqual(round.account, CatalogCreator(id: "scardonia", name: "Scardonia"))
+        XCTAssertNil(round.creator)
+    }
+
     /// Opt-in and bounded: one real 11 MB download from the publisher. Run with WALLPIER_LIVE_PORTFOLIOS=1; never in CI.
     func testLivePortfoliosAdventurersOriginalMatchesItsPinnedDigest() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["WALLPIER_LIVE_PORTFOLIOS"] == "1", "live check is opt-in")

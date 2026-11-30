@@ -81,6 +81,9 @@ private struct CreatorLevel {
     let provider: RemoteProviderID
     let creatorID: String
     var name: String
+    /// True when this view shows a posting account's recent uploads ("More from") rather than a
+    /// credited creator's works ("More by"): the honest framing stays with the view everywhere.
+    let isAccount: Bool
 
     var cmaCreatorID: Int? { provider == .cma ? Int(creatorID) : nil }
     let anchorIdentity: String
@@ -99,9 +102,10 @@ private struct CreatorLevel {
     /// Every shown work is explicit CC0, so "Open-access works" is true of the whole view.
     var allOpenAccess: Bool { provider != .cma || results.allSatisfy { $0.cma?.isCC0 == true } }
     var isTruncated: Bool { (matchTotal ?? 0) > returnedCount }
-    var cacheKey: String { "\(provider.rawValue):\(creatorID)" }
+    var cacheKey: String { "\(provider.rawValue):\(isAccount ? "account:" : "")\(creatorID)" }
     var subtitle: String {
         let source = provider.displayName
+        if isAccount { return "\(source) · Recent posts" }
         guard phase == .loaded else { return source }
         return allOpenAccess ? "\(source) · Open-access works" : "Works at \(source)"
     }
@@ -971,7 +975,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let width = applyBar.bounds.width
         let compact = width > 0 && width < 720
         let hasSourceShortcut = !viewOnMuseumButton.isHidden || !reviewSourceButton.isHidden
-        moreByButton.isHidden = (width > 0 && width < (hasSourceShortcut ? 960 : 820)) || pivotCreator == nil
+        moreByButton.isHidden = (width > 0 && width < (hasSourceShortcut ? 960 : 820)) || (pivotCreator == nil && pivotAccount == nil)
         if let reference = selectedReference, reference.isBrowseOnly {
             let title = compact ? "View Source ↗" : "View on \(reference.providerName) ↗"
             if viewOnMuseumButton.title != title { viewOnMuseumButton.title = title }
@@ -1519,12 +1523,34 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     /// What the page's "More by" opens: the creator the selected work credits plainly, from the work's own record.
     private var pivotCreator: CatalogCreator? {
-        guard creatorLevel == nil, let reference = selectedReference, !reference.isBrowseOnly else { return nil }
+        guard creatorLevel == nil, let reference = selectedReference else { return nil }
+        // A browse-only row pivots only where the source's own record verifies its creator (Tyson
+        // Tan's gallery); account rows pivot through `pivotAccount` instead, as accounts, not artists.
+        if reference.isBrowseOnly, reference.provider != .tysonTan { return nil }
         if let cma = reference.cmaPivot { return CatalogCreator(id: String(cma.id), name: cma.name) }
         guard let provider = reference.provider, [.met, .wellcome, .portfolios, .rijksmuseum, .endlessSky, .nga, .tysonTan].contains(provider),
               let creator = reference.catalog?.creator, !creator.id.isEmpty,
               !DisplayText.clean(creator.name).isEmpty else { return nil }
         return CatalogCreator(id: creator.id, name: DisplayText.creator(creator.name))
+    }
+
+    /// What the page's "More from" opens: the posting account a browse-only row names exactly, from
+    /// the row's own record. Only the sources with a documented keyless account route are eligible,
+    /// and an account is never a creator: the button says "More from", and says why.
+    private var pivotAccount: CatalogCreator? {
+        guard creatorLevel == nil, let reference = selectedReference, reference.isBrowseOnly else { return nil }
+        let postingAccount: CatalogCreator?
+        switch reference.provider {
+        case .flickr:
+            postingAccount = reference.catalog?.account ?? reference.catalog?.creator
+        case .weasyl:
+            postingAccount = reference.catalog?.account
+                ?? reference.uploader.flatMap(WeasylCatalogAdapter.exactLogin).map { CatalogCreator(id: $0, name: $0) }
+        default: return nil
+        }
+        guard let postingAccount, !postingAccount.id.isEmpty else { return nil }
+        let name = DisplayText.clean(postingAccount.name)
+        return name.isEmpty ? nil : CatalogCreator(id: postingAccount.id, name: name)
     }
 
     private var originKey: String {
@@ -1550,23 +1576,26 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     @objc func showCreator(_ sender: Any?) {
-        guard let reference = selectedReference, let creator = pivotCreator else { NSSound.beep(); return }
-        openCreator(id: creator.id, name: creator.name, from: reference)
+        guard let reference = selectedReference else { NSSound.beep(); return }
+        if let account = pivotAccount { openCreator(id: account.id, name: account.name, from: reference, isAccount: true) }
+        else if let creator = pivotCreator { openCreator(id: creator.id, name: creator.name, from: reference) }
+        else { NSSound.beep() }
     }
 
     /// One level only: the view replaces the gallery's items, leaving the results beneath it untouched.
     /// A creator already loaded this session opens from memory; otherwise it costs one detail and one search request.
-    private func openCreator(id: String, name: String, from anchor: WallpaperReference) {
+    private func openCreator(id: String, name: String, from anchor: WallpaperReference, isAccount: Bool = false) {
         guard creatorLevel == nil, let provider = anchor.provider else { return }
         isViewerVisible = false
         // The results beneath must not change while the creator view covers them.
         searchTask?.cancel(); searchGeneration = UUID(); searchTask = nil; isSearching = false; pendingAdvance = nil
         let destination = provider == .portfolios ? PortfolioCatalogAdapter.artistURL(for: anchor.wallpaperID) : browsableSourceURL(anchor)
-        var level = CreatorLevel(originKey: originKey, provider: provider, creatorID: id, name: name, anchorIdentity: anchor.identityKey,
-                                 anchorPageURL: destination, parentScrollY: galleryScroll.contentView.bounds.origin.y)
+        var level = CreatorLevel(originKey: originKey, provider: provider, creatorID: id, name: name, isAccount: isAccount,
+                                 anchorIdentity: anchor.identityKey, anchorPageURL: destination,
+                                 parentScrollY: galleryScroll.contentView.bounds.origin.y)
         level.anchorTitle = anchor.displayTitle
         level.originName = currentOriginName
-        if let cached = creatorCache[level.cacheKey] { apply(cached, to: &level) }
+        if !isAccount, let cached = creatorCache[level.cacheKey] { apply(cached, to: &level) }
         creatorLevel = level
         state.selectedRemoteIdentity = level.results.first?.identityKey
         updateSourceUI()
@@ -1599,15 +1628,20 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                                                matchTotal: result.matchTotal, returnedCount: result.returnedCount)
                 } else {
                     let creator = CatalogCreator(id: request.creatorID, name: request.name)
-                    let result = try await catalogLibrary.search(request.provider,
-                        query: CatalogSearchOptions(query: "", creator: creator), page: 1)
-                    let works = result.wallpapers.filter { $0.catalog?.creator?.id == creator.id }
+                    // An account view searches the source's documented account route and keeps only
+                    // rows carrying that exact account ID — never a display-name match.
+                    let options = request.isAccount ? CatalogSearchOptions(query: "", account: creator)
+                                                    : CatalogSearchOptions(query: "", creator: creator)
+                    let result = try await catalogLibrary.search(request.provider, query: options, page: 1)
+                    let works = result.wallpapers.filter {
+                        request.isAccount ? $0.catalog?.account?.id == creator.id : $0.catalog?.creator?.id == creator.id
+                    }
                     page = CreatorSearchResult(name: request.name, works: works, matchTotal: nil,
                                                returnedCount: works.count)
                 }
                 try Task.checkCancellation()
                 guard creatorGeneration == generation, var level = creatorLevel, level.cacheKey == request.cacheKey else { return }
-                creatorCache[level.cacheKey] = page
+                if !request.isAccount { creatorCache[level.cacheKey] = page }
                 apply(page, to: &level)
                 creatorLevel = level
                 state.selectedRemoteIdentity = level.results.first?.identityKey
@@ -1701,7 +1735,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private func updateCreatorBar() {
         guard let level = creatorLevel else { creatorBar.isHidden = true; return }
         creatorTitleLabel.stringValue = level.name
-        creatorTitleLabel.toolTip = level.name
+        creatorTitleLabel.toolTip = level.isAccount ? "Posting account on \(level.provider.displayName)" : level.name
         creatorSubtitleLabel.stringValue = level.subtitle
         creatorBackButton.title = "Back to \(level.originName)"
         creatorBackButton.setAccessibilityLabel("Back to \(level.originName)")
@@ -1710,7 +1744,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if level.phase == .loaded, level.isTruncated, let total = level.matchTotal {
             status = "Showing \(level.results.count.formatted()) works from the first \(level.returnedCount.formatted()) of \(total.formatted()) matches"
         } else if level.phase == .loaded {
-            status = level.results.count == 1 ? "1 work shown" : "\(level.results.count.formatted()) works shown"
+            let noun = level.isAccount ? "post" : "work"
+            status = level.results.count == 1 ? "1 \(noun) shown" : "\(level.results.count.formatted()) \(noun)s shown"
         } else {
             status = ""
         }
@@ -3437,9 +3472,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         updatePendingSearch()
         guard let window else { return }
         if let level = creatorLevel {
-            // The header in the content names the creator; the toolbar keeps naming the source.
+            // The header in the content names the creator or posting account; the toolbar keeps naming the source.
             window.title = level.provider.displayName
-            window.subtitle = level.phase == .loaded ? (level.allOpenAccess ? "Open-access works" : "Works on record") : ""
+            window.subtitle = level.phase == .loaded
+                ? (level.isAccount ? "Recent posts from this account" : level.allOpenAccess ? "Open-access works" : "Works on record")
+                : ""
             return
         }
         let count = currentItems.count
@@ -3493,6 +3530,19 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         guard currentItems.isEmpty else { emptyStateView.isHidden = true; return }
         if let level = creatorLevel {
             let museum = level.provider.displayName
+            if level.isAccount {
+                switch level.phase {
+                case .loading:
+                    emptyStateView.show(symbolName: nil, title: "Loading recent posts from \(museum)…", message: "")
+                case .failed(let message):
+                    emptyStateView.show(symbolName: "exclamationmark.triangle", title: "Couldn’t load posts from \(museum).", message: message,
+                                        action: ("Retry", #selector(retryCreator(_:)), self))
+                case .loaded:
+                    emptyStateView.show(symbolName: "photo.on.rectangle",
+                                        title: "No other public posts in this sample.", message: "")
+                }
+                return
+            }
             switch level.phase {
             case .loading:
                 emptyStateView.show(symbolName: nil, title: "Loading open-access works from \(museum)…", message: "")
@@ -3601,6 +3651,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             moreByButton.title = "More by \(creator.name)"
             moreByButton.setAccessibilityLabel("More by \(creator.name)")
             moreByButton.toolTip = "Show works from \(selectedReference?.providerName ?? discoverName) credited to \(creator.name)"
+        } else if let account = pivotAccount {
+            // Honest framing: the pivot is the account's recent uploads, never a claim of authorship.
+            moreByButton.title = "More from \(account.name)"
+            moreByButton.setAccessibilityLabel("More from \(account.name)")
+            moreByButton.toolTip = "Show recent posts from “\(account.name)” on \(selectedReference?.providerName ?? discoverName)"
         }
         viewOnMuseumButton.isHidden = selectedReference?.isBrowseOnly != true
         if let reference = selectedReference, reference.isBrowseOnly {
@@ -3696,7 +3751,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         submissions appear, and the feed is fetched once when you ask for it, never kept on disk or refreshed on its own.
 
         “More by” opens a creator’s works when the source identifies that creator. Click “Back to” or press Esc to return. \
-        Works labeled for browsing open on their source site. The preview shows available credit and rights information.
+        “More from” opens recent posts from a Flickr or Weasyl account. Works labeled for browsing open on their source site. The preview shows available credit and rights information.
 
         Select a wallpaper and press Space to preview it on your display’s shape; ← and → browse, Esc returns. \
         Set Wallpaper (Return) downloads only that original and applies it with the display and scaling shown beside it. \
@@ -3805,6 +3860,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         menu.addItem(.separator())
         if let ref = selectedReference {
             if let creator = pivotCreator { add("More by \(creator.name)", #selector(showCreator(_:))); menu.addItem(.separator()) }
+            if let account = pivotAccount {
+                add("More from \(account.name)", #selector(showCreator(_:)))
+                menu.addItem(.separator())
+            }
             if creatorLevel != nil { add("Back to Gallery", #selector(closeCreator(_:))); menu.addItem(.separator()) }
             add(state.isFavorite(ref) ? "Remove from Favorites" : "Add to Favorites", #selector(toggleFavorite(_:)))
             let collections = NSMenuItem(title: "Add to Collection", action: nil, keyEquivalent: "")
@@ -3924,8 +3983,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             menuItem.title = isViewerVisible ? "Back to Gallery" : "Preview on Desktop"
             return isViewerVisible || (selectedItem != nil && selectedItem?.isBrowseOnly != true)
         case #selector(showCreator(_:)):
-            menuItem.title = pivotCreator.map { "More by \($0.name)" } ?? "More by Creator"
-            return pivotCreator != nil
+            if let creator = pivotCreator { menuItem.title = "More by \(creator.name)" }
+            else if let account = pivotAccount { menuItem.title = "More from \(account.name)" }
+            else { menuItem.title = "More by Creator" }
+            return pivotCreator != nil || pivotAccount != nil
         case #selector(closeCreator(_:)): return creatorLevel != nil
         case #selector(makeThumbnailsLarger(_:)): return thumbnailSizeIndex < GalleryLayout.thumbnailWidths.count - 1
         case #selector(makeThumbnailsSmaller(_:)): return thumbnailSizeIndex > 0
