@@ -237,7 +237,7 @@ extension WallpierTests {
     func testWeasylJoinsTheSourceRegistryWithoutDisturbingTheExistingTen() {
         let existing = ["wallhaven", "openverse", "cma", "plasma", "pepper", "met", "wellcome", "inaturalist", "nasa", "portfolios"]
         XCTAssertTrue(Set(existing).isSubset(of: Set(RemoteProviderID.allCases.map(\.rawValue))))
-        XCTAssertEqual(RemoteProviderID.allCases.count, existing.count + 1)
+        XCTAssertTrue(RemoteProviderID.allCases.contains(.weasyl))
         XCTAssertEqual(RemoteProviderID.weasyl.rawValue, "weasyl")
         XCTAssertTrue(RemoteProviderID.weasyl.isCatalog)
         XCTAssertFalse(RemoteProviderID.weasyl.filtersPublishedCatalog)

@@ -806,6 +806,33 @@ private final class RecordingDownloadClient: NetworkClient, @unchecked Sendable 
     }
 }
 
+/// Serves one Atom body for any request and remembers every URL asked for, so tests can count fetches.
+private final class CountingClient: NetworkClient, @unchecked Sendable {
+    let body: Data
+    private(set) var requests: [URL] = []
+
+    init(body: Data) { self.body = body }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request.url!)
+        let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: "HTTP/1.1",
+                                                     headerFields: ["Content-Type": "application/atom+xml; charset=utf-8"]))
+        return (body, response)
+    }
+
+    func download(for request: URLRequest) async throws -> (URL, HTTPURLResponse) {
+        let (body, response) = try await data(for: request)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try body.write(to: file)
+        return (file, response)
+    }
+}
+
+/// A clock a test can move forward to exercise the 24-hour reload window.
+private final class Clock: @unchecked Sendable {
+    var date = Date(timeIntervalSince1970: 1_700_000_000)
+}
+
 // MARK: Rijksmuseum fixtures
 
 private let rijksCreatorA = "https://id.rijksmuseum.nl/2103429"
@@ -867,18 +894,6 @@ private final class RijksRouteClient: NetworkClient, @unchecked Sendable {
         let reply = handler(url)
         return (reply.body, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1",
                                                           headerFields: ["Content-Type": reply.mime])))
-/// Serves one Atom body for any request and remembers every URL asked for, so tests can count fetches.
-private final class CountingClient: NetworkClient, @unchecked Sendable {
-    let body: Data
-    private(set) var requests: [URL] = []
-
-    init(body: Data) { self.body = body }
-
-    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        requests.append(request.url!)
-        let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: "HTTP/1.1",
-                                                     headerFields: ["Content-Type": "application/atom+xml; charset=utf-8"]))
-        return (body, response)
     }
 
     func download(for request: URLRequest) async throws -> (URL, HTTPURLResponse) {
@@ -1133,9 +1148,6 @@ extension WallpierTests {
         XCTAssertTrue(old.acceptsDecoded(width: 5, height: 5))
         XCTAssertEqual(RemoteProviderID(rawValue: "rijksmuseum")?.displayName, "Rijksmuseum")
     }
-/// A clock a test can move forward to exercise the 24-hour reload window.
-private final class Clock: @unchecked Sendable {
-    var date = Date(timeIntervalSince1970: 1_700_000_000)
 }
 
 private struct CatalogFixtureClient: NetworkClient {

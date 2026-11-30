@@ -295,9 +295,10 @@ extension WallpierTests {
 
     func testCatalogTysonTanJoinsTheSourcesWithoutDisturbingTheExistingTen() throws {
         // The existing ten keep their persisted raw values and order; the new case only appends.
-        XCTAssertEqual(RemoteProviderID.allCases.map(\.rawValue),
+        XCTAssertEqual(Array(RemoteProviderID.allCases.prefix(10)).map(\.rawValue),
                        ["wallhaven", "openverse", "cma", "plasma", "pepper", "met", "wellcome", "inaturalist", "nasa",
-                        "portfolios", "tysonTan"])
+                        "portfolios"])
+        XCTAssertEqual(RemoteProviderID.tysonTan.rawValue, "tysonTan")
         XCTAssertTrue(RemoteProviderID.tysonTan.isCatalog)
         XCTAssertFalse(RemoteProviderID.tysonTan.filtersPublishedCatalog)
         XCTAssertEqual(RemoteProviderID.tysonTan.displayName, "Tyson Tan (钛山)")

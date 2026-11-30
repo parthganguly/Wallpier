@@ -1353,7 +1353,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 }
                 if query.provider == .opengameart {
                     showStatus(OpenGameArtCatalogAdapter.sampleNotice(), isError: false)
-                } if result.hiddenCount > 0 {
+                } else if result.hiddenCount > 0 {
                     let reason = query.provider == .weasyl
                         ? "they were not visual, general-audience submissions"
                         : "the image host, license or links couldn’t be verified"
