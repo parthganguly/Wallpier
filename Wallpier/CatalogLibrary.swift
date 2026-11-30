@@ -10,11 +10,27 @@ struct CatalogRecord: Codable, Equatable, Hashable {
     let creator: CatalogCreator?
     let credit: String?
     let browseOnly: Bool
+    /// The source's native image size where it publishes a smaller rendition (Rijksmuseum); nil for every other source.
+    let nativeWidth: Int?
+    let nativeHeight: Int?
 
-    init(creator: CatalogCreator? = nil, credit: String? = nil, browseOnly: Bool = false) {
+    init(creator: CatalogCreator? = nil, credit: String? = nil, browseOnly: Bool = false,
+         nativeWidth: Int? = nil, nativeHeight: Int? = nil) {
         self.creator = creator
         self.credit = credit
         self.browseOnly = browseOnly
+        self.nativeWidth = nativeWidth
+        self.nativeHeight = nativeHeight
+    }
+
+    /// A downloaded image is acceptable when it is the native size, or a never-upscaled rendition within a pixel of the
+    /// native proportions. Always true where no native size is recorded.
+    func acceptsDecoded(width: Int, height: Int) -> Bool {
+        guard let nativeWidth, let nativeHeight else { return true }
+        guard nativeWidth > 0, nativeHeight > 0, width > 0, height > 0, width <= nativeWidth, height <= nativeHeight else { return false }
+        let expected = nativeWidth >= nativeHeight ? Double(width) * Double(nativeHeight) / Double(nativeWidth)
+                                                   : Double(height) * Double(nativeWidth) / Double(nativeHeight)
+        return abs((nativeWidth >= nativeHeight ? Double(height) : Double(width)) - expected) <= 1
     }
 }
 
@@ -136,14 +152,20 @@ actor CatalogTransport {
 
 /// Provider-specific search and validation, with one transport per source so throttling stays local to it.
 final class CatalogLibrary {
-    private static let adapters: [RemoteProviderID: any CatalogAdapter] = {
+    private static func makeAdapters() -> [RemoteProviderID: any CatalogAdapter] {
         let sources: [any CatalogAdapter] = [
             MetCatalogAdapter(), WellcomeCatalogAdapter(), NASACatalogAdapter(),
-            PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter()
+            PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter(),
+            RijksCatalogAdapter()
         ]
         return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
-    }()
+    }
 
+    /// Static policy routing (media, page and digest rules), shared by every library.
+    private static let adapters = makeAdapters()
+
+    /// This library's own adapters, so a stateful source (Rijksmuseum's cursor chain) never leaks between libraries.
+    private let live = CatalogLibrary.makeAdapters()
     private let transports: [RemoteProviderID: CatalogTransport]
     static let maximumOriginalBytes: Int64 = 40 * 1_024 * 1_024
     static let maximumImagePixels = 54_000_000
@@ -155,14 +177,14 @@ final class CatalogLibrary {
     static func endpoint(for provider: RemoteProviderID) -> URL? { adapters[provider]?.endpoint }
 
     func search(_ provider: RemoteProviderID, query: CatalogSearchOptions, page: Int) async throws -> RemoteSearchPage {
-        guard page >= 1, let adapter = Self.adapters[provider], let transport = transports[provider] else {
+        guard page >= 1, let adapter = live[provider], let transport = transports[provider] else {
             throw RemoteProviderError.unsupportedProvider
         }
         return try await adapter.search(query, page: page, transport: transport)
     }
 
     func checkedReference(for reference: WallpaperReference) async throws -> WallpaperReference {
-        guard let provider = reference.provider, let adapter = Self.adapters[provider], let transport = transports[provider] else {
+        guard let provider = reference.provider, let adapter = live[provider], let transport = transports[provider] else {
             throw RemoteProviderError.unsupportedProvider
         }
         if provider == .portfolios, adapter.expectedSHA256(for: reference.wallpaperID) == nil {
@@ -194,6 +216,10 @@ final class CatalogLibrary {
             let mime = response.mimeType?.lowercased()
             guard let image = Self.inspect(file), mime == image.mime || mime == "application/octet-stream",
                   Self.matches(image.width, image.height, reference: current) else { throw RemoteProviderError.mediaRejected }
+            // A source with a native size must deliver a JPEG that says so, not a bare octet-stream.
+            if current.catalog?.nativeWidth != nil, mime != "image/jpeg" || image.mime != "image/jpeg" {
+                throw RemoteProviderError.mediaRejected
+            }
             if let pinned = adapter.expectedSHA256(for: current.wallpaperID),
                try WallpaperHistoryStore.sha256(of: file) != pinned { throw RemoteProviderError.mediaRejected }
             current.width = image.width
@@ -253,6 +279,7 @@ final class CatalogLibrary {
 
     private static func matches(_ width: Int, _ height: Int, reference: WallpaperReference) -> Bool {
         (reference.width == 0 || reference.width == width) && (reference.height == 0 || reference.height == height)
+            && (reference.catalog?.acceptsDecoded(width: width, height: height) ?? true)
     }
 
     private static func inspect(_ url: URL) -> (width: Int, height: Int, mime: String)? {

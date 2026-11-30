@@ -169,6 +169,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case cma
     case plasma, pepper, met, wellcome, inaturalist, nasa
     case portfolios
+    case rijksmuseum
 
     var isCatalog: Bool {
         switch self {
@@ -191,6 +192,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .inaturalist: return "iNaturalist"
         case .nasa: return "NASA Images"
         case .portfolios: return "Artist Portfolios"
+        case .rijksmuseum: return "Rijksmuseum"
         }
     }
 }
