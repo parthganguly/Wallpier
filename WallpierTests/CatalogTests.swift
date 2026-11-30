@@ -326,7 +326,8 @@ extension WallpierTests {
     func testCatalogPortfoliosStateCompatibility() async throws {
         // Existing providers keep their persisted raw values; the new case only appends.
         XCTAssertEqual(RemoteProviderID.allCases.map(\.rawValue),
-                       ["wallhaven", "openverse", "cma", "plasma", "pepper", "met", "wellcome", "inaturalist", "nasa", "portfolios"])
+                       ["wallhaven", "openverse", "cma", "plasma", "pepper", "met", "wellcome", "inaturalist", "nasa",
+                        "portfolios", "tysonTan"])
         let met = try XCTUnwrap(URL(string: "https://www.metmuseum.org/art/collection/search/436535"))
         let existing = WallpaperReference(providerIdentifier: "met", wallpaperID: "436535", sourcePageURL: met, originalURL: met,
                                           previewURL: met, thumbnailURL: met, width: 0, height: 0, uploader: nil, tags: [],

@@ -7810,7 +7810,7 @@ extension WallpierTests {
         XCTAssertEqual(creator.keyEquivalent, ""); XCTAssertEqual(creator.action, #selector(MainWindowController.showCreator(_:)))
         let view = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "View")?.submenu)
         let sources = try XCTUnwrap(view.item(withTitle: "Discover Sources")?.submenu)
-        XCTAssertEqual(sources.items.filter { $0.action != nil }.count, 10, "All nine original sources and Artist Portfolios are listed")
+        XCTAssertEqual(Set(sources.items.filter { $0.action != nil }.map(\.title)), Set(RemoteProviderID.allCases.map(\.displayName)))
         let museum = try XCTUnwrap(sources.item(withTitle: "Cleveland Museum of Art"))
         XCTAssertEqual(museum.keyEquivalent, ""); XCTAssertEqual(museum.action, #selector(MainWindowController.showCMA(_:)))
         // The pivot's title follows the selection; it is enabled only when there is something to open.

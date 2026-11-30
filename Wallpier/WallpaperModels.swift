@@ -169,6 +169,8 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case cma
     case plasma, pepper, met, wellcome, inaturalist, nasa
     case portfolios
+    /// The author's own WordPress gallery feed, read from his site's documented REST collection.
+    case tysonTan
 
     var isCatalog: Bool {
         switch self {
@@ -191,6 +193,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .inaturalist: return "iNaturalist"
         case .nasa: return "NASA Images"
         case .portfolios: return "Artist Portfolios"
+        case .tysonTan: return "Tyson Tan (钛山)"
         }
     }
 }
