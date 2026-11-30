@@ -123,7 +123,7 @@ extension WallpierTests {
         XCTAssertEqual(native.exportCredit, "Uploaded by uploader-100 on OpenGameArt")
         XCTAssertEqual(native.displayCredit, "uploaded by uploader-100")
         XCTAssertNil(native.catalog?.creator, "an uploader is never a verified artist")
-        XCTAssertEqual(native.galleryThumbnailURL(large: false)?.lastPathComponent, "shot.png")
+        XCTAssertEqual(native.galleryThumbnailURL(large: false)?.lastPathComponent, "tiles.png", "use only the licensed attachment")
         XCTAssertEqual(CatalogLibrary.sourcePage(for: native)?.absoluteString, "https://opengameart.org/content/native")
 
         XCTAssertNil(byID["109"]?.useRestriction, "a GIF preview is skipped; it is no reason to refuse the file")

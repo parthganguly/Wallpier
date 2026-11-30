@@ -54,14 +54,10 @@ struct OpenGameArtItem: Equatable {
         return file
     }
 
-    /// A still PNG/JPEG preview (GIFs are skipped); a small native file stands in when none is published.
+    /// The separately published previews have no individual grant in the feed. Reuse only the eligible file.
     var previewFile: OpenGameArtFile? {
-        guard isCC0, !withheld else { return nil }
-        let usable = { (file: OpenGameArtFile?) -> OpenGameArtFile? in
-            guard let file, Self.imageTypes.contains(file.mime), file.length <= Self.maximumPreviewBytes else { return nil }
-            return file
-        }
-        return previews.lazy.compactMap(usable).first ?? usable(native)
+        guard let file = native, file.length <= Self.maximumPreviewBytes else { return nil }
+        return file
     }
 
     var licenseLabel: String { licenses.count == 1 ? licenses[0].name : "Multiple licenses" }
