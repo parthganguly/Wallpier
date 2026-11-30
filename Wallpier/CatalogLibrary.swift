@@ -40,10 +40,13 @@ protocol CatalogAdapter {
     func allowsPage(_ url: URL, id: String) -> Bool
     /// A reviewed digest the downloaded original must match; nil for sources that don't pin bytes.
     func expectedSHA256(for id: String) -> String?
+    /// Text shown when the delivered file is smaller than the record's own dimensions; nil keeps the generic text.
+    func servedReducedImageMessage(for id: String) -> String?
 }
 
 extension CatalogAdapter {
     func expectedSHA256(for id: String) -> String? { nil }
+    func servedReducedImageMessage(for id: String) -> String? { nil }
 }
 
 enum CatalogURL {
@@ -139,7 +142,8 @@ final class CatalogLibrary {
     private static let adapters: [RemoteProviderID: any CatalogAdapter] = {
         let sources: [any CatalogAdapter] = [
             MetCatalogAdapter(), WellcomeCatalogAdapter(), NASACatalogAdapter(),
-            PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter()
+            PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter(),
+            NGACatalogAdapter()
         ]
         return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
     }()
@@ -192,8 +196,13 @@ final class CatalogLibrary {
         do {
             try Task.checkCancellation()
             let mime = response.mimeType?.lowercased()
-            guard let image = Self.inspect(file), mime == image.mime || mime == "application/octet-stream",
-                  Self.matches(image.width, image.height, reference: current) else { throw RemoteProviderError.mediaRejected }
+            guard let image = Self.inspect(file), mime == image.mime || mime == "application/octet-stream" else {
+                throw RemoteProviderError.mediaRejected
+            }
+            guard Self.matches(image.width, image.height, reference: current) else {
+                throw adapter.servedReducedImageMessage(for: current.wallpaperID)
+                    .map(RemoteProviderError.servedReducedImage) ?? RemoteProviderError.mediaRejected
+            }
             if let pinned = adapter.expectedSHA256(for: current.wallpaperID),
                try WallpaperHistoryStore.sha256(of: file) != pinned { throw RemoteProviderError.mediaRejected }
             current.width = image.width
@@ -236,6 +245,7 @@ final class CatalogLibrary {
             return url.path.hasPrefix("/licenses/") || url.path.hasPrefix("/publicdomain/") ? url : nil
         case "www.gnu.org": return url.path.hasPrefix("/licenses/") ? url : nil
         case "www.nasa.gov": return url.path == "/nasa-brand-center/images-and-media" ? url : nil
+        case "www.nga.gov": return url.path == NGACatalogAdapter.policyPage.path ? url : nil
         default: return nil
         }
     }

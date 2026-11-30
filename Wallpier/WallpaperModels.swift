@@ -169,6 +169,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case cma
     case plasma, pepper, met, wellcome, inaturalist, nasa
     case portfolios
+    case nga
 
     var isCatalog: Bool {
         switch self {
@@ -191,6 +192,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .inaturalist: return "iNaturalist"
         case .nasa: return "NASA Images"
         case .portfolios: return "Artist Portfolios"
+        case .nga: return "National Gallery of Art"
         }
     }
 }
@@ -345,7 +347,7 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
     var licenseDescription: String? {
         guard let license else { return nil }
         let names = ["cc0": "CC0", "pdm": "Public Domain Mark", "cc-by": "CC BY",
-                     "cc-by-sa": "CC BY-SA", "nasa": "NASA media guidelines"]
+                     "cc-by-sa": "CC BY-SA", "nasa": "NASA media guidelines", "nga open access": "NGA Open Access"]
         let name = names[license.lowercased()] ?? license.uppercased()
         return [name, licenseVersion].compactMap { $0 }.joined(separator: " ")
     }

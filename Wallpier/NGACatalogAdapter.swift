@@ -1,0 +1,203 @@
+import Foundation
+
+/// National Gallery of Art open data, as a pinned snapshot bundled with the app.
+///
+/// The corpus is built offline by `Scripts/build-nga-corpus.py` from the official opendata archive at
+/// one recorded commit, filtered to rows the Gallery's own data marks open access (`openaccess == 1`,
+/// primary views only) and compressed with raw DEFLATE. Nothing here claims a right, a size or a page
+/// URL that the archive or a receipt does not state: dimensions are the archive's own values, so the
+/// delivered download must decode to exactly them before Wallpier presents it as the original, and the
+/// source link uses the museum’s published object-ID redirect. Search, paging and creator filtering run locally; regular
+/// use never contacts anything but the Gallery's IIIF server, and no live search is claimed.
+struct NGACatalogAdapter: CatalogAdapter {
+    let id: RemoteProviderID = .nga
+    let endpoint = Self.policyPage
+    let hosts: Set<String> = ["api.nga.gov"]
+
+    /// The verified page describing the program; it is also the licence link, as received.
+    static let policyPage = URL(string: "https://www.nga.gov/artworks/free-images-and-open-access")!
+    static let licenseName = "NGA Open Access"
+    /// The known Gallery failure mode: a fair-use reduction served instead of the record's full original.
+    static let reducedImageMessage = "The Gallery served a reduced image; Wallpier only uses verified originals."
+    static let snapshotDescription = "Search the National Gallery of Art collection snapshot from 27 Nov 2026."
+
+    /// Decoded once, on first use. A missing or malformed corpus leaves the source empty rather than
+    /// inventing rows; the fix is regenerating the resource, not patching over it.
+    private static let bundledCorpus: NGACorpus? = {
+        guard let url = Bundle.main.url(forResource: "nga-corpus.json", withExtension: "deflate"),
+              let data = try? Data(contentsOf: url),
+              let corpus = try? NGACorpus.decode(data),
+              corpus.header.source == "nga" else { return nil }
+        return corpus
+    }()
+
+    private let injectedCorpus: NGACorpus?
+    var corpus: NGACorpus? { injectedCorpus ?? Self.bundledCorpus }
+
+    init(corpus: NGACorpus? = nil) { self.injectedCorpus = corpus }
+
+    /// The museum documents the numeric legacy URL and redirects users to its current artwork page.
+    static func sourcePage(objectID: Int) -> URL? {
+        guard objectID > 0 else { return nil }
+        return URL(string: "https://www.nga.gov/collection/art-object-page.\(objectID).html")
+    }
+
+    /// The original is the full IIIF rendition of the record's own image; only ever built for an
+    /// archived UUID, so an id absent from the corpus can never authorize a download.
+    static func originalAddress(id: String) -> String { "https://api.nga.gov/iiif/\(id)/full/full/0/default.jpg" }
+
+    /// Builds the reference exactly as the archive reports it, or nil for a row Wallpier cannot
+    /// serve faithfully (an unparseable or off-host thumbnail is refused, never repaired).
+    static func reference(for work: NGACorpus.Work) -> WallpaperReference? {
+        guard let original = URL(string: originalAddress(id: work.id)), let page = sourcePage(objectID: work.objectID),
+              let thumbnail = URL(string: work.thumbnail),
+              CatalogURL.isHTTPS(thumbnail), thumbnail.host?.lowercased() == "api.nga.gov" else { return nil }
+        let names = work.artists.map(\.name)
+        let uploader = names.isEmpty ? nil : names.joined(separator: ", ")
+        // The Gallery's own attribution line is the credit: it carries the maker qualifiers ("Workshop of").
+        let credit = work.attribution?.isEmpty == false ? work.attribution : uploader
+        return WallpaperReference(
+            providerIdentifier: RemoteProviderID.nga.rawValue, wallpaperID: work.id,
+            sourcePageURL: page, originalURL: original, previewURL: thumbnail, thumbnailURL: thumbnail,
+            width: work.width, height: work.height, uploader: uploader, tags: [], cachedLocalPath: nil,
+            title: work.title, license: licenseName, licenseVersion: nil, licenseURL: policyPage,
+            catalog: CatalogRecord(creator: work.artists.first.map { CatalogCreator(id: $0.id, name: $0.name) },
+                                   credit: credit, browseOnly: false))
+    }
+
+    func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
+        let query = options.trimmedQuery
+        let matches = (corpus?.works ?? []).filter { work in
+            (options.creator.map { creator in work.artists.contains { $0.id == creator.id } } ?? true)
+                && (query.isEmpty || ([work.title, work.attribution, work.medium, work.classification, work.date]
+                    .compactMap { $0 } + work.artists.map(\.name)).contains { $0.localizedStandardContains(query) })
+        }
+        .sorted { lhs, rhs in
+            let order = (lhs.title ?? "").localizedStandardCompare(rhs.title ?? "")
+            return order != .orderedSame ? order == .orderedAscending : lhs.id < rhs.id
+        }
+        let size = 20
+        let currentPage = max(1, page)
+        let lastPage = max(1, (matches.count + size - 1) / size)
+        let works = currentPage <= lastPage ? matches.dropFirst((currentPage - 1) * size).prefix(size) : []
+        return RemoteSearchPage(wallpapers: works.compactMap(Self.reference(for:)), currentPage: currentPage,
+                                lastPage: lastPage, total: matches.count,
+                                rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil))
+    }
+
+    func refresh(_ reference: WallpaperReference, transport: CatalogTransport) async throws -> WallpaperReference {
+        guard reference.providerIdentifier == id.rawValue, let work = corpus?.work(id: reference.wallpaperID),
+              let current = Self.reference(for: work) else { throw RemoteProviderError.notOpenAccess }
+        return current
+    }
+
+    // Each rule compares the exact canonical string for that id, so a shared host never opens up the rest of it.
+    func allowsMedia(_ url: URL, id: String, original: Bool) -> Bool {
+        guard let work = corpus?.work(id: id) else { return false }
+        return url.absoluteString == (original ? Self.originalAddress(id: id) : work.thumbnail)
+    }
+
+    func allowsPage(_ url: URL, id: String) -> Bool {
+        guard let work = corpus?.work(id: id), let expected = Self.sourcePage(objectID: work.objectID) else { return false }
+        return CatalogURL.sameResource(expected, url)
+    }
+
+    func servedReducedImageMessage(for id: String) -> String? { Self.reducedImageMessage }
+}
+
+/// The generated corpus document: a header about the pinned snapshot, then one compact row per work.
+/// Short keys keep the bundle small; every field is either the archive's own value or absent.
+struct NGACorpus: Decodable, Equatable {
+    struct Counts: Codable, Equatable {
+        let rows: Int
+        let openaccess: Int
+        let qualified: Int
+        let noArtist: Int
+        let excludedBy: [String: Int]
+    }
+
+    struct Artist: Equatable {
+        let id: String
+        let name: String
+    }
+
+    struct Work: Equatable {
+        let id: String
+        /// The museum object the image depicts.
+        let objectID: Int
+        let title: String?
+        let date: String?
+        let attribution: String?
+        let medium: String?
+        let classification: String?
+        let width: Int
+        let height: Int
+        /// The exact `iiifthumburl` from the record; the thumbnail is the archive's own rendition.
+        let thumbnail: String
+        /// Makers in the record's `displayorder`, as `(constituent id, forward display name)`.
+        let artists: [Artist]
+    }
+
+    struct Header: Equatable {
+        let source: String
+        let commit: String
+        let commitDate: String
+        let archiveSHA256: String
+        let generatedAt: String
+        let counts: Counts
+    }
+
+    let header: Header
+    let works: [Work]
+    private let index: [String: Work]
+
+    func work(id: String) -> Work? { index[id] }
+
+    init(header: Header, works: [Work]) {
+        self.header = header
+        self.works = works
+        index = Dictionary(works.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    static func decode(_ compressed: Data) throws -> NGACorpus {
+        // Raw DEFLATE, as written by `zlib.compressobj(…, wbits=-15)`; verified interoperable.
+        let json = try (compressed as NSData).decompressed(using: .zlib) as Data
+        return try JSONDecoder().decode(NGACorpus.self, from: json)
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let header = Header(
+            source: try container.decode(String.self, forKey: .source),
+            commit: try container.decode(String.self, forKey: .commit),
+            commitDate: try container.decode(String.self, forKey: .commitDate),
+            archiveSHA256: try container.decode(String.self, forKey: .archiveSHA256),
+            generatedAt: try container.decode(String.self, forKey: .generatedAt),
+            counts: try container.decode(Counts.self, forKey: .counts))
+        self.init(header: header, works: try container.decode([Work].self, forKey: .rows))
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case source, commit, commitDate, archiveSHA256, generatedAt, counts, rows
+    }
+}
+
+extension NGACorpus.Work: Decodable {
+    private enum CodingKeys: String, CodingKey { case i, o, t, d, a, m, c, w, h, th, k }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .i)
+        objectID = try container.decode(Int.self, forKey: .o)
+        title = try container.decodeIfPresent(String.self, forKey: .t)
+        date = try container.decodeIfPresent(String.self, forKey: .d)
+        attribution = try container.decodeIfPresent(String.self, forKey: .a)
+        medium = try container.decodeIfPresent(String.self, forKey: .m)
+        classification = try container.decodeIfPresent(String.self, forKey: .c)
+        width = try container.decode(Int.self, forKey: .w)
+        height = try container.decode(Int.self, forKey: .h)
+        thumbnail = try container.decode(String.self, forKey: .th)
+        let pairs = try container.decodeIfPresent([[String]].self, forKey: .k) ?? []
+        artists = pairs.compactMap { pair in pair.count == 2 ? Artist(id: pair[0], name: pair[1]) : nil }
+    }
+}

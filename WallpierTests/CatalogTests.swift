@@ -326,7 +326,8 @@ extension WallpierTests {
     func testCatalogPortfoliosStateCompatibility() async throws {
         // Existing providers keep their persisted raw values; the new case only appends.
         XCTAssertEqual(RemoteProviderID.allCases.map(\.rawValue),
-                       ["wallhaven", "openverse", "cma", "plasma", "pepper", "met", "wellcome", "inaturalist", "nasa", "portfolios"])
+                       ["wallhaven", "openverse", "cma", "plasma", "pepper", "met", "wellcome", "inaturalist", "nasa",
+                        "portfolios", "nga"])
         let met = try XCTUnwrap(URL(string: "https://www.metmuseum.org/art/collection/search/436535"))
         let existing = WallpaperReference(providerIdentifier: "met", wallpaperID: "436535", sourcePageURL: met, originalURL: met,
                                           previewURL: met, thumbnailURL: met, width: 0, height: 0, uploader: nil, tags: [],
@@ -366,6 +367,218 @@ extension WallpierTests {
         defer { try? FileManager.default.removeItem(at: file) }
         XCTAssertEqual([reference.width, reference.height], [record.width, record.height])
         XCTAssertEqual(try WallpaperHistoryStore.sha256(of: file), record.sha256)
+    }
+
+    // MARK: National Gallery of Art
+
+    /// One compact row, exactly as `Scripts/build-nga-corpus.py` writes it.
+    private func ngaWork(_ id: String, objectID: Int = 100, title: String? = nil, date: String? = nil,
+                         attribution: String? = nil, medium: String? = nil, classification: String? = nil,
+                         width: Int, height: Int, thumbnail: String? = nil, artists: [[String]] = []) -> [String: Any] {
+        var row: [String: Any] = [
+            "i": id, "o": objectID, "w": width, "h": height,
+            "th": thumbnail ?? "https://api.nga.gov/iiif/\(id)/full/!200,200/0/default.jpg"
+        ]
+        for (key, value) in [("t", title), ("d", date), ("a", attribution), ("m", medium), ("c", classification)] {
+            if let value { row[key] = value }
+        }
+        if !artists.isEmpty { row["k"] = artists }
+        return row
+    }
+
+    /// A corpus in the generator's exact wire format, deflated the way the generator deflates it.
+    private func ngaCorpus(works: [[String: Any]]) throws -> NGACorpus {
+        let document: [String: Any] = [
+            "source": "nga", "commit": "343e6d65fc7d3e8f7ab6465af6e1a93ea30d8f38",
+            "commitDate": "2026-11-27T11:00:46Z",
+            "archiveSHA256": "3afef93336f45da1d6da7f8ea32e11f29593482aabe5667a95bc12fde31f3ad5",
+            "generatedAt": "2026-11-30T00:00:00Z",
+            "counts": ["rows": 1, "openaccess": 1, "qualified": works.count, "noArtist": 0, "excludedBy": [String: Int]()],
+            "rows": works
+        ]
+        let json = try JSONSerialization.data(withJSONObject: document)
+        return try NGACorpus.decode(try (json as NSData).compressed(using: .zlib) as Data)
+    }
+
+    private func ngaReference(_ id: String, title: String? = nil, width: Int = 3365, height: Int = 4332) throws -> WallpaperReference {
+        let work = NGACorpus.Work(
+            id: id, objectID: 17_387, title: title, date: "c. 1936", attribution: "Yolande Delasser",
+            medium: "watercolor on paperboard", classification: "Index of American Design", width: width, height: height,
+            thumbnail: "https://api.nga.gov/iiif/\(id)/full/!200,200/0/default.jpg",
+            artists: [NGACorpus.Artist(id: "7434", name: "Yolande Delasser")])
+        return try XCTUnwrap(NGACatalogAdapter.reference(for: work))
+    }
+
+    func testCatalogNGACorpusDecodeShowsThePinnedSnapshot() throws {
+        let id = "00007f61-4922-417b-8f27-893ea328206c"
+        let corpus = try ngaCorpus(works: [
+            ngaWork(id, objectID: 17_387, title: "Gemel Bottle", date: "c. 1936", attribution: "Yolande Delasser",
+                    medium: "watercolor, colored pencil, graphite, and heightening on paperboard",
+                    classification: "Index of American Design", width: 3365, height: 4332,
+                    artists: [["7434", "Yolande Delasser"]])
+        ])
+        XCTAssertEqual(corpus.header.source, "nga")
+        XCTAssertEqual(corpus.header.commit, "343e6d65fc7d3e8f7ab6465af6e1a93ea30d8f38")
+        XCTAssertEqual(corpus.header.commitDate, "2026-11-27T11:00:46Z")
+        XCTAssertEqual(corpus.header.archiveSHA256,
+                       "3afef93336f45da1d6da7f8ea32e11f29593482aabe5667a95bc12fde31f3ad5")
+        let work = try XCTUnwrap(corpus.work(id: id))
+        XCTAssertEqual([work.width, work.height], [3365, 4332])
+        XCTAssertEqual(work.artists.map(\.name), ["Yolande Delasser"])
+        XCTAssertEqual(work.artists.map(\.id), ["7434"])
+
+        // A row with only the mandatory keys decodes with every optional field absent, never empty fiction.
+        let minimal = try ngaCorpus(works: [ngaWork("00000000-0000-4000-8000-000000000001", width: 2, height: 1)])
+        let bare = try XCTUnwrap(minimal.works.first)
+        XCTAssertNil(bare.title); XCTAssertNil(bare.date); XCTAssertNil(bare.attribution)
+        XCTAssertNil(bare.medium); XCTAssertNil(bare.classification)
+        XCTAssertTrue(bare.artists.isEmpty)
+
+        // Corrupt bytes are an error, never a silently empty corpus.
+        XCTAssertThrowsError(try NGACorpus.decode(Data("not deflate".utf8)))
+    }
+
+    func testCatalogNGASearchPagingAndCreatorFilter() async throws {
+        let works = (1...25).map { index -> [String: Any] in
+            let id = String(format: "00000000-0000-4000-8000-%012ld", index)
+            return ngaWork(id, title: index == 7 ? "Butte aux Cailles" : "Study \(index)", width: 500, height: 700,
+                           artists: index % 2 == 1 ? [["24", "Félix Buhot"]] : [["31", "Mary Cassatt"]])
+        }
+        let adapter = NGACatalogAdapter(corpus: try ngaCorpus(works: works))
+        let transport = CatalogTransport(hosts: [], client: CatalogFixtureClient())
+        func search(_ query: String, creator: CatalogCreator? = nil, page: Int) async throws -> RemoteSearchPage {
+            try await adapter.search(CatalogSearchOptions(query: query, creator: creator), page: page, transport: transport)
+        }
+        let first = try await search("", page: 1)
+        XCTAssertEqual(first.wallpapers.count, 20)
+        XCTAssertEqual(first.lastPage, 2)
+        XCTAssertEqual(first.total, 25)
+        XCTAssertEqual(first.hiddenCount, 0)
+        XCTAssertTrue(first.hasMorePages)
+        do {
+            let actual = try await search("", page: 2).wallpapers.count
+            XCTAssertEqual(actual, 5)
+        }
+        do {
+            let actual = try await search("", page: 3).wallpapers.count
+            XCTAssertEqual(actual, 0)
+        }
+
+        // Titles sort, so paging is deterministic; the titled work lands first.
+        XCTAssertEqual(first.wallpapers.first?.displayTitle, "Butte aux Cailles")
+        XCTAssertEqual(first.wallpapers.first?.catalog?.creator?.id, "24")
+
+        // Search matches the title or the maker names; the creator pivot uses the constituent ID alone.
+        let butte = try await search("aux Cailles", page: 1)
+        XCTAssertEqual(butte.wallpapers.map(\.wallpaperID), ["00000000-0000-4000-8000-000000000007"])
+        do {
+            let actual = try await search("Cassatt", page: 1).total
+            XCTAssertEqual(actual, 12)
+        }
+        do {
+            let actual = try await search("", creator: CatalogCreator(id: "24", name: "Félix Buhot"), page: 1).total
+            XCTAssertEqual(actual, 13)
+        }
+        do {
+            let actual = try await search("", creator: CatalogCreator(id: "99", name: "Nobody"), page: 1).total
+            XCTAssertEqual(actual, 0)
+        }
+    }
+
+    func testCatalogNGAAllowsOnlyItsOwnExactOfficialMediaURLs() throws {
+        let id = "00007f61-4922-417b-8f27-893ea328206c"
+        let adapter = NGACatalogAdapter(corpus: try ngaCorpus(works: [ngaWork(id, width: 3365, height: 4332)]))
+        let original = try XCTUnwrap(URL(string: "https://api.nga.gov/iiif/\(id)/full/full/0/default.jpg"))
+        let thumbnail = try XCTUnwrap(URL(string: "https://api.nga.gov/iiif/\(id)/full/!200,200/0/default.jpg"))
+        XCTAssertTrue(adapter.allowsMedia(original, id: id, original: true))
+        XCTAssertTrue(adapter.allowsMedia(thumbnail, id: id, original: false))
+        // The reduced rendition is never accepted as the original, and the original never as the thumbnail.
+        XCTAssertFalse(adapter.allowsMedia(thumbnail, id: id, original: true))
+        XCTAssertFalse(adapter.allowsMedia(original, id: id, original: false))
+        // Another UUID, another size, a query, another host, and another id's URL with this id.
+        let other = "00007f61-4922-417b-8f27-893ea328206d"
+        XCTAssertFalse(adapter.allowsMedia(try XCTUnwrap(URL(string: "https://api.nga.gov/iiif/\(other)/full/full/0/default.jpg")),
+                                          id: id, original: true))
+        XCTAssertFalse(adapter.allowsMedia(try XCTUnwrap(URL(string: "https://api.nga.gov/iiif/\(id)/full/200,/0/default.jpg")),
+                                          id: id, original: true))
+        XCTAssertFalse(adapter.allowsMedia(try XCTUnwrap(URL(string: original.absoluteString + "?x=1")), id: id, original: true))
+        XCTAssertFalse(adapter.allowsMedia(try XCTUnwrap(URL(string: "https://api.example.gov/iiif/\(id)/full/full/0/default.jpg")),
+                                          id: id, original: true))
+        XCTAssertFalse(adapter.allowsMedia(original, id: other, original: true))
+        XCTAssertEqual(adapter.hosts, ["api.nga.gov"])
+        // No bytes are pinned for the Gallery; identity is the record's own native dimensions.
+        XCTAssertNil(adapter.expectedSHA256(for: id))
+    }
+
+    func testCatalogNGADownloadRequiresTheRecordedNativeDimensions() async throws {
+        // The bundled snapshot must decode; a missing or corrupt resource is a broken build, not an empty source.
+        let work = try XCTUnwrap(NGACatalogAdapter().corpus?.works.min { $0.width * $0.height < $1.width * $0.height })
+        XCTAssertGreaterThan(work.height, 1)
+        let reference = try XCTUnwrap(NGACatalogAdapter.reference(for: work))
+        XCTAssertNil(reference.useRestriction)
+        XCTAssertEqual(reference.license, "NGA Open Access")
+        XCTAssertNil(reference.licenseVersion)
+        XCTAssertEqual(reference.catalog?.creator?.name, work.artists.first?.name)
+
+        // A download that decodes to exactly the record's native dimensions is accepted as the original.
+        let matching = Self.imageData(width: work.width, height: work.height)
+        let (_, delivered) = try await CatalogLibrary(client: RecordingDownloadClient(body: matching, mime: "image/png"))
+            .downloadOriginal(for: reference)
+        XCTAssertEqual([delivered.width, delivered.height], [work.width, work.height])
+        let matchingFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try matching.write(to: matchingFile)
+        defer { try? FileManager.default.removeItem(at: matchingFile) }
+        XCTAssertTrue(CatalogLibrary.isFaithfulOriginal(matchingFile, reference: reference))
+
+        // The Gallery's known failure mode (Sol's sample B): a reduced image. It is rejected with the
+        // Gallery's own text, and a smaller file is never a faithful original.
+        let reduced = Self.imageData(width: work.width, height: work.height - 1)
+        do {
+            _ = try await CatalogLibrary(client: RecordingDownloadClient(body: reduced, mime: "image/png"))
+                .downloadOriginal(for: reference)
+            XCTFail("a reduced image must not be presented as the original")
+        } catch {
+            XCTAssertEqual(error as? RemoteProviderError, .servedReducedImage(NGACatalogAdapter.reducedImageMessage))
+        }
+        let reducedFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try reduced.write(to: reducedFile)
+        defer { try? FileManager.default.removeItem(at: reducedFile) }
+        XCTAssertFalse(CatalogLibrary.isFaithfulOriginal(reducedFile, reference: reference))
+
+        // Anything else the record does not describe keeps the generic rejection.
+        do {
+            _ = try await CatalogLibrary(client: RecordingDownloadClient(body: matching, mime: "text/html"))
+                .downloadOriginal(for: reference)
+            XCTFail("a mislabelled download must not be used")
+        } catch {
+            XCTAssertEqual(error as? RemoteProviderError, .mediaRejected)
+        }
+    }
+
+    func testCatalogNGALinksTheExactObjectAndRefreshesThePinnedSnapshot() async throws {
+        let id = "00007f61-4922-417b-8f27-893ea328206c"
+        let adapter = NGACatalogAdapter(corpus: try ngaCorpus(works: [ngaWork(id, objectID: 17_387, title: "Gemel Bottle",
+                                                                                     width: 3365, height: 4332)]))
+        let reference = try ngaReference(id, title: "Gemel Bottle")
+        let expected = try XCTUnwrap(URL(string: "https://www.nga.gov/collection/art-object-page.17387.html"))
+        XCTAssertEqual(reference.sourcePageURL, expected)
+        XCTAssertEqual(CatalogLibrary.sourcePage(for: reference), expected)
+        XCTAssertEqual(CatalogLibrary.licensePage(for: reference), NGACatalogAdapter.policyPage)
+        XCTAssertEqual(reference.licenseDescription, "NGA Open Access")
+        XCTAssertTrue(adapter.allowsPage(expected, id: id))
+        XCTAssertFalse(adapter.allowsPage(NGACatalogAdapter.policyPage, id: id))
+        let other = try XCTUnwrap(NGACatalogAdapter.sourcePage(objectID: 713))
+        XCTAssertFalse(adapter.allowsPage(other, id: id))
+
+        // Refresh hands back the pinned record under the same identity; an unknown UUID is not open access.
+        let refreshed = try await adapter.refresh(reference, transport: CatalogTransport(hosts: [], client: CatalogFixtureClient()))
+        XCTAssertEqual(refreshed.identityKey, reference.identityKey)
+        XCTAssertEqual([refreshed.width, refreshed.height], [3365, 4332])
+        let ghost = try ngaReference("00000000-0000-4000-8000-000000000000")
+        do { _ = try await adapter.refresh(ghost, transport: CatalogTransport(hosts: [], client: CatalogFixtureClient())); XCTFail("expected a refusal") }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .notOpenAccess) }
+        do { _ = try await CatalogLibrary(client: CatalogFixtureClient()).checkedReference(for: ghost); XCTFail("expected a refusal") }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .catalogBrowseOnly) }
     }
 }
 
