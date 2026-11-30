@@ -1489,7 +1489,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private var pivotCreator: CatalogCreator? {
         guard creatorLevel == nil, let reference = selectedReference, !reference.isBrowseOnly else { return nil }
         if let cma = reference.cmaPivot { return CatalogCreator(id: String(cma.id), name: cma.name) }
-        guard let provider = reference.provider, [.met, .wellcome, .portfolios].contains(provider),
+        guard let provider = reference.provider, [.met, .wellcome, .portfolios, .endlessSky].contains(provider),
               let creator = reference.catalog?.creator, !creator.id.isEmpty,
               !DisplayText.clean(creator.name).isEmpty else { return nil }
         return CatalogCreator(id: creator.id, name: DisplayText.creator(creator.name))
@@ -2952,10 +2952,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         func catalog(_ id: RemoteProviderID, _ symbol: String) -> SidebarNode {
             SidebarNode(.catalog(id), title: id.displayName, symbolName: symbol)
         }
-        // All ten sources, each in exactly one group.
+        // All eleven sources, each in exactly one group.
         let wallpapers = [
             SidebarNode(.discover, title: RemoteProviderID.wallhaven.displayName, symbolName: "globe"),
-            catalog(.plasma, "desktopcomputer"), catalog(.pepper, "paintbrush"), catalog(.portfolios, "person.crop.square")
+            catalog(.plasma, "desktopcomputer"), catalog(.pepper, "paintbrush"), catalog(.portfolios, "person.crop.square"),
+            catalog(.endlessSky, "gamecontroller")
         ]
         let museums = [
             SidebarNode(.cma, title: RemoteProviderID.cma.displayName, symbolName: "building.columns"),

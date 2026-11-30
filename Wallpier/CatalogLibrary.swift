@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ImageIO
 
@@ -10,11 +11,17 @@ struct CatalogRecord: Codable, Equatable, Hashable {
     let creator: CatalogCreator?
     let credit: String?
     let browseOnly: Bool
+    /// The Git blob SHA-1 the source's own listing reports for the original. Optional and decoded from
+    /// nothing when absent, so references saved by older builds still decode. When present, a downloaded
+    /// original must hash to it (`blob <size>\0` + bytes): identity, not collision resistance — TLS and the
+    /// commit-pinned URL remain the primary integrity guarantee.
+    let gitBlobSHA1: String?
 
-    init(creator: CatalogCreator? = nil, credit: String? = nil, browseOnly: Bool = false) {
+    init(creator: CatalogCreator? = nil, credit: String? = nil, browseOnly: Bool = false, gitBlobSHA1: String? = nil) {
         self.creator = creator
         self.credit = credit
         self.browseOnly = browseOnly
+        self.gitBlobSHA1 = gitBlobSHA1
     }
 }
 
@@ -139,7 +146,8 @@ final class CatalogLibrary {
     private static let adapters: [RemoteProviderID: any CatalogAdapter] = {
         let sources: [any CatalogAdapter] = [
             MetCatalogAdapter(), WellcomeCatalogAdapter(), NASACatalogAdapter(),
-            PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter()
+            PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter(),
+            EndlessSkyCatalogAdapter()
         ]
         return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
     }()
@@ -196,6 +204,9 @@ final class CatalogLibrary {
                   Self.matches(image.width, image.height, reference: current) else { throw RemoteProviderError.mediaRejected }
             if let pinned = adapter.expectedSHA256(for: current.wallpaperID),
                try WallpaperHistoryStore.sha256(of: file) != pinned { throw RemoteProviderError.mediaRejected }
+            if let blob = current.catalog?.gitBlobSHA1, try !Self.hasGitBlobIdentity(blob, size: image.size, file: file) {
+                throw RemoteProviderError.mediaRejected
+            }
             current.width = image.width
             current.height = image.height
             return (file, current)
@@ -211,10 +222,26 @@ final class CatalogLibrary {
 
     static func isFaithfulOriginal(_ url: URL, reference: WallpaperReference) -> Bool {
         guard let image = inspect(url), matches(image.width, image.height, reference: reference) else { return false }
+        if let blob = reference.catalog?.gitBlobSHA1,
+           (try? hasGitBlobIdentity(blob, size: image.size, file: url)) != true { return false }
         if let provider = reference.provider, let pinned = adapters[provider]?.expectedSHA256(for: reference.wallpaperID) {
             return (try? WallpaperHistoryStore.sha256(of: url)) == pinned
         }
         return true
+    }
+
+    /// Git object identity for the bytes at `file`: the SHA-1 of `blob <size>\0` + contents, exactly as the
+    /// source's own listing reported it at the pinned commit. Bounded streaming, like the SHA-256 pin.
+    static func hasGitBlobIdentity(_ gitBlobSHA1: String, size: Int, file: URL) throws -> Bool {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var digest = Insecure.SHA1()
+        digest.update(data: Data("blob \(size)\0".utf8))
+        while let chunk = try handle.read(upToCount: 1_024 * 1_024), !chunk.isEmpty {
+            try Task.checkCancellation()
+            digest.update(data: chunk)
+        }
+        return digest.finalize().map { String(format: "%02x", $0) }.joined() == gitBlobSHA1.lowercased()
     }
 
     static func thumbnail(for reference: WallpaperReference, large: Bool) -> URL? {
@@ -255,7 +282,7 @@ final class CatalogLibrary {
         (reference.width == 0 || reference.width == width) && (reference.height == 0 || reference.height == height)
     }
 
-    private static func inspect(_ url: URL) -> (width: Int, height: Int, mime: String)? {
+    private static func inspect(_ url: URL) -> (width: Int, height: Int, mime: String, size: Int)? {
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
               size > 0, size <= maximumOriginalBytes,
               let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -267,8 +294,8 @@ final class CatalogLibrary {
               (1...16_384).contains(width), (1...16_384).contains(height),
               width * height <= maximumImagePixels else { return nil }
         switch type {
-        case "public.jpeg": return (width, height, "image/jpeg")
-        case "public.png": return (width, height, "image/png")
+        case "public.jpeg": return (width, height, "image/jpeg", size)
+        case "public.png": return (width, height, "image/png", size)
         default: return nil
         }
     }

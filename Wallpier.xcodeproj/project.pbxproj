@@ -30,6 +30,8 @@
 		B7721100FAAA00000000000F /* PepperCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB000000000000F /* PepperCatalogAdapter.swift */; };
 		B7721100FAAA000000000010 /* INaturalistCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000010 /* INaturalistCatalogAdapter.swift */; };
 		B7721100FAAA000000000011 /* PortfolioCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000011 /* PortfolioCatalogAdapter.swift */; };
+		B7721100FAAA0000000000E1 /* EndlessSkyCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB00000000000E1 /* EndlessSkyCatalogAdapter.swift */; };
+		B7721100FAAA0000000000E2 /* EndlessSkyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB00000000000E2 /* EndlessSkyTests.swift */; };
 		C4AE91B23041EC41004BF2F2 /* CMAProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4AE91B33041EC41004BF2F2 /* CMAProvider.swift */; };
 		B2AE91943041EC41004BF2F2 /* RemoteWallpaperCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91953041EC41004BF2F2 /* RemoteWallpaperCache.swift */; };
 		B2AE91963041EC41004BF2F2 /* RemoteThumbnailProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91973041EC41004BF2F2 /* RemoteThumbnailProvider.swift */; };
@@ -96,6 +98,8 @@
 		B2AE91563041EC40004BF2F2 /* Wallpier.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Wallpier.entitlements; sourceTree = "<group>"; };
 		B2AE915E3041EC41004BF2F2 /* WallpierTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WallpierTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B7721100FAB0000000000011 /* PortfolioCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortfolioCatalogAdapter.swift; sourceTree = "<group>"; };
+		B7721100FAB00000000000E1 /* EndlessSkyCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EndlessSkyCatalogAdapter.swift; sourceTree = "<group>"; };
+		B7721100FAB00000000000E2 /* EndlessSkyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EndlessSkyTests.swift; sourceTree = "<group>"; };
 		B7721100FAB0000000000017 /* CatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogTests.swift; sourceTree = "<group>"; };
 		B2AE91623041EC41004BF2F2 /* WallpierTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpierTests.swift; sourceTree = "<group>"; };
 		B2AE91683041EC41004BF2F2 /* WallpierUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WallpierUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -173,6 +177,7 @@
 				B7721100FAB000000000000F /* PepperCatalogAdapter.swift */,
 				B7721100FAB0000000000010 /* INaturalistCatalogAdapter.swift */,
 				B7721100FAB0000000000011 /* PortfolioCatalogAdapter.swift */,
+				B7721100FAB00000000000E1 /* EndlessSkyCatalogAdapter.swift */,
 				C4AE91B33041EC41004BF2F2 /* CMAProvider.swift */,
 				C4AE91B13041EC41004BF2F2 /* DisplayText.swift */,
 				B2AE91953041EC41004BF2F2 /* RemoteWallpaperCache.swift */,
@@ -187,6 +192,7 @@
 			isa = PBXGroup;
 			children = (
 				B7721100FAB0000000000017 /* CatalogTests.swift */,
+				B7721100FAB00000000000E2 /* EndlessSkyTests.swift */,
 				B2AE91623041EC41004BF2F2 /* WallpierTests.swift */,
 				B2AE919C3041EC41004BF2F2 /* Fixtures */,
 			);
@@ -368,6 +374,7 @@
 				B7721100FAAA00000000000F /* PepperCatalogAdapter.swift in Sources */,
 				B7721100FAAA000000000010 /* INaturalistCatalogAdapter.swift in Sources */,
 				B7721100FAAA000000000011 /* PortfolioCatalogAdapter.swift in Sources */,
+				B7721100FAAA0000000000E1 /* EndlessSkyCatalogAdapter.swift in Sources */,
 				C4AE91B23041EC41004BF2F2 /* CMAProvider.swift in Sources */,
 				C4AE91B03041EC41004BF2F2 /* DisplayText.swift in Sources */,
 				B2AE91943041EC41004BF2F2 /* RemoteWallpaperCache.swift in Sources */,
@@ -380,6 +387,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B7721100FAAA000000000017 /* CatalogTests.swift in Sources */,
+				B7721100FAAA0000000000E2 /* EndlessSkyTests.swift in Sources */,
 				B2AE91633041EC41004BF2F2 /* WallpierTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
