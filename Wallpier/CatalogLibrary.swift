@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ImageIO
 
@@ -15,10 +16,11 @@ struct CatalogRecord: Codable, Equatable, Hashable {
     let nativeHeight: Int?
     let rightsStatement: String?
     let dateText: String?
+    let gitBlobSHA1: String?
 
     init(creator: CatalogCreator? = nil, credit: String? = nil, browseOnly: Bool = false,
          nativeWidth: Int? = nil, nativeHeight: Int? = nil, rightsStatement: String? = nil,
-         dateText: String? = nil) {
+         dateText: String? = nil, gitBlobSHA1: String? = nil) {
         self.creator = creator
         self.credit = credit
         self.browseOnly = browseOnly
@@ -26,6 +28,7 @@ struct CatalogRecord: Codable, Equatable, Hashable {
         self.nativeHeight = nativeHeight
         self.rightsStatement = rightsStatement
         self.dateText = dateText
+        self.gitBlobSHA1 = gitBlobSHA1
     }
 
     /// A downloaded image is acceptable when it is the native size, or a never-upscaled rendition within a pixel of the
@@ -68,6 +71,8 @@ protocol CatalogAdapter {
     func expectedByteCount(for id: String) -> Int64?
     /// True when a download must match the pinned MD5 and length, and fails closed while none is known.
     var pinsDownloads: Bool { get }
+    /// Text shown when the delivered file is smaller than the record's own dimensions; nil keeps the generic text.
+    func servedReducedImageMessage(for id: String) -> String?
 }
 
 extension CatalogAdapter {
@@ -76,6 +81,7 @@ extension CatalogAdapter {
     func expectedMD5(for id: String) -> String? { nil }
     func expectedByteCount(for id: String) -> Int64? { nil }
     var pinsDownloads: Bool { false }
+    func servedReducedImageMessage(for id: String) -> String? { nil }
 }
 
 enum CatalogURL {
@@ -172,7 +178,8 @@ final class CatalogLibrary {
         let sources: [any CatalogAdapter] = [
             MetCatalogAdapter(), WellcomeCatalogAdapter(), NASACatalogAdapter(),
             PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter(),
-            OpenGameArtCatalogAdapter(), RijksCatalogAdapter(), LOCCatalogAdapter()
+            OpenGameArtCatalogAdapter(), RijksCatalogAdapter(), LOCCatalogAdapter(), EndlessSkyCatalogAdapter(),
+            NGACatalogAdapter()
         ]
         return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
     }
@@ -236,16 +243,22 @@ final class CatalogLibrary {
             try adapter.validateDownload(file, response: response, for: current)
             let mime = response.mimeType?.lowercased()
             let genericMIME = mime == "application/octet-stream" || (adapter.pinsDownloads && mime == "binary/octet-stream")
-            guard let image = Self.inspect(file), mime == image.mime || genericMIME,
-                  Self.matches(image.width, image.height, reference: current) else { throw RemoteProviderError.mediaRejected }
+            guard let image = Self.inspect(file), mime == image.mime || genericMIME else { throw RemoteProviderError.mediaRejected }
             // A source with a native size must deliver a JPEG that says so, not a bare octet-stream.
             if current.catalog?.nativeWidth != nil, mime != "image/jpeg" || image.mime != "image/jpeg" {
                 throw RemoteProviderError.mediaRejected
+            }
+            guard Self.matches(image.width, image.height, reference: current) else {
+                throw adapter.servedReducedImageMessage(for: current.wallpaperID)
+                    .map(RemoteProviderError.servedReducedImage) ?? RemoteProviderError.mediaRejected
             }
             if let pinned = adapter.expectedSHA256(for: current.wallpaperID),
                try WallpaperHistoryStore.sha256(of: file) != pinned { throw RemoteProviderError.mediaRejected }
             // The dataset's own JPEG, of exactly the manifest's length and MD5; anything else is not that file.
             if adapter.pinsDownloads, !(image.mime == "image/jpeg" && Self.matchesManifest(file, adapter: adapter, id: current.wallpaperID)) {
+                throw RemoteProviderError.mediaRejected
+            }
+            if let blob = current.catalog?.gitBlobSHA1, try !Self.hasGitBlobIdentity(blob, size: image.size, file: file) {
                 throw RemoteProviderError.mediaRejected
             }
             current.width = image.width
@@ -266,10 +279,26 @@ final class CatalogLibrary {
         if let provider = reference.provider, let adapter = adapters[provider], adapter.pinsDownloads {
             return image.mime == "image/jpeg" && matchesManifest(url, adapter: adapter, id: reference.wallpaperID)
         }
+        if let blob = reference.catalog?.gitBlobSHA1,
+           (try? hasGitBlobIdentity(blob, size: image.size, file: url)) != true { return false }
         if let provider = reference.provider, let pinned = adapters[provider]?.expectedSHA256(for: reference.wallpaperID) {
             return (try? WallpaperHistoryStore.sha256(of: url)) == pinned
         }
         return true
+    }
+
+    /// Git object identity for the bytes at `file`: the SHA-1 of `blob <size>\0` + contents, exactly as the
+    /// source's own listing reported it at the pinned commit. Bounded streaming, like the SHA-256 pin.
+    static func hasGitBlobIdentity(_ gitBlobSHA1: String, size: Int, file: URL) throws -> Bool {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var digest = Insecure.SHA1()
+        digest.update(data: Data("blob \(size)\0".utf8))
+        while let chunk = try handle.read(upToCount: 1_024 * 1_024), !chunk.isEmpty {
+            try Task.checkCancellation()
+            digest.update(data: chunk)
+        }
+        return digest.finalize().map { String(format: "%02x", $0) }.joined() == gitBlobSHA1.lowercased()
     }
 
     static func thumbnail(for reference: WallpaperReference, large: Bool) -> URL? {
@@ -291,6 +320,7 @@ final class CatalogLibrary {
             return url.path.hasPrefix("/licenses/") || url.path.hasPrefix("/publicdomain/") ? url : nil
         case "www.gnu.org": return url.path.hasPrefix("/licenses/") ? url : nil
         case "www.nasa.gov": return url.path == "/nasa-brand-center/images-and-media" ? url : nil
+        case "www.nga.gov": return url.path == NGACatalogAdapter.policyPage.path ? url : nil
         default: return nil
         }
     }
@@ -317,7 +347,7 @@ final class CatalogLibrary {
             && (reference.catalog?.acceptsDecoded(width: width, height: height) ?? true)
     }
 
-    private static func inspect(_ url: URL) -> (width: Int, height: Int, mime: String)? {
+    private static func inspect(_ url: URL) -> (width: Int, height: Int, mime: String, size: Int)? {
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
               size > 0, size <= maximumOriginalBytes,
               let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -329,8 +359,8 @@ final class CatalogLibrary {
               (1...16_384).contains(width), (1...16_384).contains(height),
               width * height <= maximumImagePixels else { return nil }
         switch type {
-        case "public.jpeg": return (width, height, "image/jpeg")
-        case "public.png": return (width, height, "image/png")
+        case "public.jpeg": return (width, height, "image/jpeg", size)
+        case "public.png": return (width, height, "image/png", size)
         default: return nil
         }
     }
