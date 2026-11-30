@@ -4147,6 +4147,8 @@ extension WallpierTests {
     @MainActor
     func testSourceNavigationSharesGroupsExternalSitesOpenOnlyInBrowserAndChooseImageSelectsTheExactFile() async throws {
         let h = try rotationHarness(localImages: 2)
+        h.controller.restoreState()
+        await waitUntil("harness folder loaded") { h.controller.statusLabel.stringValue.hasPrefix("Loaded 2") }
         let saved = NSApp.mainMenu
         defer { NSApp.mainMenu = saved }
         AppDelegate().configureMainMenu(for: h.controller)
@@ -4185,8 +4187,6 @@ extension WallpierTests {
         // Choose Image: a transient single-file view in the Folder gallery — that exact file, nothing persisted.
         let folder = try makeFolder(h, "Picked", images: 3)
         let picked = folder.appendingPathComponent("Picked-02.jpg")
-        h.controller.restoreState()
-        await waitUntil("harness folder loaded") { h.controller.statusLabel.stringValue.hasPrefix("Loaded 2") }
         let before = h.store.load()
         h.controller.openImage(picked)
         XCTAssertEqual(h.controller.state.currentSource, .local)
