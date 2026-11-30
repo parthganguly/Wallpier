@@ -1139,6 +1139,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .portfolios: searchField.setAccessibilityHelp("Searches Wallpier’s reviewed collection of openly licensed illustrations and game scenes")
         case .cma: searchField.setAccessibilityHelp("Searches open-access works at the Cleveland Museum of Art")
         case .locFreeToUse: searchField.setAccessibilityHelp("Searches only the Library of Congress Free to Use and Reuse dataset, not the whole Library")
+        case .nga: searchField.setAccessibilityHelp(NGACatalogAdapter.snapshotDescription)
         default: searchField.setAccessibilityHelp(searchField.placeholderString)
         }
         searchField.toolTip = "Search \(discoverName) (⌘F). Results appear in Discover."

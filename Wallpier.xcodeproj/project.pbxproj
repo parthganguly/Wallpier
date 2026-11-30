@@ -36,6 +36,8 @@
 		B7721100FAAA000000000012 /* LOCCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000012 /* LOCCatalogAdapter.swift */; };
 		B7721100FAAA0000000000E1 /* EndlessSkyCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB00000000000E1 /* EndlessSkyCatalogAdapter.swift */; };
 		B7721100FAAA0000000000E2 /* EndlessSkyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB00000000000E2 /* EndlessSkyTests.swift */; };
+		B7721100FAAA000000000012 /* NGACatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000012 /* NGACatalogAdapter.swift */; };
+		B2AE91D73041EC42004B0001 /* nga-corpus.json.deflate in Resources */ = {isa = PBXBuildFile; fileRef = B2AE91D73041EC42004B0002 /* nga-corpus.json.deflate */; };
 		C4AE91B23041EC41004BF2F2 /* CMAProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4AE91B33041EC41004BF2F2 /* CMAProvider.swift */; };
 		B2AE91943041EC41004BF2F2 /* RemoteWallpaperCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91953041EC41004BF2F2 /* RemoteWallpaperCache.swift */; };
 		B2AE91963041EC41004BF2F2 /* RemoteThumbnailProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91973041EC41004BF2F2 /* RemoteThumbnailProvider.swift */; };
@@ -109,6 +111,8 @@
 		B7721100FAB0000000000052 /* RijksCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RijksCatalogAdapter.swift; sourceTree = "<group>"; };
 		B7721100FAB00000000000E1 /* EndlessSkyCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EndlessSkyCatalogAdapter.swift; sourceTree = "<group>"; };
 		B7721100FAB00000000000E2 /* EndlessSkyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EndlessSkyTests.swift; sourceTree = "<group>"; };
+		B7721100FAB0000000000012 /* NGACatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NGACatalogAdapter.swift; sourceTree = "<group>"; };
+		B2AE91D73041EC42004B0002 /* nga-corpus.json.deflate */ = {isa = PBXFileReference; path = "nga-corpus.json.deflate"; sourceTree = "<group>"; };
 		B7721100FAB0000000000017 /* CatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogTests.swift; sourceTree = "<group>"; };
 		B7721100FAB0000000000AB /* OpenGameArtTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenGameArtTests.swift; sourceTree = "<group>"; };
 		B7721100FAB0000000000012 /* LOCCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LOCCatalogAdapter.swift; sourceTree = "<group>"; };
@@ -195,12 +199,14 @@
 				B7721100FAB0000000000052 /* RijksCatalogAdapter.swift */,
 				B7721100FAB0000000000012 /* LOCCatalogAdapter.swift */,
 				B7721100FAB00000000000E1 /* EndlessSkyCatalogAdapter.swift */,
+				B7721100FAB0000000000012 /* NGACatalogAdapter.swift */,
 				C4AE91B33041EC41004BF2F2 /* CMAProvider.swift */,
 				C4AE91B13041EC41004BF2F2 /* DisplayText.swift */,
 				B2AE91953041EC41004BF2F2 /* RemoteWallpaperCache.swift */,
 				B2AE91973041EC41004BF2F2 /* RemoteThumbnailProvider.swift */,
 				B2AE91543041EC40004BF2F2 /* Assets.xcassets */,
 				B2AE91563041EC40004BF2F2 /* Wallpier.entitlements */,
+				B2AE91D73041EC42004B0003 /* Resources */,
 			);
 			path = Wallpier;
 			sourceTree = "<group>";
@@ -227,6 +233,14 @@
 				C3AE91A53041EC41004BF2F2 /* openverse-detail.json */,
 			);
 			path = Fixtures;
+			sourceTree = "<group>";
+		};
+		B2AE91D73041EC42004B0003 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				B2AE91D73041EC42004B0002 /* nga-corpus.json.deflate */,
+			);
+			path = Resources;
 			sourceTree = "<group>";
 		};
 		B2AE916B3041EC41004BF2F2 /* WallpierUITests */ = {
@@ -343,6 +357,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B2AE91553041EC40004BF2F2 /* Assets.xcassets in Resources */,
+				B2AE91D73041EC42004B0001 /* nga-corpus.json.deflate in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -398,6 +413,7 @@
 				B7721100FAAA000000000052 /* RijksCatalogAdapter.swift in Sources */,
 				B7721100FAAA000000000012 /* LOCCatalogAdapter.swift in Sources */,
 				B7721100FAAA0000000000E1 /* EndlessSkyCatalogAdapter.swift in Sources */,
+				B7721100FAAA000000000012 /* NGACatalogAdapter.swift in Sources */,
 				C4AE91B23041EC41004BF2F2 /* CMAProvider.swift in Sources */,
 				C4AE91B03041EC41004BF2F2 /* DisplayText.swift in Sources */,
 				B2AE91943041EC41004BF2F2 /* RemoteWallpaperCache.swift in Sources */,

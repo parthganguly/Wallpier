@@ -71,6 +71,8 @@ protocol CatalogAdapter {
     func expectedByteCount(for id: String) -> Int64?
     /// True when a download must match the pinned MD5 and length, and fails closed while none is known.
     var pinsDownloads: Bool { get }
+    /// Text shown when the delivered file is smaller than the record's own dimensions; nil keeps the generic text.
+    func servedReducedImageMessage(for id: String) -> String?
 }
 
 extension CatalogAdapter {
@@ -79,6 +81,7 @@ extension CatalogAdapter {
     func expectedMD5(for id: String) -> String? { nil }
     func expectedByteCount(for id: String) -> Int64? { nil }
     var pinsDownloads: Bool { false }
+    func servedReducedImageMessage(for id: String) -> String? { nil }
 }
 
 enum CatalogURL {
@@ -175,7 +178,7 @@ final class CatalogLibrary {
         let sources: [any CatalogAdapter] = [
             MetCatalogAdapter(), WellcomeCatalogAdapter(), NASACatalogAdapter(),
             PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter(),
-            OpenGameArtCatalogAdapter(), RijksCatalogAdapter(), LOCCatalogAdapter(), EndlessSkyCatalogAdapter()
+            OpenGameArtCatalogAdapter(), RijksCatalogAdapter(), LOCCatalogAdapter(), EndlessSkyCatalogAdapter(), NGACatalogAdapter()
         ]
         return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
     }
@@ -239,11 +242,14 @@ final class CatalogLibrary {
             try adapter.validateDownload(file, response: response, for: current)
             let mime = response.mimeType?.lowercased()
             let genericMIME = mime == "application/octet-stream" || (adapter.pinsDownloads && mime == "binary/octet-stream")
-            guard let image = Self.inspect(file), mime == image.mime || genericMIME,
-                  Self.matches(image.width, image.height, reference: current) else { throw RemoteProviderError.mediaRejected }
+            guard let image = Self.inspect(file), mime == image.mime || genericMIME else { throw RemoteProviderError.mediaRejected }
             // A source with a native size must deliver a JPEG that says so, not a bare octet-stream.
             if current.catalog?.nativeWidth != nil, mime != "image/jpeg" || image.mime != "image/jpeg" {
                 throw RemoteProviderError.mediaRejected
+            }
+            guard Self.matches(image.width, image.height, reference: current) else {
+                throw adapter.servedReducedImageMessage(for: current.wallpaperID)
+                    .map(RemoteProviderError.servedReducedImage) ?? RemoteProviderError.mediaRejected
             }
             if let pinned = adapter.expectedSHA256(for: current.wallpaperID),
                try WallpaperHistoryStore.sha256(of: file) != pinned { throw RemoteProviderError.mediaRejected }
@@ -313,6 +319,7 @@ final class CatalogLibrary {
             return url.path.hasPrefix("/licenses/") || url.path.hasPrefix("/publicdomain/") ? url : nil
         case "www.gnu.org": return url.path.hasPrefix("/licenses/") ? url : nil
         case "www.nasa.gov": return url.path == "/nasa-brand-center/images-and-media" ? url : nil
+        case "www.nga.gov": return url.path == NGACatalogAdapter.policyPage.path ? url : nil
         default: return nil
         }
     }

@@ -173,6 +173,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case rijksmuseum
     case locFreeToUse
     case endlessSky
+    case nga
 
     var isCatalog: Bool {
         switch self {
@@ -199,6 +200,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .rijksmuseum: return "Rijksmuseum"
         case .locFreeToUse: return "LoC Free to Use and Reuse"
         case .endlessSky: return "Endless Sky"
+        case .nga: return "National Gallery of Art"
         }
     }
 }
@@ -356,7 +358,7 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
         // The record's own rights wording, never relabelled as a license.
         if provider == .locFreeToUse { return license }
         let names = ["cc0": "CC0", "pdm": "Public Domain Mark", "cc-by": "CC BY",
-                     "cc-by-sa": "CC BY-SA", "nasa": "NASA media guidelines"]
+                     "cc-by-sa": "CC BY-SA", "nasa": "NASA media guidelines", "nga open access": "NGA Open Access"]
         let name = names[license.lowercased()] ?? license.uppercased()
         return [name, licenseVersion].compactMap { $0 }.joined(separator: " ")
     }
