@@ -222,13 +222,21 @@ enum OpenGameArtParser {
         Set((element.attribute(forName: "class")?.stringValue ?? "").split(whereSeparator: \.isWhitespace).map(String.init))
     }
 
+    private static func elements(in element: XMLElement, matching predicate: (XMLElement) -> Bool) -> [XMLElement] {
+        var matches: [XMLElement] = []
+        for case let child as XMLElement in element.children ?? [] {
+            if predicate(child) { matches.append(child) }
+            matches += elements(in: child, matching: predicate)
+        }
+        return matches
+    }
+
     private static func descendants(_ element: XMLElement, _ token: String) -> [XMLElement] {
-        let path = ".//*[contains(concat(' ', normalize-space(@class), ' '), ' \(token) ')]"
-        return ((try? element.nodes(forXPath: path)) ?? []).compactMap { $0 as? XMLElement }
+        elements(in: element) { classTokens($0).contains(token) }
     }
 
     private static func anchors(_ element: XMLElement) -> [XMLElement] {
-        ((try? element.nodes(forXPath: ".//a")) ?? []).compactMap { $0 as? XMLElement }
+        elements(in: element) { $0.name == "a" }
     }
 
     private static func anchorText(_ entry: XMLElement) -> String? {
