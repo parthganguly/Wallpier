@@ -48,6 +48,11 @@
 		B2AE91633041EC41004BF2F2 /* WallpierTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91623041EC41004BF2F2 /* WallpierTests.swift */; };
 		B2AE916D3041EC41004BF2F2 /* WallpierUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE916C3041EC41004BF2F2 /* WallpierUITests.swift */; };
 		B2AE916F3041EC41004BF2F2 /* WallpierUITestsLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE916E3041EC41004BF2F2 /* WallpierUITestsLaunchTests.swift */; };
+		18CC00C3C22AC4B7BEAC6632 /* EndlessSkyCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A854246FC2A76F74F26BC089 /* EndlessSkyCatalogAdapter.swift */; };
+		754F0604C2E5CC8AB616D47A /* NGACatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D4C4B44A0C9F03AE01E36F6 /* NGACatalogAdapter.swift */; };
+		D44DE77F5ADA1A59871AAC82 /* nga-corpus.json.deflate in Resources */ = {isa = PBXBuildFile; fileRef = B648D9384B80112031420217 /* nga-corpus.json.deflate */; };
+		543987EF0AA6185FF18F7EFC /* EndlessSkyFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E27D2CC81CD3AE54C6D437A /* EndlessSkyFixtures.swift */; };
+		23956F67A3F5DB1FCCCB71A9 /* EndlessSkyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20572C35C3B2B29F1982B8A /* EndlessSkyTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -114,6 +119,11 @@
 		B2AE91683041EC41004BF2F2 /* WallpierUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WallpierUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B2AE916C3041EC41004BF2F2 /* WallpierUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpierUITests.swift; sourceTree = "<group>"; };
 		B2AE916E3041EC41004BF2F2 /* WallpierUITestsLaunchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpierUITestsLaunchTests.swift; sourceTree = "<group>"; };
+		A854246FC2A76F74F26BC089 /* EndlessSkyCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EndlessSkyCatalogAdapter.swift"; sourceTree = "<group>"; };
+		2D4C4B44A0C9F03AE01E36F6 /* NGACatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NGACatalogAdapter.swift"; sourceTree = "<group>"; };
+		B648D9384B80112031420217 /* nga-corpus.json.deflate */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Resources/nga-corpus.json.deflate"; sourceTree = "<group>"; };
+		5E27D2CC81CD3AE54C6D437A /* EndlessSkyFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EndlessSkyFixtures.swift"; sourceTree = "<group>"; };
+		E20572C35C3B2B29F1982B8A /* EndlessSkyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EndlessSkyTests.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -196,6 +206,9 @@
 				B2AE91973041EC41004BF2F2 /* RemoteThumbnailProvider.swift */,
 				B2AE91543041EC40004BF2F2 /* Assets.xcassets */,
 				B2AE91563041EC40004BF2F2 /* Wallpier.entitlements */,
+				B648D9384B80112031420217 /* nga-corpus.json.deflate */,
+				2D4C4B44A0C9F03AE01E36F6 /* NGACatalogAdapter.swift */,
+				A854246FC2A76F74F26BC089 /* EndlessSkyCatalogAdapter.swift */,
 			);
 			path = Wallpier;
 			sourceTree = "<group>";
@@ -208,6 +221,8 @@
 				B7721100FAB0000000000018 /* LOCCatalogTests.swift */,
 				B2AE91623041EC41004BF2F2 /* WallpierTests.swift */,
 				B2AE919C3041EC41004BF2F2 /* Fixtures */,
+				E20572C35C3B2B29F1982B8A /* EndlessSkyTests.swift */,
+				5E27D2CC81CD3AE54C6D437A /* EndlessSkyFixtures.swift */,
 			);
 			path = WallpierTests;
 			sourceTree = "<group>";
@@ -337,6 +352,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B2AE91553041EC40004BF2F2 /* Assets.xcassets in Resources */,
+				D44DE77F5ADA1A59871AAC82 /* nga-corpus.json.deflate in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -395,6 +411,8 @@
 				C4AE91B03041EC41004BF2F2 /* DisplayText.swift in Sources */,
 				B2AE91943041EC41004BF2F2 /* RemoteWallpaperCache.swift in Sources */,
 				B2AE91963041EC41004BF2F2 /* RemoteThumbnailProvider.swift in Sources */,
+				754F0604C2E5CC8AB616D47A /* NGACatalogAdapter.swift in Sources */,
+				18CC00C3C22AC4B7BEAC6632 /* EndlessSkyCatalogAdapter.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -406,6 +424,8 @@
 				B7721100FAAA0000000000AB /* OpenGameArtTests.swift in Sources */,
 				B7721100FAAA000000000018 /* LOCCatalogTests.swift in Sources */,
 				B2AE91633041EC41004BF2F2 /* WallpierTests.swift in Sources */,
+				23956F67A3F5DB1FCCCB71A9 /* EndlessSkyTests.swift in Sources */,
+				543987EF0AA6185FF18F7EFC /* EndlessSkyFixtures.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

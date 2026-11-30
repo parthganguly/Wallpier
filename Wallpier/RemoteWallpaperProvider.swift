@@ -38,6 +38,8 @@ enum RemoteProviderError: Error, Equatable, LocalizedError {
     case notOpenAccess
     /// The downloaded image didn't match what the museum's record says it is.
     case mediaRejected
+    /// The official source served a smaller image than its own record describes; the message carries the source's text.
+    case servedReducedImage(String)
     /// The download exceeded Wallpier's hard size cap and was stopped.
     case originalTooLarge
     /// Saving a copy is held back for a source whose reuse terms Wallpier hasn't verified; Set is unaffected.
@@ -84,6 +86,8 @@ enum RemoteProviderError: Error, Equatable, LocalizedError {
             return "The museum no longer lists this work as open access with a high-resolution JPEG, so it wasn’t downloaded."
         case .mediaRejected:
             return "The downloaded image didn’t match the museum’s record, so it wasn’t used."
+        case .servedReducedImage(let notice):
+            return notice
         case .originalTooLarge:
             return "The download was larger than Wallpier allows, so it was stopped."
         case .exportRightsUnverified:
