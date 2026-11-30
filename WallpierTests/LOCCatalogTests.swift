@@ -318,7 +318,7 @@ private final class LOCFixtureClient: NetworkClient, @unchecked Sendable {
         switch url.path {
         case "/free-to-use/metadata.json": body = metadata; tag = metadataTag
         case "/free-to-use/manifest.json": body = manifest; tag = manifestTag
-        default: body = image; mime = "image/jpeg"
+        default: body = image; mime = "binary/octet-stream"
         }
         var status = 200
         if let tag, request.value(forHTTPHeaderField: "If-None-Match") == tag { status = 304; body = Data(); notModified += 1 }
