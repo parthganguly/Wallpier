@@ -1130,7 +1130,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func configureSearchField() {
-        searchField.placeholderString = state.discoverProvider == .flickr ? "Filter recent Flickr art"
+        searchField.placeholderString = state.discoverProvider == .nga ? "Search the Gallery snapshot"
+            : state.discoverProvider == .saam ? "Search the Smithsonian snapshot"
+            : state.discoverProvider == .flickr ? "Filter recent Flickr art"
             : state.discoverProvider == .locFreeToUse ? LOCCatalogAdapter.searchLabel()
             : state.discoverProvider.filtersPublishedCatalog
             ? (state.discoverProvider == .portfolios ? "Search reviewed artist works"
@@ -4017,6 +4019,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                                     .compactMap { $0 }.joined(separator: "\n"), style: .text)
                 return item
             case .settable?, nil: break
+            }
+            if ref.provider == .opengameart, ref.isBrowseOnly {
+                let lines: [String?] = [ref.displayTitle, ref.catalog?.credit, "Open on OpenGameArt"]
+                item.setCaption(lines.compactMap { $0 }.joined(separator: "\n"), style: .text)
+                return item
             }
             // Weasyl is a text catalogue: its card carries the title, the uploading account and the
             // direct source URL, and no thumbnail is ever requested for it.

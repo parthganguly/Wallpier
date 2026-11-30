@@ -168,13 +168,13 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case openverse
     case cma
     case plasma, pepper, met, wellcome, inaturalist, nasa
-    case saam
     case portfolios
     case opengameart
     case rijksmuseum
     case locFreeToUse
     case endlessSky
     case nga
+    case saam
     case weasyl
     case flickr
     /// The author's own WordPress gallery feed, read from his site's documented REST collection.
