@@ -235,7 +235,8 @@ final class CatalogLibrary {
             try Task.checkCancellation()
             try adapter.validateDownload(file, response: response, for: current)
             let mime = response.mimeType?.lowercased()
-            guard let image = Self.inspect(file), mime == image.mime || mime == "application/octet-stream",
+            let genericMIME = mime == "application/octet-stream" || (adapter.pinsDownloads && mime == "binary/octet-stream")
+            guard let image = Self.inspect(file), mime == image.mime || genericMIME,
                   Self.matches(image.width, image.height, reference: current) else { throw RemoteProviderError.mediaRejected }
             // A source with a native size must deliver a JPEG that says so, not a bare octet-stream.
             if current.catalog?.nativeWidth != nil, mime != "image/jpeg" || image.mime != "image/jpeg" {
