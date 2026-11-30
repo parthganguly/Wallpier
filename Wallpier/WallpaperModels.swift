@@ -169,6 +169,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case cma
     case plasma, pepper, met, wellcome, inaturalist, nasa
     case portfolios
+    case opengameart
 
     var isCatalog: Bool {
         switch self {
@@ -177,7 +178,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         }
     }
 
-    var filtersPublishedCatalog: Bool { self == .plasma || self == .pepper || self == .portfolios }
+    var filtersPublishedCatalog: Bool { self == .plasma || self == .pepper || self == .portfolios || self == .opengameart }
 
     var displayName: String {
         switch self {
@@ -191,6 +192,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .inaturalist: return "iNaturalist"
         case .nasa: return "NASA Images"
         case .portfolios: return "Artist Portfolios"
+        case .opengameart: return "OpenGameArt"
         }
     }
 }
@@ -291,6 +293,7 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
     var displayCredit: String? {
         guard let creator = displayCreator else { return nil }
         if provider == .cma { return creator }
+        if provider == .opengameart { return "uploaded by \(creator)" }   // The account that posted it, not a verified artist.
         let lowered = creator.lowercased()
         let qualifiers = ["after ", "attributed to ", "circle of ", "follower of ", "workshop of ", "school of ", "manner of ",
                           "studio of ", "style of ", "copy after ", "imitator of ", "probably "]
