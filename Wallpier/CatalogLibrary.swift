@@ -9,6 +9,9 @@ struct CatalogCreator: Codable, Equatable, Hashable {
 
 struct CatalogRecord: Codable, Equatable, Hashable {
     let creator: CatalogCreator?
+    /// The posting account a browse-only row names exactly, kept apart from `creator` so an account is
+    /// never presented as the work's maker. Optional, so references saved by older builds still decode.
+    let account: CatalogCreator?
     let credit: String?
     let browseOnly: Bool
     /// The source's native image size where it publishes a smaller rendition (Rijksmuseum); nil for every other source.
@@ -18,10 +21,11 @@ struct CatalogRecord: Codable, Equatable, Hashable {
     let dateText: String?
     let gitBlobSHA1: String?
 
-    init(creator: CatalogCreator? = nil, credit: String? = nil, browseOnly: Bool = false,
+    init(creator: CatalogCreator? = nil, account: CatalogCreator? = nil, credit: String? = nil, browseOnly: Bool = false,
          nativeWidth: Int? = nil, nativeHeight: Int? = nil, rightsStatement: String? = nil,
          dateText: String? = nil, gitBlobSHA1: String? = nil) {
         self.creator = creator
+        self.account = account
         self.credit = credit
         self.browseOnly = browseOnly
         self.nativeWidth = nativeWidth
@@ -45,10 +49,14 @@ struct CatalogRecord: Codable, Equatable, Hashable {
 struct CatalogSearchOptions: Equatable {
     let query: String
     let creator: CatalogCreator?
+    /// The posting account a search is pinned to (Flickr's account feed, Weasyl's gallery route);
+    /// never set together with a creator search.
+    let account: CatalogCreator?
 
-    init(query: String, creator: CatalogCreator? = nil) {
+    init(query: String, creator: CatalogCreator? = nil, account: CatalogCreator? = nil) {
         self.query = query
         self.creator = creator
+        self.account = account
     }
 
     var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -179,7 +187,8 @@ final class CatalogLibrary {
             MetCatalogAdapter(), WellcomeCatalogAdapter(), NASACatalogAdapter(),
             PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter(),
             OpenGameArtCatalogAdapter(), RijksCatalogAdapter(), LOCCatalogAdapter(), EndlessSkyCatalogAdapter(),
-            NGACatalogAdapter()
+            NGACatalogAdapter(), WeasylCatalogAdapter(), FlickrFeedAdapter(), TysonTanCatalogAdapter(),
+            SAAMCatalogAdapter(), ArticCatalogAdapter()
         ]
         return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
     }

@@ -174,6 +174,12 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case locFreeToUse
     case endlessSky
     case nga
+    case saam
+    case weasyl
+    case flickr
+    /// The author's own WordPress gallery feed, read from his site's documented REST collection.
+    case tysonTan
+    case artic
 
     var isCatalog: Bool {
         switch self {
@@ -182,7 +188,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         }
     }
 
-    var filtersPublishedCatalog: Bool { self == .plasma || self == .pepper || self == .portfolios || self == .opengameart }
+    var filtersPublishedCatalog: Bool { self == .plasma || self == .pepper || self == .portfolios || self == .opengameart || self == .saam }
 
     var displayName: String {
         switch self {
@@ -195,12 +201,17 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .wellcome: return "Wellcome Collection"
         case .inaturalist: return "iNaturalist"
         case .nasa: return "NASA Images"
+        case .flickr: return "Flickr"
+        case .saam: return "Smithsonian American Art"
+        case .artic: return "Art Institute of Chicago"
         case .portfolios: return "Artist Portfolios"
         case .opengameart: return "OpenGameArt"
         case .rijksmuseum: return "Rijksmuseum"
         case .locFreeToUse: return "LoC Free to Use and Reuse"
         case .endlessSky: return "Endless Sky"
         case .nga: return "National Gallery of Art"
+        case .weasyl: return "Weasyl"
+        case .tysonTan: return "Tyson Tan (钛山)"
         }
     }
 }
@@ -292,6 +303,10 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
         switch provider {
         case .openverse?: return uploader.map(DisplayText.creator)
         case .cma?: return cmaCreditName
+        // Weasyl's frontpage names the uploading account, not a verified maker: no creator is claimed.
+        case .weasyl?: return nil
+        // Flickr's feed credits an uploader; without a verified maker the name is never one.
+        case .flickr?: return nil
         case .wallhaven?, nil: return uploader
         default: return uploader.map(DisplayText.creator)
         }

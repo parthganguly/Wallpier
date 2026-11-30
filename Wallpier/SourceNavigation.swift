@@ -9,8 +9,9 @@ enum SourceNavigation {
     }
 
     static let groups: [Group] = [
-        Group(title: "Museums & Archives", providers: [.cma, .met, .wellcome, .rijksmuseum, .locFreeToUse, .nga]),
+        Group(title: "Museums & Archives", providers: [.cma, .met, .wellcome, .rijksmuseum, .locFreeToUse, .nga, .saam, .artic]),
         Group(title: "Photography & Space", providers: [.openverse, .inaturalist, .nasa]),
+        Group(title: "Artist Communities", providers: [.weasyl, .flickr, .tysonTan]),
         Group(title: "Wallpapers & Digital", providers: [.wallhaven, .plasma, .pepper, .portfolios, .opengameart, .endlessSky])
     ]
 
@@ -60,12 +61,16 @@ extension RemoteProviderID {
         switch self {
         case .wallhaven: return "globe"
         case .openverse: return "camera"
-        case .cma, .met, .rijksmuseum, .nga: return "building.columns"
+        case .cma, .met, .rijksmuseum, .nga, .saam, .artic: return "building.columns"
         case .wellcome, .locFreeToUse: return "books.vertical"
         case .plasma: return "desktopcomputer"
+        case .tysonTan: return "person.crop.square"
+        case .flickr: return "camera"
+        case .weasyl: return "paintpalette"
+        case .endlessSky: return "sparkles"
         case .pepper, .opengameart: return "paintbrush"
         case .inaturalist: return "leaf"
-        case .nasa, .endlessSky: return "sparkles"
+        case .nasa: return "sparkles"
         case .portfolios: return "person.crop.square"
         }
     }

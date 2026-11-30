@@ -81,6 +81,9 @@ private struct CreatorLevel {
     let provider: RemoteProviderID
     let creatorID: String
     var name: String
+    /// True when this view shows a posting account's recent uploads ("More from") rather than a
+    /// credited creator's works ("More by"): the honest framing stays with the view everywhere.
+    let isAccount: Bool
 
     var cmaCreatorID: Int? { provider == .cma ? Int(creatorID) : nil }
     let anchorIdentity: String
@@ -97,11 +100,12 @@ private struct CreatorLevel {
     var returnedCount = 0
 
     /// Every shown work is explicit CC0, so "Open-access works" is true of the whole view.
-    var allOpenAccess: Bool { provider != .cma || results.allSatisfy { $0.cma?.isCC0 == true } }
+    var allOpenAccess: Bool { provider != .artic && (provider != .cma || results.allSatisfy { $0.cma?.isCC0 == true }) }
     var isTruncated: Bool { (matchTotal ?? 0) > returnedCount }
-    var cacheKey: String { "\(provider.rawValue):\(creatorID)" }
+    var cacheKey: String { "\(provider.rawValue):\(isAccount ? "account:" : "")\(creatorID)" }
     var subtitle: String {
         let source = provider.displayName
+        if isAccount { return "\(source) · Recent posts" }
         guard phase == .loaded else { return source }
         return allOpenAccess ? "\(source) · Open-access works" : "Works at \(source)"
     }
@@ -282,6 +286,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     let reviewSourceButton = NSButton(title: "Review Original Source", target: nil, action: nil)
     /// Cleveland Museum of Art: what the source is, shown whenever its results are.
     let cmaNoticeLabel = NSTextField(labelWithString: "Open-access (CC0) works from the Cleveland Museum of Art.")
+    /// Weasyl's scope, shown whenever its results are: text and source lines only, never pictures.
+    let weasylNoticeLabel = NSTextField(labelWithString: "Recent visual submissions. Open a result on Weasyl to see the artwork.")
     /// Opens the selected work's credited creator, one level deep, in place of the gallery.
     let moreByButton = NSButton(title: "More by", target: nil, action: nil)
     /// The museum's own page for a work that can only be browsed.
@@ -645,7 +651,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         loadMoreButton.toolTip = "Load the next page of Openverse results"
         reviewSourceButton.toolTip = selectedReference?.useRestriction?.errorDescription
         loadMoreButton.isHidden = true
-        discoverBar.leadingGroup.setViews([categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp, openverseLicensePopUp, openverseNoticeLabel, cmaNoticeLabel], in: .leading)
+        discoverBar.leadingGroup.setViews([categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp, openverseLicensePopUp, openverseNoticeLabel, cmaNoticeLabel, weasylNoticeLabel], in: .leading)
         pendingSearchLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         pendingSearchLabel.textColor = .secondaryLabelColor
         pendingSearchLabel.lineBreakMode = .byTruncatingTail
@@ -969,7 +975,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let width = applyBar.bounds.width
         let compact = width > 0 && width < 720
         let hasSourceShortcut = !viewOnMuseumButton.isHidden || !reviewSourceButton.isHidden
-        moreByButton.isHidden = (width > 0 && width < (hasSourceShortcut ? 960 : 820)) || pivotCreator == nil
+        moreByButton.isHidden = (width > 0 && width < (hasSourceShortcut ? 960 : 820)) || (pivotCreator == nil && pivotAccount == nil)
         if let reference = selectedReference, reference.isBrowseOnly {
             let title = compact ? "View Source ↗" : "View on \(reference.providerName) ↗"
             if viewOnMuseumButton.title != title { viewOnMuseumButton.title = title }
@@ -1129,6 +1135,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func configureSearchField() {
         searchField.placeholderString = state.discoverProvider == .nga ? "Search the Gallery snapshot"
+            : state.discoverProvider == .saam ? "Search the Smithsonian snapshot"
+            : state.discoverProvider == .artic ? "Search the Art Institute snapshot"
+            : state.discoverProvider == .flickr ? "Filter recent Flickr art"
             : state.discoverProvider == .locFreeToUse ? LOCCatalogAdapter.searchLabel()
             : state.discoverProvider.filtersPublishedCatalog
             ? (state.discoverProvider == .portfolios ? "Search reviewed artist works"
@@ -1138,9 +1147,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .wallhaven: searchField.setAccessibilityHelp("Searches safe-for-work wallpapers on Wallhaven")
         case .openverse: searchField.setAccessibilityHelp("Searches openly licensed Wikimedia Commons images on Openverse")
         case .portfolios: searchField.setAccessibilityHelp("Searches Wallpier’s reviewed collection of openly licensed illustrations and game scenes")
+        case .tysonTan: searchField.setAccessibilityHelp("Searches Tyson Tan’s own mascot gallery on tysontan.com, as his site’s collection reports it")
         case .cma: searchField.setAccessibilityHelp("Searches open-access works at the Cleveland Museum of Art")
         case .locFreeToUse: searchField.setAccessibilityHelp("Searches only the Library of Congress Free to Use and Reuse dataset, not the whole Library")
         case .nga: searchField.setAccessibilityHelp(NGACatalogAdapter.snapshotDescription)
+        case .artic: searchField.setAccessibilityHelp(ArticCatalogAdapter.snapshotDescription)
+        case .weasyl: searchField.setAccessibilityHelp("Searches titles, uploader accounts and tags in Weasyl’s public frontpage")
+        case .flickr: searchField.setAccessibilityHelp("Filters Flickr’s own public tagged recent-upload feeds on this Mac; Flickr itself is never searched")
+        case .saam:
+            searchField.setAccessibilityHelp("Searches the Smithsonian American Art Museum’s published CC0 snapshot bundled with Wallpier")
         default: searchField.setAccessibilityHelp(searchField.placeholderString)
         }
         searchField.toolTip = "Search \(discoverName) (⌘F). Results appear in Discover."
@@ -1347,7 +1362,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 if query.provider == .opengameart {
                     showStatus(OpenGameArtCatalogAdapter.sampleNotice(), isError: false)
                 } else if result.hiddenCount > 0 {
-                    showStatus("\(hiddenResults) \(query.provider.displayName) result\(hiddenResults == 1 ? " was" : "s were") hidden: the image host, license or links couldn’t be verified.", isError: false)
+                    let reason = query.provider == .weasyl
+                        ? "they were not visual, general-audience submissions"
+                        : "the image host, license or links couldn’t be verified"
+                    showStatus("\(hiddenResults) \(query.provider.displayName) result\(hiddenResults == 1 ? " was" : "s were") hidden: \(reason).", isError: false)
                 }
                 if appending { finishPendingAdvance(generation) }
                 DispatchQueue.main.async { [weak self] in self?.loadMoreIfNeeded() }
@@ -1410,6 +1428,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         cmaNoticeLabel.textColor = .secondaryText
         cmaNoticeLabel.lineBreakMode = .byTruncatingTail
         cmaNoticeLabel.toolTip = "Works the Cleveland Museum of Art has released as CC0 open access. Each work credits its maker and links to the museum’s own page."
+        weasylNoticeLabel.font = small
+        weasylNoticeLabel.textColor = .secondaryText
+        weasylNoticeLabel.lineBreakMode = .byTruncatingTail
+        weasylNoticeLabel.toolTip = "Wallpier lists each Weasyl submission’s title, the account that uploaded it and a direct link to its page. No pictures are shown or downloaded."
 
         for button in [moreByButton, viewOnMuseumButton, creatorLinkButton] {
             button.controlSize = .small
@@ -1503,12 +1525,32 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     /// What the page's "More by" opens: the creator the selected work credits plainly, from the work's own record.
     private var pivotCreator: CatalogCreator? {
-        guard creatorLevel == nil, let reference = selectedReference, !reference.isBrowseOnly else { return nil }
+        guard creatorLevel == nil, let reference = selectedReference else { return nil }
+        if reference.isBrowseOnly, reference.provider != .tysonTan, reference.provider != .artic { return nil }
         if let cma = reference.cmaPivot { return CatalogCreator(id: String(cma.id), name: cma.name) }
-        guard let provider = reference.provider, [.met, .wellcome, .portfolios, .rijksmuseum, .endlessSky, .nga].contains(provider),
+        guard let provider = reference.provider, [.met, .wellcome, .portfolios, .rijksmuseum, .endlessSky, .nga, .tysonTan, .artic].contains(provider),
               let creator = reference.catalog?.creator, !creator.id.isEmpty,
               !DisplayText.clean(creator.name).isEmpty else { return nil }
         return CatalogCreator(id: creator.id, name: DisplayText.creator(creator.name))
+    }
+
+    /// What the page's "More from" opens: the posting account a browse-only row names exactly, from
+    /// the row's own record. Only the sources with a documented keyless account route are eligible,
+    /// and an account is never a creator: the button says "More from", and says why.
+    private var pivotAccount: CatalogCreator? {
+        guard creatorLevel == nil, let reference = selectedReference, reference.isBrowseOnly else { return nil }
+        let postingAccount: CatalogCreator?
+        switch reference.provider {
+        case .flickr:
+            postingAccount = reference.catalog?.account ?? reference.catalog?.creator
+        case .weasyl:
+            postingAccount = reference.catalog?.account
+                ?? reference.uploader.flatMap(WeasylCatalogAdapter.exactLogin).map { CatalogCreator(id: $0, name: $0) }
+        default: return nil
+        }
+        guard let postingAccount, !postingAccount.id.isEmpty else { return nil }
+        let name = DisplayText.clean(postingAccount.name)
+        return name.isEmpty ? nil : CatalogCreator(id: postingAccount.id, name: name)
     }
 
     private var originKey: String {
@@ -1534,23 +1576,26 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     @objc func showCreator(_ sender: Any?) {
-        guard let reference = selectedReference, let creator = pivotCreator else { NSSound.beep(); return }
-        openCreator(id: creator.id, name: creator.name, from: reference)
+        guard let reference = selectedReference else { NSSound.beep(); return }
+        if let account = pivotAccount { openCreator(id: account.id, name: account.name, from: reference, isAccount: true) }
+        else if let creator = pivotCreator { openCreator(id: creator.id, name: creator.name, from: reference) }
+        else { NSSound.beep() }
     }
 
     /// One level only: the view replaces the gallery's items, leaving the results beneath it untouched.
     /// A creator already loaded this session opens from memory; otherwise it costs one detail and one search request.
-    private func openCreator(id: String, name: String, from anchor: WallpaperReference) {
+    private func openCreator(id: String, name: String, from anchor: WallpaperReference, isAccount: Bool = false) {
         guard creatorLevel == nil, let provider = anchor.provider else { return }
         isViewerVisible = false
         // The results beneath must not change while the creator view covers them.
         searchTask?.cancel(); searchGeneration = UUID(); searchTask = nil; isSearching = false; pendingAdvance = nil
         let destination = provider == .portfolios ? PortfolioCatalogAdapter.artistURL(for: anchor.wallpaperID) : browsableSourceURL(anchor)
-        var level = CreatorLevel(originKey: originKey, provider: provider, creatorID: id, name: name, anchorIdentity: anchor.identityKey,
-                                 anchorPageURL: destination, parentScrollY: galleryScroll.contentView.bounds.origin.y)
+        var level = CreatorLevel(originKey: originKey, provider: provider, creatorID: id, name: name, isAccount: isAccount,
+                                 anchorIdentity: anchor.identityKey, anchorPageURL: destination,
+                                 parentScrollY: galleryScroll.contentView.bounds.origin.y)
         level.anchorTitle = anchor.displayTitle
         level.originName = currentOriginName
-        if let cached = creatorCache[level.cacheKey] { apply(cached, to: &level) }
+        if !isAccount, let cached = creatorCache[level.cacheKey] { apply(cached, to: &level) }
         creatorLevel = level
         state.selectedRemoteIdentity = level.results.first?.identityKey
         updateSourceUI()
@@ -1583,15 +1628,20 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                                                matchTotal: result.matchTotal, returnedCount: result.returnedCount)
                 } else {
                     let creator = CatalogCreator(id: request.creatorID, name: request.name)
-                    let result = try await catalogLibrary.search(request.provider,
-                        query: CatalogSearchOptions(query: "", creator: creator), page: 1)
-                    let works = result.wallpapers.filter { $0.catalog?.creator?.id == creator.id }
+                    // An account view searches the source's documented account route and keeps only
+                    // rows carrying that exact account ID — never a display-name match.
+                    let options = request.isAccount ? CatalogSearchOptions(query: "", account: creator)
+                                                    : CatalogSearchOptions(query: "", creator: creator)
+                    let result = try await catalogLibrary.search(request.provider, query: options, page: 1)
+                    let works = result.wallpapers.filter {
+                        request.isAccount ? $0.catalog?.account?.id == creator.id : $0.catalog?.creator?.id == creator.id
+                    }
                     page = CreatorSearchResult(name: request.name, works: works, matchTotal: nil,
                                                returnedCount: works.count)
                 }
                 try Task.checkCancellation()
                 guard creatorGeneration == generation, var level = creatorLevel, level.cacheKey == request.cacheKey else { return }
-                creatorCache[level.cacheKey] = page
+                if !request.isAccount { creatorCache[level.cacheKey] = page }
                 apply(page, to: &level)
                 creatorLevel = level
                 state.selectedRemoteIdentity = level.results.first?.identityKey
@@ -1685,7 +1735,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private func updateCreatorBar() {
         guard let level = creatorLevel else { creatorBar.isHidden = true; return }
         creatorTitleLabel.stringValue = level.name
-        creatorTitleLabel.toolTip = level.name
+        creatorTitleLabel.toolTip = level.isAccount ? "Posting account on \(level.provider.displayName)" : level.name
         creatorSubtitleLabel.stringValue = level.subtitle
         creatorBackButton.title = "Back to \(level.originName)"
         creatorBackButton.setAccessibilityLabel("Back to \(level.originName)")
@@ -1694,7 +1744,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if level.phase == .loaded, level.isTruncated, let total = level.matchTotal {
             status = "Showing \(level.results.count.formatted()) works from the first \(level.returnedCount.formatted()) of \(total.formatted()) matches"
         } else if level.phase == .loaded {
-            status = level.results.count == 1 ? "1 work shown" : "\(level.results.count.formatted()) works shown"
+            let noun = level.isAccount ? "post" : "work"
+            status = level.results.count == 1 ? "1 \(noun) shown" : "\(level.results.count.formatted()) \(noun)s shown"
         } else {
             status = ""
         }
@@ -1950,6 +2001,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// Why this item can't be saved, in the words the controls show; nil when it can. A local file can always be copied.
     private func exportDisabledReason(for item: BrowserItem) -> String? {
         guard case .remote(let reference) = item else { return nil }
+        if reference.provider == .weasyl {
+            return "Wallpier lists Weasyl submissions as text only. View the submission on Weasyl."
+        }
+        if reference.provider == .artic {
+            return "Open this catalogue record on the Art Institute of Chicago website."
+        }
         if reference.cmaKind == .metadataOnly { return "No downloadable image is listed for this record. View it on the Cleveland Museum of Art." }
         guard let restriction = reference.exportRestriction else { return nil }
         if reference.provider == .locFreeToUse {
@@ -1965,15 +2022,18 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
     }
 
+    /// Why an item's save flow speaks of the "published JPEG" instead of an original: the museum publishes this
+    /// JPEG for download from its open-access mirror; the DAMS master behind it is never served, so calling the
+    /// file an original would mislabel it. Only SAAM's snapshot works this way.
+    private func isPublishedJPEGExport(_ item: BrowserItem?) -> Bool {
+        if case .remote(let reference)? = item { return reference.provider == .saam || reference.provider == .rijksmuseum }
+        return false
+    }
+
     private func exportTitle(_ item: BrowserItem) -> String {
         if case .local = item { return "Save Copy…" }
         return isDatasetImage(item) ? "Save Dataset Image…"
             : isPublishedJPEGExport(item) ? "Save Published JPEG…" : "Download Original…"
-    }
-
-    private func isPublishedJPEGExport(_ item: BrowserItem?) -> Bool {
-        if case .remote(let reference)? = item { return reference.provider == .rijksmuseum }
-        return false
     }
 
     /// The Library of Congress file is the dataset's released JPEG derivative, never called the original.
@@ -1989,7 +2049,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             return ("Save dataset image", "Saves the dataset’s JPEG scan, a released derivative, not the original, to a folder you choose.")
         }
         if isPublishedJPEGExport(item) {
-            return ("Save published JPEG", "Saves the largest JPEG the museum publishes.")
+            return ("Save published JPEG", "Saves the museum’s published JPEG to a folder you choose.")
         }
         return ("Download original", "Saves the full-resolution original to a folder you choose.")
     }
@@ -2123,6 +2183,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             let label = uploader.isEmpty ? "Wallhaven" : "Wallhaven · uploaded by \(uploader)"
             return "\(label). Rights not stated; the original owner retains copyright. For personal use."
         }
+        // SAAM's own credit line already opens with the museum's name; don't repeat it.
+        if reference.provider == .saam {
+            return [reference.exportCredit, reference.licenseDescription].compactMap { $0 }.joined(separator: " · ")
+        }
         var fields = [reference.sourceDisplayName] + [reference.exportCredit, reference.licenseDescription].compactMap { $0 }
         if reference.provider == .nasa { fields.append("NASA does not endorse this use.") }
         if reference.provider == .locFreeToUse { fields.append(Self.locRightsNotice(for: reference)) }
@@ -2186,7 +2250,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             : publishedJPEG ? "Save Published JPEG" : "Download Original"
         panel.prompt = "Save"
         let lead = isDataset ? "Choose where to save the dataset’s JPEG scan. It is a released derivative, not the original or master."
-            : publishedJPEG ? "Choose where to save the largest JPEG the museum publishes." : "Choose where to save the full-resolution original."
+            : publishedJPEG ? "Choose where to save the museum’s published JPEG." : "Choose where to save the full-resolution original."
         panel.message = isLocal ? "Choose where to save an exact copy. The original file stays untouched."
             : [lead, credit].compactMap { $0 }.joined(separator: "\n")
         panel.nameFieldStringValue = name
@@ -2211,9 +2275,16 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private func presentExportFailure(_ error: Error, item: BrowserItem, sourceName: String) {
         let isLocal: Bool
         if case .local = item { isLocal = true } else { isLocal = false }
-        let title = isLocal ? "Could Not Save Copy" : "Could Not Download Original"
+        let title: String
+        if isLocal { title = "Could Not Save Copy" }
+        else if isPublishedJPEGExport(item) { title = "Could Not Save Published JPEG" }
+        else { title = "Could Not Download Original" }
         let message = friendlyMessage(for: error, source: sourceName)
-        showStatus("\(isLocal ? "Couldn’t save copy" : "Couldn’t download original"): \(message)", isError: true)
+        let status: String
+        if isLocal { status = "Couldn’t save copy" }
+        else if isPublishedJPEGExport(item) { status = "Couldn’t save published JPEG" }
+        else { status = "Couldn’t download original" }
+        showStatus("\(status): \(message)", isError: true)
         logger.error("Saving a copy failed: \(error.localizedDescription, privacy: .public)")
         guard let window else { return }
         let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = title; alert.informativeText = message
@@ -3363,6 +3434,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         [categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp].forEach { $0.isHidden = source != .wallhaven }
         [openverseLicensePopUp, openverseNoticeLabel].forEach { $0.isHidden = source != .openverse }
         cmaNoticeLabel.isHidden = source != .cma
+        weasylNoticeLabel.isHidden = source != .weasyl
         // Blank browsing lists open-access works with images; typed text searches all public records.
         cmaNoticeLabel.stringValue = state.cmaSearch.trimmedQuery.isEmpty
             ? "Open-access (CC0) works with images from the Cleveland Museum of Art."
@@ -3403,9 +3475,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         updatePendingSearch()
         guard let window else { return }
         if let level = creatorLevel {
-            // The header in the content names the creator; the toolbar keeps naming the source.
+            // The header in the content names the creator or posting account; the toolbar keeps naming the source.
             window.title = level.provider.displayName
-            window.subtitle = level.phase == .loaded ? (level.allOpenAccess ? "Open-access works" : "Works on record") : ""
+            window.subtitle = level.phase == .loaded
+                ? (level.isAccount ? "Recent posts from this account" : level.allOpenAccess ? "Open-access works" : "Works on record")
+                : ""
             return
         }
         let count = currentItems.count
@@ -3459,6 +3533,19 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         guard currentItems.isEmpty else { emptyStateView.isHidden = true; return }
         if let level = creatorLevel {
             let museum = level.provider.displayName
+            if level.isAccount {
+                switch level.phase {
+                case .loading:
+                    emptyStateView.show(symbolName: nil, title: "Loading recent posts from \(museum)…", message: "")
+                case .failed(let message):
+                    emptyStateView.show(symbolName: "exclamationmark.triangle", title: "Couldn’t load posts from \(museum).", message: message,
+                                        action: ("Retry", #selector(retryCreator(_:)), self))
+                case .loaded:
+                    emptyStateView.show(symbolName: "photo.on.rectangle",
+                                        title: "No other public posts in this sample.", message: "")
+                }
+                return
+            }
             switch level.phase {
             case .loading:
                 emptyStateView.show(symbolName: nil, title: "Loading open-access works from \(museum)…", message: "")
@@ -3504,6 +3591,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                     emptyStateView.show(symbolName: "magnifyingglass", title: "No Results",
                                         message: "No wide, large Wikimedia Commons JPEGs with this public-domain license matched on Openverse." + hidden)
                 }
+            } else if state.discoverProvider == .weasyl {
+                emptyStateView.show(symbolName: "magnifyingglass", title: "No Results",
+                                    message: "No Weasyl submission in the frontpage’s recent feed matched. Wallpier filters that feed to visual, general-audience submissions, listed as text only.")
             } else if state.discoverProvider.isCatalog {
                 if hasUnloadedResults {
                     emptyStateView.show(symbolName: "magnifyingglass", title: "No Verifiable Results Yet",
@@ -3564,6 +3654,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             moreByButton.title = "More by \(creator.name)"
             moreByButton.setAccessibilityLabel("More by \(creator.name)")
             moreByButton.toolTip = "Show works from \(selectedReference?.providerName ?? discoverName) credited to \(creator.name)"
+        } else if let account = pivotAccount {
+            // Honest framing: the pivot is the account's recent uploads, never a claim of authorship.
+            moreByButton.title = "More from \(account.name)"
+            moreByButton.setAccessibilityLabel("More from \(account.name)")
+            moreByButton.toolTip = "Show recent posts from “\(account.name)” on \(selectedReference?.providerName ?? discoverName)"
         }
         viewOnMuseumButton.isHidden = selectedReference?.isBrowseOnly != true
         if let reference = selectedReference, reference.isBrowseOnly {
@@ -3654,8 +3749,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         Openverse results are wide, large, non-mature Wikimedia Commons JPEGs reported as CC0 or public domain. Wallpier shows each \
         one's creator, source and reported license; Openverse doesn't verify licenses, so review the source page before reuse.
 
+        Weasyl is listed as text only: Wallpier reads the site's public frontpage feed and shows each eligible submission’s title, \
+        the account that uploaded it and a direct link to the submission, without any pictures. Only visual, general-audience \
+        submissions appear, and the feed is fetched once when you ask for it, never kept on disk or refreshed on its own.
+
         “More by” opens a creator’s works when the source identifies that creator. Click “Back to” or press Esc to return. \
-        Works labeled for browsing open on their source site. The preview shows available credit and rights information.
+        “More from” opens recent posts from a Flickr or Weasyl account. Works labeled for browsing open on their source site. The preview shows available credit and rights information.
 
         Select a wallpaper and press Space to preview it on your display’s shape; ← and → browse, Esc returns. \
         Set Wallpaper (Return) downloads only that original and applies it with the display and scaling shown beside it. \
@@ -3673,7 +3772,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         ← → — previous or next wallpaper (also ⌘[ and ⌘])
         Return — Set Wallpaper
         ⌘D — Add to or Remove from Favorites
-        ⇧⌘S — Download Original… (Save a Copy… for a local file); ⌘. cancels
+        ⇧⌘S — Download Original… (Save Published JPEG… for SAAM; Save a Copy… for a local file); ⌘. cancels
         F — focus mode in the preview; Esc brings the details back
         Esc — leave the preview or an artist's works
         ⌘F — search the current source
@@ -3764,6 +3863,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         menu.addItem(.separator())
         if let ref = selectedReference {
             if let creator = pivotCreator { add("More by \(creator.name)", #selector(showCreator(_:))); menu.addItem(.separator()) }
+            if let account = pivotAccount {
+                add("More from \(account.name)", #selector(showCreator(_:)))
+                menu.addItem(.separator())
+            }
             if creatorLevel != nil { add("Back to Gallery", #selector(closeCreator(_:))); menu.addItem(.separator()) }
             add(state.isFavorite(ref) ? "Remove from Favorites" : "Add to Favorites", #selector(toggleFavorite(_:)))
             let collections = NSMenuItem(title: "Add to Collection", action: nil, keyEquivalent: "")
@@ -3883,8 +3986,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             menuItem.title = isViewerVisible ? "Back to Gallery" : "Preview on Desktop"
             return isViewerVisible || (selectedItem != nil && selectedItem?.isBrowseOnly != true)
         case #selector(showCreator(_:)):
-            menuItem.title = pivotCreator.map { "More by \($0.name)" } ?? "More by Creator"
-            return pivotCreator != nil
+            if let creator = pivotCreator { menuItem.title = "More by \(creator.name)" }
+            else if let account = pivotAccount { menuItem.title = "More from \(account.name)" }
+            else { menuItem.title = "More by Creator" }
+            return pivotCreator != nil || pivotAccount != nil
         case #selector(closeCreator(_:)): return creatorLevel != nil
         case #selector(makeThumbnailsLarger(_:)): return thumbnailSizeIndex < GalleryLayout.thumbnailWidths.count - 1
         case #selector(makeThumbnailsSmaller(_:)): return thumbnailSizeIndex > 0
@@ -3978,6 +4083,28 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                                     .compactMap { $0 }.joined(separator: "\n"), style: .text)
                 return item
             case .settable?, nil: break
+            }
+            if ref.provider == .opengameart, ref.isBrowseOnly {
+                let lines: [String?] = [ref.displayTitle, ref.catalog?.credit, "Open on OpenGameArt"]
+                item.setCaption(lines.compactMap { $0 }.joined(separator: "\n"), style: .text)
+                return item
+            }
+            if ref.provider == .artic {
+                item.setCaption([ref.displayTitle, ref.catalog?.credit, ref.catalog?.dateText,
+                                 "Open on Art Institute of Chicago ↗"]
+                                .compactMap { $0 }.joined(separator: "\n"), style: .text)
+                return item
+            }
+            // Weasyl is a text catalogue: its card carries the title, the uploading account and the
+            // direct source URL, and no thumbnail is ever requested for it.
+            if ref.provider == .weasyl {
+                item.setCaption(WeasylCatalogAdapter.cardText(for: ref), style: .text)
+                return item
+            }
+            // Flickr rows are the feed's own sample as source-linked text: no image is ever fetched.
+            if let card = ref.flickrCardText {
+                item.setCaption(card, style: .text)
+                return item
             }
             guard let url = ref.galleryThumbnailURL(large: pixels > 340) else { item.setThumbnail(nil); return item }
             remoteThumbnailProvider.requestThumbnail(for: url, maximumPixelSize: maximumPixelSize) { [weak item] image in

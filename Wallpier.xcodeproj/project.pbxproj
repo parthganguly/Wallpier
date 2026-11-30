@@ -49,10 +49,21 @@
 		B2AE916D3041EC41004BF2F2 /* WallpierUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE916C3041EC41004BF2F2 /* WallpierUITests.swift */; };
 		B2AE916F3041EC41004BF2F2 /* WallpierUITestsLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE916E3041EC41004BF2F2 /* WallpierUITestsLaunchTests.swift */; };
 		18CC00C3C22AC4B7BEAC6632 /* EndlessSkyCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A854246FC2A76F74F26BC089 /* EndlessSkyCatalogAdapter.swift */; };
+		7F2EBF4FFA05F16435DF2E11 /* FlickrFeedAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E03519A869EB97AC97A0184C /* FlickrFeedAdapter.swift */; };
 		754F0604C2E5CC8AB616D47A /* NGACatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D4C4B44A0C9F03AE01E36F6 /* NGACatalogAdapter.swift */; };
+		1778AEEFEE72F3774ABF58FC /* SAAMCatalog.jsonz in Resources */ = {isa = PBXBuildFile; fileRef = EBB36A2FE407726C2F99D86D /* SAAMCatalog.jsonz */; };
+		8C3ECE8CE03AA85F19E3DBE9 /* artic-corpus.json.deflate in Resources */ = {isa = PBXBuildFile; fileRef = 6A04FC7644F1F287931BD047 /* artic-corpus.json.deflate */; };
 		D44DE77F5ADA1A59871AAC82 /* nga-corpus.json.deflate in Resources */ = {isa = PBXBuildFile; fileRef = B648D9384B80112031420217 /* nga-corpus.json.deflate */; };
+		301BAB2F4D1D2295F8E38813 /* SAAMCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5BC313C88B61979015E57E1 /* SAAMCatalog.swift */; };
+		9AA0DDAD8E1C64E1020DA03C /* SAAMCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E86046405A58063C639AF80D /* SAAMCatalogAdapter.swift */; };
+		EFBAF48CD1ADDD798D2DA898 /* ArticCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58EBF21CD3E04AF94BE55181 /* ArticCatalogAdapter.swift */; };
+		BFAD37DADE61FE4157650694 /* TysonTanCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54B8FC866889DE16997BE6E8 /* TysonTanCatalogAdapter.swift */; };
+		790DC539AC5EF1D9DC941B32 /* WeasylCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 382DBBC2B803DCE3EBCED3CD /* WeasylCatalogAdapter.swift */; };
 		543987EF0AA6185FF18F7EFC /* EndlessSkyFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E27D2CC81CD3AE54C6D437A /* EndlessSkyFixtures.swift */; };
 		23956F67A3F5DB1FCCCB71A9 /* EndlessSkyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20572C35C3B2B29F1982B8A /* EndlessSkyTests.swift */; };
+		D45A75EB9A3C118AF9F4531A /* SAAMCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C1DE3671A3CCBFEC31B790E /* SAAMCatalogTests.swift */; };
+		7EA8B90A0B34DC80D2A94EAC /* TysonTanCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CB52D2883FCF19664A3E282 /* TysonTanCatalogTests.swift */; };
+		8375D3874938DAD2CC38F406 /* WeasylCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DECDE9F9EC97CCC9CFC41B4B /* WeasylCatalogTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -120,10 +131,21 @@
 		B2AE916C3041EC41004BF2F2 /* WallpierUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpierUITests.swift; sourceTree = "<group>"; };
 		B2AE916E3041EC41004BF2F2 /* WallpierUITestsLaunchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpierUITestsLaunchTests.swift; sourceTree = "<group>"; };
 		A854246FC2A76F74F26BC089 /* EndlessSkyCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EndlessSkyCatalogAdapter.swift"; sourceTree = "<group>"; };
+		E03519A869EB97AC97A0184C /* FlickrFeedAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FlickrFeedAdapter.swift"; sourceTree = "<group>"; };
 		2D4C4B44A0C9F03AE01E36F6 /* NGACatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NGACatalogAdapter.swift"; sourceTree = "<group>"; };
+		EBB36A2FE407726C2F99D86D /* SAAMCatalog.jsonz */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Resources/SAAMCatalog.jsonz"; sourceTree = "<group>"; };
+		6A04FC7644F1F287931BD047 /* artic-corpus.json.deflate */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Resources/artic-corpus.json.deflate"; sourceTree = "<group>"; };
 		B648D9384B80112031420217 /* nga-corpus.json.deflate */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Resources/nga-corpus.json.deflate"; sourceTree = "<group>"; };
+		B5BC313C88B61979015E57E1 /* SAAMCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SAAMCatalog.swift"; sourceTree = "<group>"; };
+		E86046405A58063C639AF80D /* SAAMCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SAAMCatalogAdapter.swift"; sourceTree = "<group>"; };
+		58EBF21CD3E04AF94BE55181 /* ArticCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ArticCatalogAdapter.swift"; sourceTree = "<group>"; };
+		54B8FC866889DE16997BE6E8 /* TysonTanCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TysonTanCatalogAdapter.swift"; sourceTree = "<group>"; };
+		382DBBC2B803DCE3EBCED3CD /* WeasylCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WeasylCatalogAdapter.swift"; sourceTree = "<group>"; };
 		5E27D2CC81CD3AE54C6D437A /* EndlessSkyFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EndlessSkyFixtures.swift"; sourceTree = "<group>"; };
 		E20572C35C3B2B29F1982B8A /* EndlessSkyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EndlessSkyTests.swift"; sourceTree = "<group>"; };
+		3C1DE3671A3CCBFEC31B790E /* SAAMCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SAAMCatalogTests.swift"; sourceTree = "<group>"; };
+		6CB52D2883FCF19664A3E282 /* TysonTanCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TysonTanCatalogTests.swift"; sourceTree = "<group>"; };
+		DECDE9F9EC97CCC9CFC41B4B /* WeasylCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WeasylCatalogTests.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -174,6 +196,17 @@
 		B2AE914F3041EC3C004BF2F2 /* Wallpier */ = {
 			isa = PBXGroup;
 			children = (
+				382DBBC2B803DCE3EBCED3CD /* WeasylCatalogAdapter.swift */,
+				54B8FC866889DE16997BE6E8 /* TysonTanCatalogAdapter.swift */,
+				E86046405A58063C639AF80D /* SAAMCatalogAdapter.swift */,
+				58EBF21CD3E04AF94BE55181 /* ArticCatalogAdapter.swift */,
+				B5BC313C88B61979015E57E1 /* SAAMCatalog.swift */,
+				B648D9384B80112031420217 /* nga-corpus.json.deflate */,
+				EBB36A2FE407726C2F99D86D /* SAAMCatalog.jsonz */,
+				6A04FC7644F1F287931BD047 /* artic-corpus.json.deflate */,
+				2D4C4B44A0C9F03AE01E36F6 /* NGACatalogAdapter.swift */,
+				E03519A869EB97AC97A0184C /* FlickrFeedAdapter.swift */,
+				A854246FC2A76F74F26BC089 /* EndlessSkyCatalogAdapter.swift */,
 				B2AE91503041EC3C004BF2F2 /* AppDelegate.swift */,
 				B2AE91523041EC3C004BF2F2 /* MainWindowController.swift */,
 				B2AE91813041EC41004BF2F2 /* WallpaperService.swift */,
@@ -206,9 +239,6 @@
 				B2AE91973041EC41004BF2F2 /* RemoteThumbnailProvider.swift */,
 				B2AE91543041EC40004BF2F2 /* Assets.xcassets */,
 				B2AE91563041EC40004BF2F2 /* Wallpier.entitlements */,
-				B648D9384B80112031420217 /* nga-corpus.json.deflate */,
-				2D4C4B44A0C9F03AE01E36F6 /* NGACatalogAdapter.swift */,
-				A854246FC2A76F74F26BC089 /* EndlessSkyCatalogAdapter.swift */,
 			);
 			path = Wallpier;
 			sourceTree = "<group>";
@@ -216,13 +246,16 @@
 		B2AE91613041EC41004BF2F2 /* WallpierTests */ = {
 			isa = PBXGroup;
 			children = (
+				DECDE9F9EC97CCC9CFC41B4B /* WeasylCatalogTests.swift */,
+				6CB52D2883FCF19664A3E282 /* TysonTanCatalogTests.swift */,
+				3C1DE3671A3CCBFEC31B790E /* SAAMCatalogTests.swift */,
+				E20572C35C3B2B29F1982B8A /* EndlessSkyTests.swift */,
+				5E27D2CC81CD3AE54C6D437A /* EndlessSkyFixtures.swift */,
 				B7721100FAB0000000000017 /* CatalogTests.swift */,
 				B7721100FAB0000000000AB /* OpenGameArtTests.swift */,
 				B7721100FAB0000000000018 /* LOCCatalogTests.swift */,
 				B2AE91623041EC41004BF2F2 /* WallpierTests.swift */,
 				B2AE919C3041EC41004BF2F2 /* Fixtures */,
-				E20572C35C3B2B29F1982B8A /* EndlessSkyTests.swift */,
-				5E27D2CC81CD3AE54C6D437A /* EndlessSkyFixtures.swift */,
 			);
 			path = WallpierTests;
 			sourceTree = "<group>";
@@ -351,8 +384,10 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B2AE91553041EC40004BF2F2 /* Assets.xcassets in Resources */,
 				D44DE77F5ADA1A59871AAC82 /* nga-corpus.json.deflate in Resources */,
+				1778AEEFEE72F3774ABF58FC /* SAAMCatalog.jsonz in Resources */,
+				8C3ECE8CE03AA85F19E3DBE9 /* artic-corpus.json.deflate in Resources */,
+				B2AE91553041EC40004BF2F2 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -381,6 +416,14 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				790DC539AC5EF1D9DC941B32 /* WeasylCatalogAdapter.swift in Sources */,
+				BFAD37DADE61FE4157650694 /* TysonTanCatalogAdapter.swift in Sources */,
+				9AA0DDAD8E1C64E1020DA03C /* SAAMCatalogAdapter.swift in Sources */,
+				EFBAF48CD1ADDD798D2DA898 /* ArticCatalogAdapter.swift in Sources */,
+				301BAB2F4D1D2295F8E38813 /* SAAMCatalog.swift in Sources */,
+				754F0604C2E5CC8AB616D47A /* NGACatalogAdapter.swift in Sources */,
+				7F2EBF4FFA05F16435DF2E11 /* FlickrFeedAdapter.swift in Sources */,
+				18CC00C3C22AC4B7BEAC6632 /* EndlessSkyCatalogAdapter.swift in Sources */,
 				B2AE91513041EC3C004BF2F2 /* AppDelegate.swift in Sources */,
 				B2AE91533041EC3C004BF2F2 /* MainWindowController.swift in Sources */,
 				B2AE91803041EC41004BF2F2 /* WallpaperService.swift in Sources */,
@@ -411,8 +454,6 @@
 				C4AE91B03041EC41004BF2F2 /* DisplayText.swift in Sources */,
 				B2AE91943041EC41004BF2F2 /* RemoteWallpaperCache.swift in Sources */,
 				B2AE91963041EC41004BF2F2 /* RemoteThumbnailProvider.swift in Sources */,
-				754F0604C2E5CC8AB616D47A /* NGACatalogAdapter.swift in Sources */,
-				18CC00C3C22AC4B7BEAC6632 /* EndlessSkyCatalogAdapter.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -420,12 +461,15 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				8375D3874938DAD2CC38F406 /* WeasylCatalogTests.swift in Sources */,
+				7EA8B90A0B34DC80D2A94EAC /* TysonTanCatalogTests.swift in Sources */,
+				D45A75EB9A3C118AF9F4531A /* SAAMCatalogTests.swift in Sources */,
+				23956F67A3F5DB1FCCCB71A9 /* EndlessSkyTests.swift in Sources */,
+				543987EF0AA6185FF18F7EFC /* EndlessSkyFixtures.swift in Sources */,
 				B7721100FAAA000000000017 /* CatalogTests.swift in Sources */,
 				B7721100FAAA0000000000AB /* OpenGameArtTests.swift in Sources */,
 				B7721100FAAA000000000018 /* LOCCatalogTests.swift in Sources */,
 				B2AE91633041EC41004BF2F2 /* WallpierTests.swift in Sources */,
-				23956F67A3F5DB1FCCCB71A9 /* EndlessSkyTests.swift in Sources */,
-				543987EF0AA6185FF18F7EFC /* EndlessSkyFixtures.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

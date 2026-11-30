@@ -1153,11 +1153,7 @@ extension WallpierTests {
         func row(_ title: String) -> SidebarNode? { sidebar.rows.first { $0.title == title } }
         XCTAssertEqual(sidebar.rows.map(\.title), [
             "Library", "Favorites", "Folder", "Collections", "Evening Light", "Quiet Mornings",
-            "Museums & Archives", "Cleveland Museum of Art", "The Met", "Wellcome Collection", "Rijksmuseum",
-            "LoC Free to Use and Reuse",
-            "Photography & Space", "Openverse", "iNaturalist", "NASA Images",
-            "Wallpapers & Digital", "Wallhaven", "KDE Plasma", "Pepper&Carrot", "Artist Portfolios", "OpenGameArt"
-        ])
+        ] + SourceNavigation.groups.flatMap { [$0.title] + $0.providers.map(\.displayName) })
         XCTAssertEqual(row("Favorites")?.count, 6)
         XCTAssertEqual(row("Evening Light")?.count, 5)
         XCTAssertEqual(sidebar.selectedItem, .favorites)
@@ -4168,7 +4164,7 @@ extension WallpierTests {
         XCTAssertEqual(Array(rows[first...]), SourceNavigation.groups.flatMap { [$0.title] + $0.providers.map(\.displayName) })
         // Websites: labelled external, each an exact https URL handed to the injectable opener, no fetch.
         let sites = try XCTUnwrap(view.item(withTitle: "Browse Art Websites")?.submenu)
-        XCTAssertEqual(sites.items.map(\.title), ["Community", "Specialist", "Institutions"])
+        XCTAssertEqual(sites.items.map(\.title), SourceNavigation.websiteGroups.map(\.title))
         var opened: [URL] = []
         h.controller.urlOpenerForTesting = { opened.append($0) }
         let items = sites.items.flatMap { $0.submenu?.items ?? [] }

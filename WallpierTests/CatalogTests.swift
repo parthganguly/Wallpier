@@ -358,6 +358,301 @@ extension WallpierTests {
         } catch { XCTAssertEqual(error as? RemoteProviderError, .catalogOriginalIneligible) }
     }
 
+    // MARK: Flickr tagged feeds
+
+    /// A small Atom sample in the exact shape of Flickr's documented public feeds, as captured in the
+    /// reviewed receipts for `photos_public.gne?tags=digitalart&format=atom` and `tags=illustration`.
+    private func flickrFeed(tag: String, entries: [String]) -> String {
+        """
+        <?xml version="1.0" encoding="utf-8" standalone="yes"?>
+        <feed xmlns="http://www.w3.org/2005/Atom"
+              xmlns:dc="http://purl.org/dc/elements/1.1/"
+              xmlns:flickr="urn:flickr:user"
+              xmlns:media="http://search.yahoo.com/mrss/">
+          <title>Recent Uploads tagged \(tag)</title>
+          <link rel="self" href="http://www.flickr.com/services/feeds/photos_public.gne?tags=\(tag)&amp;format=atom" />
+          <link rel="alternate" type="text/html" href="https://www.flickr.com/photos/tags/\(tag)/"/>
+          <id>tag:flickr.com,2005:/photos/public/tagged/all/\(tag)</id>
+          <icon>https://combo.staticflickr.com/pw/images/buddyicon.gif</icon>
+          <subtitle></subtitle>
+          <updated>2026-11-30T10:19:17Z</updated>
+          <generator uri="https://www.flickr.com/">Flickr</generator>
+          \(entries.joined())
+        </feed>
+        """
+    }
+
+    /// One feed entry with the fields the receipts show, plus the embeds Wallpier must ignore.
+    private func flickrEntry(id: Int, slug: String = "193589205@N06", title: String = "Double Trouble",
+                             author: String = "Cha Moonglow ✧ Moon Dust ☾ Owner", nsid: String? = "193589205@N06",
+                             tagID: String? = nil, alternates: [String]? = nil) -> String {
+        let page = alternates?.joined(separator: "\n")
+            ?? "<link rel=\"alternate\" type=\"text/html\" href=\"https://www.flickr.com/photos/\(slug)/\(id)/\"/>"
+        return """
+            <entry>
+                <title>\(title)</title>
+                \(page)
+                <id>\(tagID ?? "tag:flickr.com,2005:/photo/\(id)")</id>
+                <published>2026-11-30T10:19:17Z</published>
+                <flickr:date_taken>2026-11-30T11:05:18-08:00</flickr:date_taken>
+                <content type="html">&lt;p&gt;&lt;img src=&quot;https://live.staticflickr.com/65535/\(id)_d6302ee085_m.jpg&quot; /&gt;&lt;/p&gt;</content>
+                <author>
+                  <name>\(author)</name>
+                  <uri>https://www.flickr.com/people/\(slug)/</uri>
+                  \(nsid.map { "<flickr:nsid>\($0)</flickr:nsid>" } ?? "")
+                  <flickr:buddyicon>https://farm66.staticflickr.com/65535/buddyicons/\(id).jpg</flickr:buddyicon>
+                </author>
+                <link rel="enclosure" type="image/jpeg" href="https://live.staticflickr.com/65535/\(id)_d6302ee085_b.jpg" />
+                <media:thumbnail url="https://live.staticflickr.com/65535/\(id)_d6302ee085_m.jpg" />
+                <category term="digitalart" scheme="https://www.flickr.com/photos/tags/" />
+            </entry>
+            """
+    }
+
+    func testCatalogFlickrFeedSampleParsesTitlePageAuthorAndTagBinding() async throws {
+        let feed = flickrFeed(tag: "digitalart", entries: [
+            flickrEntry(id: 5_568_065_5187), flickrEntry(id: 5_568_065_5188, slug: "loanaibarramazari",
+                                                         title: "Salt &amp; Pepper", author: "Loana Ibarra", nsid: "39251582@N03")
+        ])
+        let parsed = try FlickrFeedAdapter.parse(Data(feed.utf8))
+        XCTAssertEqual(parsed.dropped, 0)
+        let entry = try XCTUnwrap(parsed.entries.first)
+        XCTAssertEqual(entry.title, "Double Trouble")
+        XCTAssertEqual(entry.photoID, "55680655187")
+        XCTAssertEqual(entry.photoPage.absoluteString, "https://www.flickr.com/photos/193589205@N06/55680655187/")
+        XCTAssertEqual(entry.authorName, "Cha Moonglow ✧ Moon Dust ☾ Owner")
+        XCTAssertEqual(entry.authorNSID, "193589205@N06")
+
+        let adapter = FlickrFeedAdapter()
+        let client = CountingClient(body: Data(feed.utf8))
+        let transport = CatalogTransport(hosts: adapter.hosts, client: client)
+        let page = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: transport)
+        XCTAssertEqual(page.currentPage, 1); XCTAssertEqual(page.lastPage, 2)
+        let reference = try XCTUnwrap(page.wallpapers.first)
+        XCTAssertEqual(reference.providerIdentifier, "flickr")
+        XCTAssertEqual(reference.wallpaperID, "55680655187")
+        XCTAssertEqual(reference.sourcePageURL, entry.photoPage)
+        XCTAssertEqual(reference.tags, ["digitalart"])
+        XCTAssertEqual(reference.catalog?.creator, CatalogCreator(id: "193589205@N06", name: "Cha Moonglow ✧ Moon Dust ☾ Owner"))
+        XCTAssertEqual(reference.displayTitle, "Double Trouble")
+        XCTAssertEqual(page.wallpapers.last?.displayTitle, "Salt & Pepper")
+        // The uploader is a credit, never the artist: no creator is displayed and no "by …" credit is formed.
+        XCTAssertNil(reference.displayCreator)
+        XCTAssertNil(reference.displayCredit)
+        // The card carries the feed's own tag page name, the exact source link, and the required notice.
+        let card = try XCTUnwrap(reference.flickrCardText)
+        XCTAssertTrue(card.contains("Uploaded by Cha Moonglow ✧ Moon Dust ☾ Owner"))
+        XCTAssertTrue(card.contains("Recent uploads tagged digitalart"))
+        XCTAssertTrue(card.contains("View on Flickr ↗"))
+        XCTAssertTrue(card.contains(FlickrFeedAdapter.attributionNotice))
+        // Page 2 is the illustration feed; a third page does not exist.
+        let second = try await adapter.search(CatalogSearchOptions(query: ""), page: 2, transport: transport)
+        XCTAssertEqual(second.wallpapers.first?.tags, ["illustration"])
+        do {
+            _ = try await adapter.search(CatalogSearchOptions(query: ""), page: 3, transport: transport)
+            XCTFail("a third page cannot exist")
+        } catch { XCTAssertEqual(error as? RemoteProviderError, .invalidData) }
+    }
+
+    func testCatalogFlickrRejectsUnverifiedEntriesAndNeverStoresMedia() throws {
+        func dropped(_ entry: String) throws -> Bool {
+            let feed = flickrFeed(tag: "digitalart", entries: [entry, flickrEntry(id: 42)])
+            let parsed = try FlickrFeedAdapter.parse(Data(feed.utf8))
+            return parsed.dropped == 1 && parsed.entries.count == 1 && parsed.entries.first?.photoID == "42"
+        }
+        let page = "https://www.flickr.com/photos/193589205@N06/55680655187/"
+        XCTAssertTrue(try dropped(flickrEntry(id: 5_568_065_5187, tagID: "tag:flickr.com,2005:/photo/999")))     // Unbound identity
+        XCTAssertTrue(try dropped(flickrEntry(id: 5_568_065_5187, alternates: [page.replacingOccurrences(of: "https", with: "http")])))
+        XCTAssertTrue(try dropped(flickrEntry(id: 5_568_065_5187, alternates: [page.replacingOccurrences(of: "/", with: "", options: [], range: page.range(of: "55680655187/"))])))
+        XCTAssertTrue(try dropped(flickrEntry(id: 5_568_065_5187, alternates: ["https://www.example.com/photos/193589205@N06/55680655187/"])))
+        XCTAssertTrue(try dropped(flickrEntry(id: 5_568_065_5187, alternates: [page + "?utm=1"])))
+        XCTAssertTrue(try dropped(flickrEntry(id: 5_568_065_5187, alternates: ["https://www.flickr.com/photos/193589205@N06/055680655187/"])))
+        XCTAssertTrue(try dropped(flickrEntry(id: 5_568_065_5187, alternates: [page, page])))                    // Two claims, none exact
+        XCTAssertTrue(try dropped(flickrEntry(id: 5_568_065_5187, author: " ")))                                 // Blank uploader
+        XCTAssertTrue(try dropped(flickrEntry(id: 5_568_065_5187, nsid: nil)))                                  // Unbound account
+        XCTAssertTrue(try dropped(flickrEntry(id: 5_568_065_5187, title: "  ")))                                // Blank title
+
+        let feed = flickrFeed(tag: "digitalart", entries: [flickrEntry(id: 5_568_065_5187)])
+        let adapter = FlickrFeedAdapter()
+        let parsed = try FlickrFeedAdapter.parse(Data(feed.utf8))
+        let reference = try XCTUnwrap(parsed.entries.first.map { adapter.card(for: $0, tag: "digitalart") })
+        for url in [reference.originalURL, reference.previewURL, reference.thumbnailURL] {
+            XCTAssertEqual(url, reference.sourcePageURL)                                                     // Only the page is stored
+            XCTAssertFalse(url.absoluteString.contains("staticflickr"))
+        }
+        let enclosure = try XCTUnwrap(URL(string: "https://live.staticflickr.com/65535/55680655187_d6302ee085_b.jpg"))
+        XCTAssertFalse(adapter.allowsMedia(enclosure, id: reference.wallpaperID, original: true))
+        XCTAssertFalse(adapter.allowsMedia(enclosure, id: reference.wallpaperID, original: false))
+        XCTAssertNil(reference.galleryThumbnailURL(large: true))
+        XCTAssertNil(reference.galleryThumbnailURL(large: false))
+        // The exact page the feed reported is the only page allowed.
+        XCTAssertTrue(adapter.allowsPage(reference.sourcePageURL, id: reference.wallpaperID))
+        XCTAssertFalse(adapter.allowsPage(reference.sourcePageURL.appendingPathComponent("extra"), id: reference.wallpaperID))
+        XCTAssertFalse(adapter.allowsPage(try XCTUnwrap(URL(string: page + "?x=1")), id: reference.wallpaperID))
+        XCTAssertFalse(adapter.allowsPage(reference.sourcePageURL, id: "55680655188"))
+    }
+
+    func testCatalogFlickrFiltersSampleLocallyAndCapsThirtyPhotosPerPage() async throws {
+        let entries = (1...35).map { flickrEntry(id: 5_568_000_0000 + $0, title: "Photo \($0)", author: "Maker \($0 % 7)", nsid: "\($0 % 7)@N06") }
+        let adapter = FlickrFeedAdapter()
+        let client = CountingClient(body: Data(flickrFeed(tag: "digitalart", entries: entries).utf8))
+        let transport = CatalogTransport(hosts: adapter.hosts, client: client)
+        // Flickr's terms allow at most 30 user photos per page; the rest of the sample stays hidden.
+        let page = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: transport)
+        XCTAssertEqual(page.wallpapers.count, FlickrFeedAdapter.maximumPhotosPerPage)
+        XCTAssertEqual(page.hiddenCount, 5)
+        XCTAssertEqual(Set(page.wallpapers.map(\.identityKey)).count, page.wallpapers.count)
+        XCTAssertEqual(client.requests.count, 1)
+        // The user's text filters the already-returned sample on this Mac; Flickr is never asked again.
+        let filtered = try await adapter.search(CatalogSearchOptions(query: "photo 3"), page: 1, transport: transport)
+        XCTAssertEqual(client.requests.count, 1)
+        XCTAssertEqual(filtered.wallpapers.map(\.displayTitle),
+                       ["Photo 3", "Photo 30", "Photo 31", "Photo 32", "Photo 33", "Photo 34", "Photo 35"])
+        let byMaker = try await adapter.search(CatalogSearchOptions(query: "", creator: CatalogCreator(id: "2@N06", name: "Maker 2")),
+                                               page: 1, transport: transport)
+        XCTAssertEqual(client.requests.count, 1)
+        XCTAssertEqual(byMaker.wallpapers.count, 5)
+        XCTAssertTrue(byMaker.wallpapers.allSatisfy { $0.catalog?.creator?.id == "2@N06" })
+        let unmatched = try await adapter.search(CatalogSearchOptions(query: "nothing matches this"), page: 1, transport: transport)
+        XCTAssertTrue(unmatched.wallpapers.isEmpty)
+    }
+
+    func testCatalogFlickrBoundsFeedBytesAndExpiresTheReloadWindow() async throws {
+        XCTAssertThrowsError(try FlickrFeedAdapter.parse(Data(count: Int(FlickrFeedAdapter.maximumFeedBytes) + 1)))
+        XCTAssertThrowsError(try FlickrFeedAdapter.parse(Data("<html><body>blocked</body></html>".utf8)))
+        let feed = Data(flickrFeed(tag: "digitalart", entries: [flickrEntry(id: 42)]).utf8)
+        let clock = Clock()
+        let adapter = FlickrFeedAdapter(now: { clock.date })
+        let client = CountingClient(body: feed)
+        let transport = CatalogTransport(hosts: adapter.hosts, client: client)
+        _ = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: transport)
+        _ = try await adapter.search(CatalogSearchOptions(query: "Photo"), page: 1, transport: transport)
+        XCTAssertEqual(client.requests.count, 1)                        // The same window serves every filter change.
+        clock.date = clock.date.addingTimeInterval(FlickrFeedAdapter.reloadWindow + 1)
+        _ = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: transport)
+        XCTAssertEqual(client.requests.count, 2)                        // Past 24 hours the feed is read again.
+        // A fresh instance starts from an empty window: nothing about the feed was persisted anywhere.
+        _ = try await FlickrFeedAdapter().search(CatalogSearchOptions(query: ""), page: 1,
+                                                 transport: CatalogTransport(hosts: adapter.hosts, client: client))
+        XCTAssertEqual(client.requests.count, 3)
+    }
+
+    func testCatalogFlickrBrowseOnlyStaysTextOnly() async throws {
+        let feed = Data(flickrFeed(tag: "digitalart", entries: [flickrEntry(id: 5_568_065_5187)]).utf8)
+        let adapter = FlickrFeedAdapter()
+        let client = CountingClient(body: feed)
+        let library = CatalogLibrary(client: client)
+        let page = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: CatalogTransport(hosts: adapter.hosts, client: client))
+        let reference = try XCTUnwrap(page.wallpapers.first)
+        XCTAssertEqual(reference.useRestriction, .catalogBrowseOnly)
+        XCTAssertTrue(reference.isBrowseOnly)
+        XCTAssertTrue(reference.blocksUse)
+        XCTAssertNil(reference.remotePreview)
+        XCTAssertNil(reference.exportCredit)
+        XCTAssertEqual(CatalogLibrary.sourcePage(for: reference), reference.sourcePageURL)
+        // Setting or downloading is refused before any additional request can be made.
+        let beforeDownload = client.requests.count
+        do { _ = try await library.downloadOriginal(for: reference); XCTFail("a text card must never download") }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .catalogOriginalIneligible) }
+        XCTAssertEqual(client.requests.count, beforeDownload)
+        XCTAssertFalse(CatalogLibrary.canUse(reference))
+    }
+
+    func testCatalogFlickrAccountFeedShowsOnlyTheExactAccountAsPostingCards() async throws {
+        // In the shape of the reviewed receipt for `photos_public.gne?id=193589205@N06&tags=digitalart,illustration&tagmode=any&format=atom`.
+        let feed = flickrFeed(tag: "digitalart", entries: [
+            flickrEntry(id: 5_568_065_5187),
+            flickrEntry(id: 5_568_065_5188, slug: "loanaibarramazari", title: "Salt &amp; Pepper", author: "Loana Ibarra", nsid: "39251582@N03"),
+            flickrEntry(id: 5_568_065_5189, nsid: nil),
+        ])
+        let account = CatalogCreator(id: "193589205@N06", name: "Cha Moonglow")
+        let adapter = FlickrFeedAdapter()
+        let client = CountingClient(body: Data(feed.utf8))
+        let transport = CatalogTransport(hosts: adapter.hosts, client: client)
+
+        let page = try await adapter.search(CatalogSearchOptions(query: "", account: account), page: 1, transport: transport)
+        // One fetched response is the whole sample: one page, no pagination, no invented total.
+        XCTAssertEqual(page.currentPage, 1)
+        XCTAssertEqual(page.lastPage, 1)
+        XCTAssertFalse(page.hasMorePages)
+        XCTAssertEqual(page.total, page.wallpapers.count)
+        do {
+            _ = try await adapter.search(CatalogSearchOptions(query: "", account: account), page: 2, transport: transport)
+            XCTFail("an account feed has no second page")
+        } catch { XCTAssertEqual(error as? RemoteProviderError, .invalidData) }
+        XCTAssertEqual(client.requests.count, 1, "the refused second page never reaches the network")
+        // The request is the documented account feed, pinned to the exact NSID.
+        XCTAssertEqual(client.requests.first?.absoluteString,
+                       "https://www.flickr.com/services/feeds/photos_public.gne?id=193589205@N06&tags=digitalart,illustration&tagmode=any&format=atom")
+        // A returned account mismatch is refused, never shown.
+        XCTAssertEqual(page.wallpapers.map(\.wallpaperID), ["55680655187"])
+        XCTAssertEqual(page.hiddenCount, 2, "the other account's entry and the unbound one stay hidden")
+        let reference = try XCTUnwrap(page.wallpapers.first)
+        XCTAssertEqual(reference.providerIdentifier, "flickr")
+        XCTAssertEqual(reference.sourcePageURL.absoluteString, "https://www.flickr.com/photos/193589205@N06/55680655187/")
+        // The exact account identity travels with the row, in the account role — never as the artist.
+        XCTAssertEqual(reference.catalog?.account, CatalogCreator(id: "193589205@N06", name: "Cha Moonglow ✧ Moon Dust ☾ Owner"))
+        XCTAssertNil(reference.catalog?.creator)
+        XCTAssertNil(reference.displayCreator)
+        XCTAssertNil(reference.displayCredit)
+        XCTAssertNil(reference.exportCredit)
+        XCTAssertTrue(reference.isBrowseOnly)
+        XCTAssertEqual(reference.useRestriction, .catalogBrowseOnly)
+        // The card names the account sample, and never a tag feed.
+        let card = try XCTUnwrap(reference.flickrCardText)
+        XCTAssertTrue(card.contains("Uploaded by Cha Moonglow ✧ Moon Dust ☾ Owner"))
+        XCTAssertTrue(card.contains("Recent uploads from this account’s feed"))
+        XCTAssertFalse(card.lowercased().contains("tagged"))
+        XCTAssertTrue(card.contains("View on Flickr ↗"))
+        XCTAssertTrue(card.contains(FlickrFeedAdapter.attributionNotice))
+        // Text-only: no media is ever requested, and the exact page is the only link allowed.
+        XCTAssertFalse(adapter.allowsMedia(reference.sourcePageURL, id: reference.wallpaperID, original: true))
+        XCTAssertFalse(adapter.allowsMedia(reference.sourcePageURL, id: reference.wallpaperID, original: false))
+        XCTAssertNil(reference.galleryThumbnailURL(large: true))
+        XCTAssertNil(reference.galleryThumbnailURL(large: false))
+        XCTAssertTrue(adapter.allowsPage(reference.sourcePageURL, id: reference.wallpaperID))
+        // Refresh re-derives the row from a fresh fetch of the same account feed, still the exact account.
+        let refreshed = try await adapter.refresh(reference, transport: CatalogTransport(hosts: adapter.hosts, client: CountingClient(body: Data(feed.utf8))))
+        XCTAssertEqual(refreshed, reference)
+    }
+
+    func testCatalogFlickrAccountDeniesUnsafeIdentifiersAndKeepsTheOldTextFeeds() async throws {
+        let adapter = FlickrFeedAdapter()
+        let client = CountingClient(body: Data(flickrFeed(tag: "digitalart", entries: [flickrEntry(id: 5_568_065_5187)]).utf8))
+        let transport = CatalogTransport(hosts: adapter.hosts, client: client)
+        for unsafe in ["", "   ", "193589205", "@N06", "193589205@", "a@b@c", "1 9@N06", "<script>@", "193589205@N0́",
+                       "193589205@N06 ", String(repeating: "9", count: 33) + "@N06", "193589205@" + String(repeating: "N", count: 17)] {
+            do {
+                _ = try await adapter.search(CatalogSearchOptions(query: "", account: CatalogCreator(id: unsafe, name: "x")),
+                                             page: 1, transport: transport)
+                XCTFail("an unsafe account identity must be denied: \(unsafe)")
+            } catch { XCTAssertEqual(error as? RemoteProviderError, .invalidData) }
+        }
+        XCTAssertEqual(client.requests.count, 0, "an unsafe identity never reaches the network")
+        // The old tagged text feeds behave exactly as before: two pages, tag-labeled cards, no third page.
+        let first = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: transport)
+        XCTAssertEqual(first.lastPage, 2)
+        XCTAssertEqual(first.wallpapers.first?.tags, ["digitalart"])
+        XCTAssertEqual(first.wallpapers.first?.catalog?.creator?.id, "193589205@N06")
+        XCTAssertTrue(try XCTUnwrap(first.wallpapers.first?.flickrCardText).contains("Recent uploads tagged digitalart"))
+        do {
+            _ = try await adapter.search(CatalogSearchOptions(query: ""), page: 3, transport: transport)
+            XCTFail("a third page cannot exist")
+        } catch { XCTAssertEqual(error as? RemoteProviderError, .invalidData) }
+    }
+
+    /// The account role is optional, so references saved by older builds still decode.
+    func testCatalogRecordAccountRoleDecodesOldSavedData() throws {
+        let old = try JSONDecoder().decode(CatalogRecord.self,
+                                           from: Data(#"{"creator":{"id":"2103429","name":"Maker"},"browseOnly":true}"#.utf8))
+        XCTAssertNil(old.account)
+        XCTAssertEqual(old.creator?.id, "2103429")
+        let account = CatalogRecord(account: CatalogCreator(id: "scardonia", name: "Scardonia"), browseOnly: true)
+        let round = try JSONDecoder().decode(CatalogRecord.self, from: JSONEncoder().encode(account))
+        XCTAssertEqual(round.account, CatalogCreator(id: "scardonia", name: "Scardonia"))
+        XCTAssertNil(round.creator)
+    }
+
     /// Opt-in and bounded: one real 11 MB download from the publisher. Run with WALLPIER_LIVE_PORTFOLIOS=1; never in CI.
     func testLivePortfoliosAdventurersOriginalMatchesItsPinnedDigest() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["WALLPIER_LIVE_PORTFOLIOS"] == "1", "live check is opt-in")
@@ -579,6 +874,224 @@ extension WallpierTests {
         do { _ = try await CatalogLibrary(client: CatalogFixtureClient()).checkedReference(for: ghost); XCTFail("expected a refusal") }
         catch { XCTAssertEqual(error as? RemoteProviderError, .catalogBrowseOnly) }
     }
+
+    // MARK: Art Institute of Chicago
+
+    /// One compact row, exactly as `Scripts/build-artic-corpus.py` writes it.
+    private func articRow(_ id: Int, title: String? = nil, date: String? = nil, artistDisplay: String? = nil,
+                          artistTitle: String? = nil, artistID: Int? = nil, medium: String? = nil,
+                          type: String? = nil, origin: String? = nil, referenceNumber: String? = nil) -> [String: Any] {
+        var row: [String: Any] = ["i": id, "t": title ?? "Study \(id)"]
+        for (key, value) in [("d", date), ("a", artistDisplay), ("n", artistTitle), ("m", medium),
+                             ("y", type), ("o", origin), ("r", referenceNumber)] {
+            if let value { row[key] = value }
+        }
+        if let artistID { row["v"] = artistID }
+        return row
+    }
+
+    /// A corpus in the generator's exact wire format, deflated the way the generator deflates it.
+    private func articCorpus(rows: [[String: Any]]) throws -> ArticCorpus {
+        let document: [String: Any] = [
+            "source": "artic",
+            "archiveSHA256": "632d9b8796015c577ca54120a5466a8cd916ad24ff522b2650a9ef29573f7892",
+            "snapshotDate": "2026-10-18",
+            "generatedAt": "2026-11-30T00:00:00Z",
+            "counts": ["rows": rows.count, "kept": rows.count, "noCreator": 0, "excludedBy": [String: Int]()],
+            "rows": rows
+        ]
+        let json = try JSONSerialization.data(withJSONObject: document)
+        return try ArticCorpus.decode(try (json as NSData).compressed(using: .zlib) as Data)
+    }
+
+    func testCatalogArticCorpusDecodeShowsThePinnedSnapshot() throws {
+        let corpus = try articCorpus(rows: [
+            articRow(26627, title: "A Sunday on La Grande Jatte — 1884", date: "1884/86",
+                     artistDisplay: "Georges Seurat\nFrench, 1859-1891", artistTitle: "Georges Seurat",
+                     artistID: 27732, medium: "Oil on canvas", type: "Painting", origin: "France",
+                     referenceNumber: "1926.224")
+        ])
+        XCTAssertEqual(corpus.header.source, "artic")
+        XCTAssertEqual(corpus.header.archiveSHA256, "632d9b8796015c577ca54120a5466a8cd916ad24ff522b2650a9ef29573f7892")
+        XCTAssertEqual(corpus.header.snapshotDate, "2026-10-18")
+        let work = try XCTUnwrap(corpus.work(id: 26627))
+        XCTAssertEqual(work.title, "A Sunday on La Grande Jatte — 1884")
+        XCTAssertEqual(work.date, "1884/86")
+        XCTAssertEqual(work.artistDisplay, "Georges Seurat\nFrench, 1859-1891")
+        XCTAssertEqual(work.artistTitle, "Georges Seurat")
+        XCTAssertEqual(work.artistID, 27732)
+        XCTAssertEqual([work.medium, work.type, work.origin, work.referenceNumber],
+                       ["Oil on canvas", "Painting", "France", "1926.224"])
+        XCTAssertEqual(work.credit, "Georges Seurat\nFrench, 1859-1891")
+
+        // A row with only the mandatory keys decodes with every optional field absent, never empty fiction.
+        let minimal = try articCorpus(rows: [articRow(9)])
+        let bare = try XCTUnwrap(minimal.works.first)
+        XCTAssertNil(bare.date); XCTAssertNil(bare.artistDisplay); XCTAssertNil(bare.artistTitle)
+        XCTAssertNil(bare.artistID); XCTAssertNil(bare.medium); XCTAssertNil(bare.type)
+        XCTAssertNil(bare.origin); XCTAssertNil(bare.referenceNumber)
+        XCTAssertNil(minimal.work(id: 8))
+        XCTAssertEqual(bare.credit, nil)
+
+        // Corrupt bytes are an error, never a silently empty corpus.
+        XCTAssertThrowsError(try ArticCorpus.decode(Data("not deflate".utf8)))
+    }
+
+    func testCatalogArticSearchPagingAndCreatorPivot() async throws {
+        let rows = (1...25).map { index -> [String: Any] in
+            articRow(index, title: index == 7 ? "Butte aux Cailles" : "Study \(index)",
+                     date: "1890", artistDisplay: index % 2 == 1 ? "Félix Buhot\nFrench, 1847-1898" : "Mary Cassatt",
+                     artistTitle: index % 2 == 1 ? "Félix Buhot" : "Mary Cassatt",
+                     artistID: index % 2 == 1 ? 24 : 31, medium: index == 7 ? "Etching on laid paper" : nil,
+                     type: index == 7 ? "Print" : nil)
+        }
+        let adapter = ArticCatalogAdapter(corpus: try articCorpus(rows: rows))
+        let transport = CatalogTransport(hosts: [], client: CatalogFixtureClient())
+        func search(_ query: String, creator: CatalogCreator? = nil, page: Int) async throws -> RemoteSearchPage {
+            try await adapter.search(CatalogSearchOptions(query: query, creator: creator), page: page, transport: transport)
+        }
+        let first = try await search("", page: 1)
+        XCTAssertEqual(first.wallpapers.count, 20)
+        XCTAssertEqual(first.lastPage, 2)
+        XCTAssertEqual(first.total, 25)
+        XCTAssertEqual(first.hiddenCount, 0)
+        XCTAssertTrue(first.hasMorePages)
+        do {
+            let actual = try await search("", page: 2).wallpapers.count
+            XCTAssertEqual(actual, 5)
+        }
+        do {
+            let actual = try await search("", page: 3).wallpapers.count
+            XCTAssertEqual(actual, 0)
+        }
+
+        // The catalogue keeps the archive's stable artwork ID order across pages.
+        XCTAssertEqual(first.wallpapers.map(\.wallpaperID), (1...20).map(String.init))
+        XCTAssertEqual(first.wallpapers.first?.catalog?.creator?.id, "24")
+
+        // Search matches the title, maker, medium and type; the creator pivot uses the row's own artist id.
+        do {
+            let actual = try await search("aux Cailles", page: 1).wallpapers.map(\.wallpaperID)
+            XCTAssertEqual(actual, ["7"])
+        }
+        do {
+            let actual = try await search("Cassatt", page: 1).total
+            XCTAssertEqual(actual, 12)
+        }
+        do {
+            let actual = try await search("Etching", page: 1).total
+            XCTAssertEqual(actual, 1)
+        }
+        do {
+            let actual = try await search("print", page: 1).total
+            XCTAssertEqual(actual, 1)
+        }
+        do {
+            let actual = try await search("", creator: CatalogCreator(id: "24", name: "Félix Buhot"), page: 1).total
+            XCTAssertEqual(actual, 13)
+        }
+        do {
+            let actual = try await search("", creator: CatalogCreator(id: "99", name: "Nobody"), page: 1).total
+            XCTAssertEqual(actual, 0)
+        }
+    }
+
+    func testCatalogArticIsTextOnlyAndLinksTheOfficialRecord() async throws {
+        let corpus = try articCorpus(rows: [
+            articRow(26627, title: "A Sunday on La Grande Jatte — 1884", date: "1884/86",
+                     artistDisplay: "Georges Seurat\nFrench, 1859-1891", artistTitle: "Georges Seurat",
+                     artistID: 27732),
+            // A qualified, multiple attribution keeps its verbatim text but never gains a pivot id.
+            articRow(100, title: "Etching after van Dyck",
+                     artistDisplay: "Robert van Voerst (Flemish, 1597-1636/37)\nafter Anthony van Dyck (Flemish, 1599-1641)",
+                     artistTitle: "Robert van Voerst", artistID: 27558)
+        ])
+        let adapter = ArticCatalogAdapter(corpus: corpus)
+        let work = try XCTUnwrap(corpus.work(id: 26627))
+        let reference = try XCTUnwrap(ArticCatalogAdapter.reference(for: work))
+        let page = try XCTUnwrap(URL(string: "https://www.artic.edu/artworks/26627"))
+        XCTAssertEqual(reference.sourcePageURL, page)
+        XCTAssertEqual(CatalogLibrary.sourcePage(for: reference), page)
+        XCTAssertNil(CatalogLibrary.licensePage(for: reference))
+        XCTAssertNil(reference.licenseDescription)
+        XCTAssertEqual(reference.catalog?.creator, CatalogCreator(id: "27732", name: "Georges Seurat"))
+        XCTAssertEqual(reference.catalog?.browseOnly, true)
+        XCTAssertEqual(reference.catalog?.dateText, "1884/86")
+
+        // The card's lines: the record's title, its verbatim attribution with qualifiers, and its date.
+        XCTAssertEqual(reference.displayTitle, "A Sunday on La Grande Jatte — 1884")
+        XCTAssertTrue(reference.catalog?.credit?.contains("French, 1859-1891") ?? false)
+        let qualified = try XCTUnwrap(ArticCatalogAdapter.reference(for: XCTUnwrap(corpus.work(id: 100))))
+        XCTAssertTrue(qualified.catalog?.credit?.contains("after Anthony van Dyck") ?? false)
+        XCTAssertNil(qualified.catalog?.creator)
+
+        // Text-only: no URL whatsoever is a media rendition, whatever it claims to be.
+        let iiif = try XCTUnwrap(URL(string: "https://www.artic.edu/iiif/2/e85b4d55-a3c0-1dd2-4b8c-05f5e2ad5eb3/full/843,/0/default.jpg"))
+        XCTAssertFalse(adapter.allowsMedia(page, id: "26627", original: true))
+        XCTAssertFalse(adapter.allowsMedia(page, id: "26627", original: false))
+        XCTAssertFalse(adapter.allowsMedia(iiif, id: "26627", original: true))
+        XCTAssertFalse(adapter.allowsMedia(iiif, id: "26627", original: false))
+        XCTAssertFalse(adapter.allowsMedia(iiif, id: "100", original: true))
+        XCTAssertNil(reference.galleryThumbnailURL(large: false))
+        XCTAssertNil(reference.galleryThumbnailURL(large: true))
+        XCTAssertNil(reference.remotePreview)
+        XCTAssertFalse(CatalogLibrary.canUse(reference))
+        XCTAssertEqual(reference.useRestriction, .catalogBrowseOnly)
+        XCTAssertTrue(reference.isBrowseOnly)
+        XCTAssertEqual(adapter.hosts, ["www.artic.edu"])
+        XCTAssertNil(adapter.expectedSHA256(for: "26627"))
+
+        // Only the record's own exact official page opens; another id's page never does.
+        XCTAssertTrue(adapter.allowsPage(page, id: "26627"))
+        XCTAssertFalse(adapter.allowsPage(ArticCatalogAdapter().endpoint, id: "26627"))
+        XCTAssertFalse(adapter.allowsPage(try XCTUnwrap(URL(string: "https://www.artic.edu/artworks/100")), id: "26627"))
+        XCTAssertFalse(adapter.allowsPage(try XCTUnwrap(URL(string: "https://www.artic.edu/artworks/26627/")) , id: "26627"))
+        XCTAssertFalse(adapter.allowsPage(try XCTUnwrap(URL(string: "http://www.artic.edu/artworks/26627")), id: "26627"))
+        XCTAssertFalse(adapter.allowsPage(page, id: "notanumber"))
+
+        // Refresh hands back the pinned record under the same identity; an unknown id is not open access.
+        let refreshed = try await adapter.refresh(reference, transport: CatalogTransport(hosts: [], client: CatalogFixtureClient()))
+        XCTAssertEqual(refreshed.identityKey, reference.identityKey)
+        XCTAssertEqual(refreshed.catalog, reference.catalog)
+        let unknown = WallpaperReference(providerIdentifier: "artic", wallpaperID: "9", sourcePageURL: reference.sourcePageURL,
+                                         originalURL: reference.originalURL, previewURL: reference.previewURL,
+                                         thumbnailURL: reference.thumbnailURL, width: 0, height: 0, uploader: nil,
+                                         tags: [], cachedLocalPath: nil, title: "Ghost",
+                                         catalog: CatalogRecord(credit: nil, browseOnly: true))
+        do { _ = try await adapter.refresh(unknown, transport: CatalogTransport(hosts: [], client: CatalogFixtureClient())); XCTFail("expected a refusal") }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .notOpenAccess) }
+        do { _ = try await CatalogLibrary(client: CatalogFixtureClient()).checkedReference(for: reference); XCTFail("expected a refusal") }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .catalogBrowseOnly) }
+    }
+
+    /// The bundled snapshot must decode and read as the generator wrote it; a broken resource is a
+    /// broken build, not an empty source.
+    func testCatalogArticBundledSnapshotIsThePinnedTextOnlySource() async throws {
+        let adapter = ArticCatalogAdapter()
+        let corpus = try XCTUnwrap(adapter.corpus, "the bundled AIC snapshot must decode; regenerate Wallpier/Resources/artic-corpus.json.deflate")
+        XCTAssertEqual(corpus.header.source, "artic")
+        XCTAssertEqual(corpus.header.snapshotDate, "2026-10-18")
+        XCTAssertEqual(corpus.header.archiveSHA256, "632d9b8796015c577ca54120a5466a8cd916ad24ff522b2650a9ef29573f7892")
+        XCTAssertEqual(corpus.header.counts.kept, 139_751)
+        XCTAssertEqual(corpus.works.count, corpus.header.counts.kept)
+        XCTAssertEqual(Set(corpus.works.map(\.id)).count, corpus.works.count, "rows are unique by id")
+        XCTAssertTrue(corpus.works.allSatisfy { $0.id > 0 && !$0.title.isEmpty })
+        let seurat = try XCTUnwrap(corpus.work(id: 27992))
+        XCTAssertEqual(seurat.title, "A Sunday on La Grande Jatte — 1884")
+        XCTAssertEqual(seurat.creator, CatalogCreator(id: "40810", name: "Georges Seurat"))
+
+        // Every row that carries a pivot id also carries a maker title: the generator only ever
+        // copies `artist_id` as recorded, and only when `artist_title` matches it.
+        for work in corpus.works.prefix(500) where work.artistID != nil {
+            XCTAssertFalse(work.artistTitle?.isEmpty ?? true)
+        }
+
+        let page = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: CatalogTransport(hosts: [], client: CatalogFixtureClient()))
+        XCTAssertEqual(page.wallpapers.count, 20)
+        XCTAssertTrue(page.wallpapers.allSatisfy { $0.useRestriction == .catalogBrowseOnly && $0.provider == .artic })
+        XCTAssertTrue(page.wallpapers.allSatisfy { $0.sourcePageURL.absoluteString.hasPrefix("https://www.artic.edu/artworks/") })
+        XCTAssertNil(page.wallpapers.first?.galleryThumbnailURL(large: true))
+    }
 }
 
 /// Serves one body for any request and remembers the temporary file it handed out.
@@ -604,6 +1117,33 @@ private final class RecordingDownloadClient: NetworkClient, @unchecked Sendable 
         try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: "HTTP/1.1",
                                       headerFields: ["Content-Type": mime]))
     }
+}
+
+/// Serves one Atom body for any request and remembers every URL asked for, so tests can count fetches.
+private final class CountingClient: NetworkClient, @unchecked Sendable {
+    let body: Data
+    private(set) var requests: [URL] = []
+
+    init(body: Data) { self.body = body }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request.url!)
+        let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: "HTTP/1.1",
+                                                     headerFields: ["Content-Type": "application/atom+xml; charset=utf-8"]))
+        return (body, response)
+    }
+
+    func download(for request: URLRequest) async throws -> (URL, HTTPURLResponse) {
+        let (body, response) = try await data(for: request)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try body.write(to: file)
+        return (file, response)
+    }
+}
+
+/// A clock a test can move forward to exercise the 24-hour reload window.
+private final class Clock: @unchecked Sendable {
+    var date = Date(timeIntervalSince1970: 1_700_000_000)
 }
 
 // MARK: Rijksmuseum fixtures
