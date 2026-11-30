@@ -1126,7 +1126,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func configureSearchField() {
         searchField.placeholderString = state.discoverProvider.filtersPublishedCatalog
-            ? (state.discoverProvider == .portfolios ? "Search reviewed artist works" : "Filter \(discoverName) wallpapers")
+            ? (state.discoverProvider == .portfolios ? "Search reviewed artist works"
+               : state.discoverProvider == .opengameart ? "Filter this OpenGameArt sample" : "Filter \(discoverName) wallpapers")
             : "Search \(discoverName)"
         switch state.discoverProvider {
         case .wallhaven: searchField.setAccessibilityHelp("Searches safe-for-work wallpapers on Wallhaven")
@@ -1330,7 +1331,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 if let remaining = result.rateLimit.remaining, remaining < 10 {
                     showStatus("\(query.provider.displayName) allows \(remaining) more requests this minute.", isError: false)
                 }
-                if result.hiddenCount > 0 {
+                if query.provider == .opengameart {
+                    showStatus(OpenGameArtCatalogAdapter.sampleNotice(), isError: false)
+                } else if result.hiddenCount > 0 {
                     showStatus("\(hiddenResults) \(query.provider.displayName) result\(hiddenResults == 1 ? " was" : "s were") hidden: the image host, license or links couldn’t be verified.", isError: false)
                 }
                 if appending { finishPendingAdvance(generation) }
@@ -2955,7 +2958,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         // All ten sources, each in exactly one group.
         let wallpapers = [
             SidebarNode(.discover, title: RemoteProviderID.wallhaven.displayName, symbolName: "globe"),
-            catalog(.plasma, "desktopcomputer"), catalog(.pepper, "paintbrush"), catalog(.portfolios, "person.crop.square")
+            catalog(.plasma, "desktopcomputer"), catalog(.pepper, "paintbrush"), catalog(.portfolios, "person.crop.square"),
+            catalog(.opengameart, "gamecontroller")
         ]
         let museums = [
             SidebarNode(.cma, title: RemoteProviderID.cma.displayName, symbolName: "building.columns"),

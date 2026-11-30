@@ -40,10 +40,13 @@ protocol CatalogAdapter {
     func allowsPage(_ url: URL, id: String) -> Bool
     /// A reviewed digest the downloaded original must match; nil for sources that don't pin bytes.
     func expectedSHA256(for id: String) -> String?
+    /// Extra checks on the transferred bytes and response before an original is accepted; throws to reject.
+    func validateDownload(_ file: URL, response: HTTPURLResponse, for reference: WallpaperReference) throws
 }
 
 extension CatalogAdapter {
     func expectedSHA256(for id: String) -> String? { nil }
+    func validateDownload(_ file: URL, response: HTTPURLResponse, for reference: WallpaperReference) throws {}
 }
 
 enum CatalogURL {
@@ -139,7 +142,8 @@ final class CatalogLibrary {
     private static let adapters: [RemoteProviderID: any CatalogAdapter] = {
         let sources: [any CatalogAdapter] = [
             MetCatalogAdapter(), WellcomeCatalogAdapter(), NASACatalogAdapter(),
-            PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter()
+            PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter(),
+            OpenGameArtCatalogAdapter()
         ]
         return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
     }()
@@ -191,6 +195,7 @@ final class CatalogLibrary {
                                                             accept: "image/jpeg, image/png", revalidate: false)
         do {
             try Task.checkCancellation()
+            try adapter.validateDownload(file, response: response, for: current)
             let mime = response.mimeType?.lowercased()
             guard let image = Self.inspect(file), mime == image.mime || mime == "application/octet-stream",
                   Self.matches(image.width, image.height, reference: current) else { throw RemoteProviderError.mediaRejected }

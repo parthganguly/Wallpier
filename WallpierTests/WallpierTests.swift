@@ -1155,7 +1155,7 @@ extension WallpierTests {
             "Library", "Favorites", "Folder", "Collections", "Evening Light", "Quiet Mornings",
             "Museums & Archives", "Cleveland Museum of Art", "The Met", "Wellcome Collection",
             "Photography & Space", "Openverse", "iNaturalist", "NASA Images",
-            "Wallpapers & Digital", "Wallhaven", "KDE Plasma", "Pepper&Carrot", "Artist Portfolios"
+            "Wallpapers & Digital", "Wallhaven", "KDE Plasma", "Pepper&Carrot", "Artist Portfolios", "OpenGameArt"
         ])
         XCTAssertEqual(row("Favorites")?.count, 6)
         XCTAssertEqual(row("Evening Light")?.count, 5)

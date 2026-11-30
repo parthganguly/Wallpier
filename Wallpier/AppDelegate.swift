@@ -105,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let groups: [(String, [RemoteProviderID])] = [
             ("Museums & Archives", [.cma, .met, .wellcome]),
             ("Photography & Space", [.openverse, .inaturalist, .nasa]),
-            ("Wallpapers & Digital", [.wallhaven, .plasma, .pepper, .portfolios])
+            ("Wallpapers & Digital", [.wallhaven, .plasma, .pepper, .portfolios, .opengameart])
         ]
         for (index, group) in groups.enumerated() {
             if index > 0 { sources.addItem(.separator()) }
