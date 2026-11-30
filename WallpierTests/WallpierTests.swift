@@ -1154,6 +1154,7 @@ extension WallpierTests {
         XCTAssertEqual(sidebar.rows.map(\.title), [
             "Library", "Favorites", "Folder", "Collections", "Evening Light", "Quiet Mornings",
             "Museums & Archives", "Cleveland Museum of Art", "The Met", "Wellcome Collection", "Rijksmuseum",
+            "LoC Free to Use and Reuse",
             "Photography & Space", "Openverse", "iNaturalist", "NASA Images",
             "Wallpapers & Digital", "Wallhaven", "KDE Plasma", "Pepper&Carrot", "Artist Portfolios", "OpenGameArt"
         ])

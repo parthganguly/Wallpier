@@ -1128,7 +1128,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func configureSearchField() {
-        searchField.placeholderString = state.discoverProvider.filtersPublishedCatalog
+        searchField.placeholderString = state.discoverProvider == .locFreeToUse ? LOCCatalogAdapter.searchLabel()
+            : state.discoverProvider.filtersPublishedCatalog
             ? (state.discoverProvider == .portfolios ? "Search reviewed artist works"
                : state.discoverProvider == .opengameart ? "Filter this OpenGameArt sample" : "Filter \(discoverName) wallpapers")
             : "Search \(discoverName)"
@@ -1137,6 +1138,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .openverse: searchField.setAccessibilityHelp("Searches openly licensed Wikimedia Commons images on Openverse")
         case .portfolios: searchField.setAccessibilityHelp("Searches Wallpier’s reviewed collection of openly licensed illustrations and game scenes")
         case .cma: searchField.setAccessibilityHelp("Searches open-access works at the Cleveland Museum of Art")
+        case .locFreeToUse: searchField.setAccessibilityHelp("Searches only the Library of Congress Free to Use and Reuse dataset, not the whole Library")
         default: searchField.setAccessibilityHelp(searchField.placeholderString)
         }
         searchField.toolTip = "Search \(discoverName) (⌘F). Results appear in Discover."
@@ -1334,6 +1336,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 }
                 currentPage = result.currentPage; lastPage = result.lastPage; totalResults = result.total
                 isSearching = false
+                if query.provider == .locFreeToUse { configureSearchField() }   // The dataset date is known once it loads.
                 updateEmptyAndPagination(); updateControlAvailability(); stateStore.save(state)
                 if appending, statusLabel.stringValue == loadingMoreStatus { showStatus("", isError: false) }
                 if let remaining = result.rateLimit.remaining, remaining < 10 {
@@ -1947,6 +1950,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         guard case .remote(let reference) = item else { return nil }
         if reference.cmaKind == .metadataOnly { return "No downloadable image is listed for this record. View it on the Cleveland Museum of Art." }
         guard let restriction = reference.exportRestriction else { return nil }
+        if reference.provider == .locFreeToUse {
+            return "Direct dataset download needs the record to state public-domain rights. Open the official item to review."
+        }
         switch restriction {
         case .licenseNeedsReview:
             return "Openverse’s reported license for this image is missing or doesn’t match its license link. Review the original source before downloading."
@@ -1959,7 +1965,22 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func exportTitle(_ item: BrowserItem) -> String {
         if case .local = item { return "Save Copy…" }
-        return "Download Original…"
+        return isDatasetImage(item) ? "Save Dataset Image…" : "Download Original…"
+    }
+
+    /// The Library of Congress file is the dataset's released JPEG derivative, never called the original.
+    private func isDatasetImage(_ item: BrowserItem?) -> Bool {
+        if case .remote(let reference)? = item { return reference.provider == .locFreeToUse }
+        return false
+    }
+
+    /// Short button label and the sentence describing what the save control writes.
+    private func exportWording(_ item: BrowserItem?) -> (label: String, help: String) {
+        if case .local? = item { return ("Save copy", "Saves an exact copy of this image to a folder you choose.") }
+        if isDatasetImage(item) {
+            return ("Save dataset image", "Saves the dataset’s JPEG scan, a released derivative, not the original, to a folder you choose.")
+        }
+        return ("Download original", "Saves the full-resolution original to a folder you choose.")
     }
 
     /// The menu bar, context menu and dock all act on the selection; a gallery cell acts on its own item (see
@@ -2022,6 +2043,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 sourceName = snapshot.sourceDisplayName
                 let found = try await validatedOriginal(for: snapshot, forExport: true) { [self] in
                     showStatus(snapshot.provider == .cma ? "Downloading high-resolution museum JPEG…"
+                               : snapshot.provider == .locFreeToUse ? "Downloading the dataset JPEG from the Library of Congress…"
                                : "Downloading original from \(snapshot.sourceDisplayName)…", isError: false, action: .cancel)
                 }
                 temporary = found.file
@@ -2039,7 +2061,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             }
             try Task.checkCancellation()
             choice = await chooseDestination(name: name, kind: kind, isLocal: isLocal,
-                                             protectedRoots: protectedRoots, credit: panelCredit)
+                                             protectedRoots: protectedRoots, credit: panelCredit, isDataset: isDatasetImage(item))
             try Task.checkCancellation()
             guard let destination = choice else {
                 showStatus("", isError: false)
@@ -2091,7 +2113,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
         var fields = [reference.sourceDisplayName] + [reference.exportCredit, reference.licenseDescription].compactMap { $0 }
         if reference.provider == .nasa { fields.append("NASA does not endorse this use.") }
+        if reference.provider == .locFreeToUse { fields.append(Self.locRightsNotice(for: reference)) }
         return fields.joined(separator: " · ")
+    }
+
+    /// The Library’s own rights wording for the item, kept apart from any license, and what the saved file is.
+    static func locRightsNotice(for reference: WallpaperReference) -> String {
+        let statement = DisplayText.clean(reference.catalog?.rightsStatement, limit: 400)
+        let rights = statement.isEmpty ? "No item rights statement in the LoC record." : "LoC item rights statement: “\(statement)” (not a license)."
+        return "Dataset JPEG scan (released derivative; not the original). \(rights) The Library of Congress does not own rights; assessing use is up to you."
     }
 
     /// Finder's “where from” and a Wallpier attribution record for a remote copy. The credit is whatever the source
@@ -2105,7 +2135,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             "license": reference.licenseDescription, "licenseURL": license?.absoluteString, "sourcePage": page?.absoluteString,
             "originalURL": reference.originalURL.absoluteString, "provider": reference.providerIdentifier, "id": reference.wallpaperID,
             "rightsNotice": reference.provider == .wallhaven ? exportPanelCredit(for: reference)
-                : reference.provider == .nasa ? "NASA does not endorse this use." : nil
+                : reference.provider == .nasa ? "NASA does not endorse this use."
+                : reference.provider == .locFreeToUse ? Self.locRightsNotice(for: reference) : nil
         ]
         return (froms, fields.compactMapValues { $0 }.filter { !$0.value.isEmpty })
     }
@@ -2133,16 +2164,18 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func chooseDestination(name: String, kind: OriginalKind, isLocal: Bool, protectedRoots: [URL],
-                                   credit: String?) async -> URL? {
+                                   credit: String?, isDataset: Bool = false) async -> URL? {
         if let exportDestinationOverride { return await exportDestinationOverride(name, kind) }
         guard !Task.isCancelled else { return nil }
         let panel = NSSavePanel()
         let panelDelegate = ExportPanelDelegate(protectedRoots: protectedRoots)
         panel.delegate = panelDelegate
-        panel.title = isLocal ? "Save Copy" : "Download Original"
+        panel.title = isLocal ? "Save Copy" : isDataset ? "Save Dataset Image" : "Download Original"
         panel.prompt = "Save"
+        let lead = isDataset ? "Choose where to save the dataset’s JPEG scan. It is a released derivative, not the original or master."
+            : "Choose where to save the full-resolution original."
         panel.message = isLocal ? "Choose where to save an exact copy. The original file stays untouched."
-            : ["Choose where to save the full-resolution original.", credit].compactMap { $0 }.joined(separator: "\n")
+            : [lead, credit].compactMap { $0 }.joined(separator: "\n")
         panel.nameFieldStringValue = name
         panel.allowedContentTypes = kind.contentTypes
         panel.canCreateDirectories = true
@@ -2191,14 +2224,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// The gallery cell's save control, bound to the item the cell shows rather than to whatever is selected.
     private func configureExportControl(_ cell: WallpaperCollectionViewItem, for item: BrowserItem) {
         let busy = exportTask != nil && exportIdentity == item.identifier
-        let local: Bool
-        if case .local = item { local = true } else { local = false }
+        let wording = exportWording(item)
         let restriction = exportDisabledReason(for: item)
         cell.configureDownload(available: busy || restriction == nil, busy: busy,
-                               label: local ? "Save copy" : "Download original",
+                               label: wording.label,
                                toolTip: restriction ?? "\(exportTitle(item)) (⇧⌘S)",
-                               help: restriction ?? (local ? "Saves an exact copy of this image to a folder you choose."
-                                                          : "Saves the full-resolution original to a folder you choose."),
+                               help: restriction ?? wording.help,
                                action: { [weak self] in self?.exportButtonPressed(item) })
     }
 
@@ -2209,8 +2240,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let busy = exporting && item?.identifier == exportIdentity
         let reason = item.flatMap { exportDisabledReason(for: $0) }
         let enabled = item != nil && reason == nil && (!exporting || busy)
-        var local = false
-        if case .local? = item { local = true }
+        let wording = exportWording(item)
         let title = item.map { exportTitle($0) } ?? "Download Original…"
         let idle = reason ?? (exporting && !busy ? "Wait for the current download to finish." : "\(title) (⇧⌘S)")
         downloadButton.isHidden = item == nil
@@ -2218,14 +2248,13 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         downloadButton.alphaValue = enabled ? 1 : 0.45
         downloadButton.image = NSImage(systemSymbolName: busy ? "xmark" : "arrow.down.to.line", accessibilityDescription: nil)
         downloadButton.toolTip = busy ? "Cancel Download" : idle
-        downloadButton.setAccessibilityLabel(busy ? "Cancel download" : local ? "Save copy" : "Download original")
-        downloadButton.setAccessibilityHelp(busy ? nil : reason ?? (local ? "Saves a copy of this file to a folder you choose."
-                                                                         : "Saves the full-resolution original to a folder you choose."))
+        downloadButton.setAccessibilityLabel(busy ? "Cancel download" : wording.label)
+        downloadButton.setAccessibilityHelp(busy ? nil : reason ?? wording.help)
         stageDownloadButton.isHidden = item == nil
         stageDownloadButton.isEnabled = enabled
-        stageDownloadButton.idleLabel = local ? "Save copy" : "Download original"
+        stageDownloadButton.idleLabel = wording.label
         stageDownloadButton.idleToolTip = idle
-        stageDownloadButton.idleHelp = reason ?? (local ? "Saves a copy of this file to a folder you choose." : "Saves the full-resolution original to a folder you choose.")
+        stageDownloadButton.idleHelp = reason ?? wording.help
         stageDownloadButton.isBusy = busy
         stageDownloadButton.refresh()
         let items = currentItems
@@ -2545,7 +2574,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func updatePreviewNotice() {
-        guard let notice = stageFidelity.notice else { approximatePreviewNotice.isHidden = true; return }
+        guard var notice = stageFidelity.notice else { approximatePreviewNotice.isHidden = true; return }
+        if selectedReference?.provider == .locFreeToUse {
+            notice = ("photo", "Dataset JPEG scan, not the original.",
+                      "This is the Library of Congress dataset’s released JPEG derivative. The original and any master are not shown or downloaded.")
+        }
         previewNoticeIcon.image = NSImage(systemSymbolName: notice.symbol, accessibilityDescription: nil)
         previewNoticeLabel.stringValue = notice.text
         approximatePreviewNotice.toolTip = notice.help
@@ -2610,6 +2643,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if reference.provider?.isCatalog == true {
             let credit = DisplayText.clean(reference.catalog?.credit)
             if !credit.isEmpty, credit != reference.providerName { add("\(credit) · ") }
+            let date = DisplayText.clean(reference.catalog?.dateText)
+            if reference.provider == .locFreeToUse, !date.isEmpty { add("\(date) · ") }
             add(reference.providerName, link: CatalogLibrary.sourcePage(for: reference))
             if let license = reference.licenseDescription {
                 add(" · ")
@@ -3519,7 +3554,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
         viewOnMuseumButton.isHidden = selectedReference?.isBrowseOnly != true
         if let reference = selectedReference, reference.isBrowseOnly {
-            let action = reference.provider == .portfolios ? "Open Original on Artist Site" : "View on \(reference.providerName)"
+            let action = reference.provider == .portfolios ? "Open Original on Artist Site"
+                : reference.provider == .locFreeToUse ? "Open Official Item at the Library of Congress"
+                : "View on \(reference.providerName)"
             viewOnMuseumButton.setAccessibilityLabel(action)
             viewOnMuseumButton.toolTip = action
         }

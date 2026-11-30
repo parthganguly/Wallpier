@@ -24,6 +24,7 @@ class RemoteThumbnailProvider {
         let generation: Int
         let priority: Int
     }
+    private static let locDataHost = "data.labs.loc.gov"
     private static let cmaConcurrentRequestLimit = 2
     private static let cmaPreviewPixelSize = 1000
     private var pendingCMATasks: [PendingCMATask] = []
@@ -91,7 +92,8 @@ class RemoteThumbnailProvider {
 
         let request = Self.thumbnailRequest(for: url)
         // Only CMA tasks go through the bounded queue; other providers keep their old behavior.
-        let isCMACDN = url.host?.lowercased() == CMAURLPolicy.imageHost
+        // LoC dataset JPEGs can be several MB each, so they share the same small concurrency cap as CMA.
+        let isCMACDN = url.host?.lowercased() == CMAURLPolicy.imageHost || url.host?.lowercased() == Self.locDataHost
         let task = session.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }
             self.lock.lock()

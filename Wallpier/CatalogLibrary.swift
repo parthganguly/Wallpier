@@ -13,14 +13,19 @@ struct CatalogRecord: Codable, Equatable, Hashable {
     /// The source's native image size where it publishes a smaller rendition (Rijksmuseum); nil for every other source.
     let nativeWidth: Int?
     let nativeHeight: Int?
+    let rightsStatement: String?
+    let dateText: String?
 
     init(creator: CatalogCreator? = nil, credit: String? = nil, browseOnly: Bool = false,
-         nativeWidth: Int? = nil, nativeHeight: Int? = nil) {
+         nativeWidth: Int? = nil, nativeHeight: Int? = nil, rightsStatement: String? = nil,
+         dateText: String? = nil) {
         self.creator = creator
         self.credit = credit
         self.browseOnly = browseOnly
         self.nativeWidth = nativeWidth
         self.nativeHeight = nativeHeight
+        self.rightsStatement = rightsStatement
+        self.dateText = dateText
     }
 
     /// A downloaded image is acceptable when it is the native size, or a never-upscaled rendition within a pixel of the
@@ -58,11 +63,19 @@ protocol CatalogAdapter {
     func expectedSHA256(for id: String) -> String?
     /// Extra checks on the transferred bytes and response before an original is accepted; throws to reject.
     func validateDownload(_ file: URL, response: HTTPURLResponse, for reference: WallpaperReference) throws
+    /// A published MD5 and exact length the downloaded file must match (the LoC manifest); nil for sources without one.
+    func expectedMD5(for id: String) -> String?
+    func expectedByteCount(for id: String) -> Int64?
+    /// True when a download must match the pinned MD5 and length, and fails closed while none is known.
+    var pinsDownloads: Bool { get }
 }
 
 extension CatalogAdapter {
     func expectedSHA256(for id: String) -> String? { nil }
     func validateDownload(_ file: URL, response: HTTPURLResponse, for reference: WallpaperReference) throws {}
+    func expectedMD5(for id: String) -> String? { nil }
+    func expectedByteCount(for id: String) -> Int64? { nil }
+    var pinsDownloads: Bool { false }
 }
 
 enum CatalogURL {
@@ -159,7 +172,7 @@ final class CatalogLibrary {
         let sources: [any CatalogAdapter] = [
             MetCatalogAdapter(), WellcomeCatalogAdapter(), NASACatalogAdapter(),
             PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter(),
-            OpenGameArtCatalogAdapter(), RijksCatalogAdapter()
+            OpenGameArtCatalogAdapter(), RijksCatalogAdapter(), LOCCatalogAdapter()
         ]
         return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
     }
@@ -199,6 +212,10 @@ final class CatalogLibrary {
             guard current.identityKey == reference.identityKey, current.useRestriction == nil else {
                 throw RemoteProviderError.catalogOriginalIneligible
             }
+            // A pinned source must have its digest and length in hand before anything is downloaded or reused.
+            if adapter.pinsDownloads, adapter.expectedMD5(for: current.wallpaperID) == nil {
+                throw RemoteProviderError.catalogOriginalIneligible
+            }
             current.cachedLocalPath = current.originalURL == reference.originalURL ? reference.cachedLocalPath : nil
             return current
         } catch RemoteProviderError.notOpenAccess {
@@ -226,6 +243,10 @@ final class CatalogLibrary {
             }
             if let pinned = adapter.expectedSHA256(for: current.wallpaperID),
                try WallpaperHistoryStore.sha256(of: file) != pinned { throw RemoteProviderError.mediaRejected }
+            // The dataset's own JPEG, of exactly the manifest's length and MD5; anything else is not that file.
+            if adapter.pinsDownloads, !(image.mime == "image/jpeg" && Self.matchesManifest(file, adapter: adapter, id: current.wallpaperID)) {
+                throw RemoteProviderError.mediaRejected
+            }
             current.width = image.width
             current.height = image.height
             return (file, current)
@@ -241,6 +262,9 @@ final class CatalogLibrary {
 
     static func isFaithfulOriginal(_ url: URL, reference: WallpaperReference) -> Bool {
         guard let image = inspect(url), matches(image.width, image.height, reference: reference) else { return false }
+        if let provider = reference.provider, let adapter = adapters[provider], adapter.pinsDownloads {
+            return image.mime == "image/jpeg" && matchesManifest(url, adapter: adapter, id: reference.wallpaperID)
+        }
         if let provider = reference.provider, let pinned = adapters[provider]?.expectedSHA256(for: reference.wallpaperID) {
             return (try? WallpaperHistoryStore.sha256(of: url)) == pinned
         }
@@ -279,6 +303,12 @@ final class CatalogLibrary {
     static func isMediaHost(_ url: URL) -> Bool {
         guard let host = url.host?.lowercased() else { return false }
         return adapters.values.contains { $0.hosts.contains(host) }
+    }
+
+    private static func matchesManifest(_ file: URL, adapter: any CatalogAdapter, id: String) -> Bool {
+        guard let md5 = adapter.expectedMD5(for: id), let length = adapter.expectedByteCount(for: id),
+              let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, Int64(size) == length else { return false }
+        return (try? LOCCatalogAdapter.md5(of: file)) == md5
     }
 
     private static func matches(_ width: Int, _ height: Int, reference: WallpaperReference) -> Bool {
