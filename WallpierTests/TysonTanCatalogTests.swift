@@ -141,6 +141,9 @@ extension WallpierTests {
         // The observed grant: the caption repeats the post title, "Download Fullsize" is a directly
         // linked same-host raster in the uploads path, and the figure carries its own rendition.
         let grant = TysonTanCatalogAdapter.fullsizeFigure(in: Self.kikiSplashContent, title: "Kiki Paints Over the Waves")
+        let lateRestriction = String(repeating: "Artist update. ", count: 25) + Self.kikiSplashContent
+            + "<p>This image is for display only.</p>"
+        XCTAssertNil(TysonTanCatalogAdapter.fullsizeFigure(in: lateRestriction, title: "Kiki Paints Over the Waves"))
         XCTAssertEqual(grant?.original, URL(string: "https://tysontan.com/wp-content/uploads/electrichearts_20250824A_kiki_full.png"))
         XCTAssertEqual(grant?.preview, URL(string: "https://tysontan.com/wp-content/uploads/electrichearts_20250824A_kiki_4K-1024x512.jpg"))
 
