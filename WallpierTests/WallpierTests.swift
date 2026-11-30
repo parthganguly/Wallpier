@@ -4145,6 +4145,66 @@ extension WallpierTests {
     }
 
     @MainActor
+    func testSourceNavigationSharesGroupsExternalSitesOpenOnlyInBrowserAndChooseImageSelectsTheExactFile() async throws {
+        let h = try rotationHarness(localImages: 2)
+        let saved = NSApp.mainMenu
+        defer { NSApp.mainMenu = saved }
+        AppDelegate().configureMainMenu(for: h.controller)
+        let file = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "File")?.submenu)
+        let choose = try XCTUnwrap(file.item(withTitle: "Choose Image…"))
+        XCTAssertEqual(choose.action, #selector(MainWindowController.chooseImage(_:)))
+        XCTAssertEqual(choose.keyEquivalent, "o"); XCTAssertEqual(choose.keyEquivalentModifierMask, [.command, .option])
+        let view = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "View")?.submenu)
+        // Menu and sidebar come from one list: same providers, none dropped, none repeated.
+        let listed = SourceNavigation.groups.flatMap(\.providers)
+        XCTAssertEqual(Set(listed), Set(RemoteProviderID.allCases)); XCTAssertEqual(listed.count, RemoteProviderID.allCases.count)
+        let sources = try XCTUnwrap(view.item(withTitle: "Discover Sources")?.submenu)
+        XCTAssertEqual(sources.items.filter { $0.action != nil }.map(\.title), listed.map(\.displayName))
+        let rows = h.controller.sidebarForTesting.rows.map(\.title)
+        let first = try XCTUnwrap(rows.firstIndex(of: SourceNavigation.groups[0].title))
+        XCTAssertEqual(Array(rows[first...]), SourceNavigation.groups.flatMap { [$0.title] + $0.providers.map(\.displayName) })
+        // Websites: labelled external, each an exact https URL handed to the injectable opener, no fetch.
+        let sites = try XCTUnwrap(view.item(withTitle: "Browse Art Websites")?.submenu)
+        XCTAssertEqual(sites.items.map(\.title), ["Community", "Specialist", "Institutions"])
+        var opened: [URL] = []
+        h.controller.urlOpenerForTesting = { opened.append($0) }
+        let items = sites.items.flatMap { $0.submenu?.items ?? [] }
+        XCTAssertEqual(items.count, SourceNavigation.websiteGroups.flatMap(\.sites).count)
+        for item in items {
+            XCTAssertTrue(item.title.hasSuffix("(Opens in Browser)")); XCTAssertEqual(item.keyEquivalent, "")
+            _ = NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item)
+        }
+        XCTAssertEqual(opened, SourceNavigation.websiteGroups.flatMap(\.sites).map(\.url))
+        XCTAssertTrue(opened.allSatisfy { $0.scheme == "https" && $0.query == nil && $0.user == nil })
+        XCTAssertTrue(opened.contains(URL(string: "https://artfol.app/")!))
+        // Every site routes through the browser opener with a URL — never a native source or an import.
+        XCTAssertTrue(items.allSatisfy { $0.action == #selector(MainWindowController.openWebsite(_:)) && $0.representedObject is URL })
+        XCTAssertTrue(items.contains { $0.title == "Pinterest (Opens in Browser)" }, "Pinterest is clearly browser-only, never imported from")
+        XCTAssertTrue(opened.contains(URL(string: "https://lospec.com/gallery")!), "Lospec's official gallery path")
+        XCTAssertTrue(opened.contains(URL(string: "https://www.therookies.co/")!), "The Rookies' curated root")
+        // Choose Image: a transient single-file view in the Folder gallery — that exact file, nothing persisted.
+        let folder = try makeFolder(h, "Picked", images: 3)
+        let picked = folder.appendingPathComponent("Picked-02.jpg")
+        h.controller.restoreState()
+        await waitUntil("harness folder loaded") { h.controller.statusLabel.stringValue.hasPrefix("Loaded 2") }
+        let before = h.store.load()
+        h.controller.openImage(picked)
+        XCTAssertEqual(h.controller.state.currentSource, .local)
+        // Only the chosen file is listed: no folder scan, no sibling enumeration.
+        XCTAssertEqual(h.controller.visibleItemIdentitiesForTesting, ["local:\(picked.standardizedFileURL.path)"])
+        // The configured folder, its selection, and rotation's folder, place and schedule are all untouched.
+        let after = h.store.load()
+        XCTAssertEqual(after.folderPath, before.folderPath)
+        XCTAssertNotEqual(after.folderPath, folder.path)
+        XCTAssertEqual(after.selectedImagePath, before.selectedImagePath)
+        XCTAssertEqual(after.rotationCursor, before.rotationCursor)
+        XCTAssertEqual(after.rotationInterval, before.rotationInterval)
+        // Any other navigation ends the transient view and the real folder gallery returns.
+        h.controller.showLocal(nil)
+        XCTAssertEqual(h.controller.visibleItemIdentitiesForTesting.count, 2)
+    }
+
+    @MainActor
     func testReturningToAnEarlierLocalFolderStartsItFromItsFirstImage() async throws {
         let h = try rotationHarness(localImages: 4)
         let a = URL(fileURLWithPath: try XCTUnwrap(h.store.load().folderPath))

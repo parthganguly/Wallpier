@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let fileMenu = submenu("File")
         add(fileMenu, "Choose Folder…", #selector(MainWindowController.chooseFolder(_:)), "o")
+        add(fileMenu, "Choose Image…", #selector(MainWindowController.chooseImage(_:)), "o", [.command, .option])   // ⇧⌘O is Open on Wallhaven.
         add(fileMenu, "New Collection…", #selector(MainWindowController.createCollection(_:)), "n", [.command, .shift])
         add(fileMenu, "Rename Collection…", #selector(MainWindowController.renameCollection(_:)))
         add(fileMenu, "Delete Collection…", #selector(MainWindowController.deleteCollection(_:)))
@@ -102,21 +103,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let sourceItem = NSMenuItem(title: sources.title, action: nil, keyEquivalent: "")
         sourceItem.submenu = sources
         viewMenu.addItem(sourceItem)
-        let groups: [(String, [RemoteProviderID])] = [
-            ("Museums & Archives", [.cma, .met, .wellcome]),
-            ("Photography & Space", [.openverse, .inaturalist, .nasa]),
-            ("Wallpapers & Digital", [.wallhaven, .plasma, .pepper, .portfolios])
-        ]
-        for (index, group) in groups.enumerated() {
+        for (index, group) in SourceNavigation.groups.enumerated() {
             if index > 0 { sources.addItem(.separator()) }
-            sources.addItem(NSMenuItem(title: group.0, action: nil, keyEquivalent: ""))   // A heading: no action, so it stays disabled.
-            for source in group.1 {
+            sources.addItem(NSMenuItem(title: group.title, action: nil, keyEquivalent: ""))   // A heading: no action, so it stays disabled.
+            for source in group.providers {
                 switch source {
                 case .wallhaven: add(sources, source.displayName, #selector(MainWindowController.showWallhaven(_:)))
                 case .openverse: add(sources, source.displayName, #selector(MainWindowController.showOpenverse(_:)))
                 case .cma: add(sources, source.displayName, #selector(MainWindowController.showCMA(_:)))
                 default: add(sources, source.displayName, #selector(MainWindowController.showCatalog(_:))).representedObject = source.rawValue
                 }
+            }
+        }
+        // External sites open in the browser; Wallpier never fetches them.
+        let websites = NSMenu(title: "Browse Art Websites")
+        let websitesItem = NSMenuItem(title: websites.title, action: nil, keyEquivalent: "")
+        websitesItem.submenu = websites
+        viewMenu.addItem(websitesItem)
+        for group in SourceNavigation.websiteGroups {
+            let groupMenu = NSMenu(title: group.title)
+            let groupItem = NSMenuItem(title: group.title, action: nil, keyEquivalent: "")
+            groupItem.submenu = groupMenu
+            websites.addItem(groupItem)
+            for site in group.sites {
+                add(groupMenu, site.name + " (Opens in Browser)", #selector(MainWindowController.openWebsite(_:))).representedObject = site.url
             }
         }
         add(viewMenu, "Folder", #selector(MainWindowController.showLocal(_:)), "2")
