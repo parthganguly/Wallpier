@@ -4174,6 +4174,7 @@ extension WallpierTests {
             _ = NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item)
         }
         XCTAssertEqual(opened, SourceNavigation.websiteGroups.flatMap(\.sites).map(\.url))
+        XCTAssertEqual(Set(opened).count, opened.count, "Each website should appear once in the external menu")
         XCTAssertTrue(opened.allSatisfy { $0.scheme == "https" && $0.query == nil && $0.user == nil })
         XCTAssertTrue(opened.contains(URL(string: "https://artfol.app/")!))
         // Every site routes through the browser opener with a URL — never a native source or an import.
