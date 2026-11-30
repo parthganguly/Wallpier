@@ -4164,7 +4164,7 @@ extension WallpierTests {
         XCTAssertEqual(Array(rows[first...]), SourceNavigation.groups.flatMap { [$0.title] + $0.providers.map(\.displayName) })
         // Websites: labelled external, each an exact https URL handed to the injectable opener, no fetch.
         let sites = try XCTUnwrap(view.item(withTitle: "Browse Art Websites")?.submenu)
-        XCTAssertEqual(sites.items.map(\.title), ["Community", "Specialist", "Institutions"])
+        XCTAssertEqual(sites.items.map(\.title), SourceNavigation.websiteGroups.map(\.title))
         var opened: [URL] = []
         h.controller.urlOpenerForTesting = { opened.append($0) }
         let items = sites.items.flatMap { $0.submenu?.items ?? [] }
