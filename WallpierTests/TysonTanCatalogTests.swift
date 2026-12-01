@@ -292,6 +292,56 @@ extension WallpierTests {
         XCTAssertEqual(client.requestedURLs.count, before)
     }
 
+    // MARK: Per-work license (post 4113, Gracie the Pirate Gazelle)
+
+    private static let gracieRelease = "Sharing culture, Gracie is released it under Creative Commons Zero (Public Domain) license, "
+        + "you can use her for any purpose without restrictions."
+    private static let gracieUploads = "https://tysontan.com/wp-content/uploads/electrichearts_20171204_gazelletracker_gracie"
+
+    private static func gracieContent(license: String, extra: String = "") -> String {
+        "<figure><img src=\"\(gracieUploads)-810x1024.jpg\"/><figcaption>Gracie the Pirate Gazelle | "
+            + "<a href=\"\(gracieUploads).png\">Download Fullsize</a></figcaption></figure>" + extra + license
+    }
+
+    private static func gracie(_ license: String, extra: String = "") throws -> WallpaperReference {
+        try XCTUnwrap(TysonTanCatalogAdapter.reference(from: tysonRecord(
+            id: 4113, title: "Gracie the Pirate Gazelle", slug: "gracie-2017",
+            content: gracieContent(license: license, extra: extra))))
+    }
+
+    func testCatalogTysonTanCC0SectionLicensesOnlyThatWork() throws {
+        let h = "<h3>Public domain license</h3>"
+        let work = try Self.gracie(h + "<p>\(Self.gracieRelease)</p>")
+        XCTAssertEqual(work.licenseDescription, "CC0 1.0")
+        XCTAssertEqual(work.licenseURL?.absoluteString, "https://creativecommons.org/publicdomain/zero/1.0/")
+        XCTAssertEqual(work.originalURL.absoluteString, Self.gracieUploads + ".png")
+        XCTAssertEqual(work.thumbnailURL.absoluteString, Self.gracieUploads + "-810x1024.jpg")
+        XCTAssertEqual(try Self.gracie(h + "<p>Gracie the Pirate Gazelle is released under CC0.</p>").licenseDescription, "CC0 1.0")
+        XCTAssertNotNil(CatalogLibrary.licensePage(for: work))
+        XCTAssertEqual(work.catalog?.credit, "Tyson Tan (钛山)", "a waiver carries no copyright marker")
+        XCTAssertEqual(work.exportCredit, "Tyson Tan (钛山)")
+        XCTAssertEqual(work.displayCredit, "by Tyson Tan (钛山)")
+        XCTAssertFalse(work.isBrowseOnly)
+
+        // Incidental CC0 mentions outside the work's own license heading never relabel it.
+        let normal = try Self.gracie("", extra: "<p>The reference photo is Creative Commons Zero.</p>")
+        XCTAssertEqual(normal.licenseDescription, "CC BY-SA 4.0")
+        XCTAssertEqual(normal.catalog?.credit, "© Tyson Tan (钛山)")
+
+        // A mismatched subject, no work subject, conflicts and other licenses fall back to the source link.
+        for section in [h + "<p>Bella is released it under Creative Commons Zero (Public Domain) license, you can use her.</p>",
+                        h + "<p>Creative Commons Zero (Public Domain) license, you can use her for any purpose.</p>",
+                        h + "<p>Gracie is CC0, but the reference photo is not.</p>",
+                        h + "<p>Gracie is released it under Creative Commons Zero. Gracie is CC BY-SA.</p>",
+                        h + "<p>Gracie is in the public domain.</p>",
+                        "<h3>License</h3><p>Gracie is released under Creative Commons Zero.</p>"] {
+            let fallback = try Self.gracie(section)
+            XCTAssertTrue(fallback.isBrowseOnly, section)
+            XCTAssertNil(fallback.license)
+            XCTAssertNotNil(CatalogLibrary.sourcePage(for: fallback))
+        }
+    }
+
     // MARK: Persistence compatibility
 
     func testCatalogTysonTanJoinsTheSourcesWithoutDisturbingTheExistingTen() throws {

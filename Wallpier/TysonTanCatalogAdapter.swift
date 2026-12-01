@@ -36,6 +36,7 @@ struct TysonTanCatalogAdapter: CatalogAdapter {
     /// Raster types the original download path supports.
     static let rasterExtensions: Set<String> = ["png", "jpg", "jpeg"]
 
+    private static let cc0 = "https://creativecommons.org/publicdomain/zero/1.0/"
     private static let bySA = "https://creativecommons.org/licenses/by-sa/4.0/"
     /// The site-wide statement: the author's content is CC BY-SA unless otherwise noted.
     static let licenseName = "CC BY-SA"
@@ -161,24 +162,87 @@ struct TysonTanCatalogAdapter: CatalogAdapter {
         // Unknown full-size dimensions stay 0×0; a rendition's size is never presented as the original's.
         var original = page, preview = page
         var catalog = CatalogRecord(creator: creator, credit: "© Tyson Tan (钛山)", browseOnly: true)
-        if let content = post.content?.rendered, let figure = fullsizeFigure(in: content, title: rawTitle) {
+        var work = Rights.siteDefault
+        if let content = post.content?.rendered, case let granted = rights(in: content, title: rawTitle),
+           granted != .unsupported, let figure = fullsizeFigure(in: content, title: rawTitle) {
             original = figure.original
             preview = figure.preview
-            catalog = CatalogRecord(creator: creator, credit: "© Tyson Tan (钛山)", browseOnly: false)
+            work = granted
+            // CC0 is a waiver, not a reserved right: no copyright marker, just the credited author.
+            catalog = CatalogRecord(creator: creator, credit: work == .cc0 ? creator.name : "© Tyson Tan (钛山)", browseOnly: false)
         }
         return WallpaperReference(
             providerIdentifier: RemoteProviderID.tysonTan.rawValue, wallpaperID: String(identifier),
             sourcePageURL: page, originalURL: original, previewURL: preview, thumbnailURL: preview,
             width: 0, height: 0, uploader: creator.name, tags: ["mascot"], cachedLocalPath: nil,
-            title: rawTitle, license: catalog.browseOnly ? nil : licenseName,
-            licenseVersion: catalog.browseOnly ? nil : "4.0",
-            licenseURL: catalog.browseOnly ? nil : URL(string: bySA),
+            title: rawTitle, license: catalog.browseOnly ? nil : (work == .cc0 ? "cc0" : licenseName),
+            licenseVersion: catalog.browseOnly ? nil : (work == .cc0 ? "1.0" : "4.0"),
+            licenseURL: catalog.browseOnly ? nil : URL(string: work == .cc0 ? cc0 : bySA),
             catalog: catalog)
     }
 
     static func identifier(_ text: String) -> Int? {
         guard !text.isEmpty, text.count <= 8, let value = Int(text), (1...9_999_999).contains(value) else { return nil }
         return value
+    }
+
+    // MARK: Per-work rights
+
+    enum Rights: Equatable { case siteDefault, cc0, unsupported }
+
+    /// The work's own license section. Absent one, the site-wide CC BY-SA default stands. A heading
+    /// "Public domain license" whose section has exactly one CC0 sentence affirmatively releasing the work
+    /// (its clean exact title, or its name before " the ") under Creative Commons Zero, and nothing about
+    /// references, exceptions or other licenses, is CC0; any other license heading, or a conflicting or
+    /// subjectless section, is an unsupported own-work claim, so the record falls back to its source link.
+    /// Mentions outside such a heading never relabel the work.
+    static func rights(in content: String, title: String) -> Rights {
+        guard let headings = try? NSRegularExpression(pattern: "<h[1-6][^>]*>(.*?)</h[1-6]>",
+                                                      options: [.dotMatchesLineSeparators, .caseInsensitive])
+        else { return .unsupported }
+        let whole = content as NSString
+        let found = headings.matches(in: content, range: NSRange(location: 0, length: whole.length))
+        var result = Rights.siteDefault
+        for (index, match) in found.enumerated() {
+            let heading = DisplayText.clean(whole.substring(with: match.range(at: 1)), limit: .max).lowercased()
+            guard heading.contains("licen") else { continue }
+            let start = match.range.location + match.range.length
+            let end = index + 1 < found.count ? found[index + 1].range.location : whole.length
+            let section = DisplayText.clean(whole.substring(with: NSRange(location: start, length: end - start)),
+                                            limit: .max).lowercased()
+            let blockers = ["reference", "based on", "photo", "third", "except", "excluding", "not ", "cc by", "by-sa",
+                            "sharealike", "non-commercial", "noncommercial", "all rights", "attribution"]
+            guard heading == "public domain license", result == .siteDefault,
+                  !blockers.contains(where: { section.contains($0) }),
+                  releasesWork(section, title: title) else { return .unsupported }
+            result = .cc0
+        }
+        return result
+    }
+
+    /// Exactly one sentence names CC0, with an affirmative clause that names the work and the grant.
+    /// The author's page spells it "is released it under"; the plain form is accepted too.
+    private static func releasesWork(_ section: String, title: String) -> Bool {
+        let clean = DisplayText.clean(title).lowercased()
+        var subjects = [clean]
+        if let the = clean.range(of: " the "), the.lowerBound > clean.startIndex {
+            subjects.append(String(clean[..<the.lowerBound]))
+        }
+        let hits = section.components(separatedBy: ". ").filter { $0.contains("creative commons zero") || $0.contains("cc0") }
+        guard hits.count == 1 else { return false }
+        let names = ["creative commons zero", "cc0"].flatMap { name in
+            ["", " 1.0"].flatMap { version in
+                ["", " (public domain)", " (cc0)"].flatMap { alias in ["", " license"].map { name + version + alias + $0 } }
+            }
+        }
+        let prefixes = subjects.flatMap { ["\($0) is released under ", "\($0) is released it under "] }
+        return hits[0].split(separator: ",").contains { fragment in
+            let text = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clause = text.hasSuffix(".") ? String(text.dropLast()) : text
+            return prefixes.contains { prefix in
+                clause.hasPrefix(prefix) && names.contains(String(clause.dropFirst(prefix.count)))
+            }
+        }
     }
 
     // MARK: The author's caption-bound grant
