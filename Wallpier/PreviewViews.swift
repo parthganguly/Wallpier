@@ -291,15 +291,22 @@ final class DesktopPreviewView: NSView {
 
     var stageRect: CGRect {
         let metrics = isDrawingCropBleed ? activeCropMetrics : nil
-        let stage = Self.stageRect(
+        let initialStage = Self.stageRect(
             in: bounds.insetBy(dx: 1, dy: 1),
             display: displayPixelSize,
             bleedHorizontally: metrics?.cropsHorizontally ?? false,
             bleedVertically: metrics?.cropsVertically ?? false
         )
-        guard metrics != nil, let image else { return stage }
+        guard metrics != nil, let image else { return initialStage }
         let available = bounds.insetBy(dx: 4, dy: 4)
-        guard !available.isEmpty else { return stage }
+        guard !available.isEmpty else { return initialStage }
+
+        // Pixel-aligned stage bounds can round width and height differently. In a proof, keep
+        // the display's aspect exact so the artwork intersection agrees with the crop metrics.
+        let aspect = displayPixelSize.width / displayPixelSize.height
+        let height = min(initialStage.height, initialStage.width / aspect)
+        let width = height * aspect
+        let stage = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
 
         // Fit the complete proof into the view. Both rectangles use the same scale so the area
         // outside the frame always represents the entire crop, even on extreme panoramas.

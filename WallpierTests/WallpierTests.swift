@@ -9111,7 +9111,7 @@ extension WallpierTests {
 
     @MainActor
     func testCropProofKeepsExtremeArtworkInsideProportionalViewport() throws {
-        let stage = DesktopPreviewView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
+        let stage = DesktopPreviewView(frame: NSRect(x: 0, y: 0, width: 567, height: 474))
         stage.image = NSImage(size: CGSize(width: 100, height: 100))
         stage.displayPixelSize = CGSize(width: 2880, height: 1800)
         let ordinaryViewport = stage.stageRect
@@ -9119,7 +9119,8 @@ extension WallpierTests {
             (CGSize(width: 10000, height: 204), .fill),
             (CGSize(width: 204, height: 10000), .fill),
             (CGSize(width: 10000, height: 204), .center),
-            (CGSize(width: 10000, height: 10000), .center)
+            (CGSize(width: 10000, height: 10000), .center),
+            (CGSize(width: 5616, height: 3744), .fill)
         ]
 
         for example in cases {
@@ -9131,8 +9132,8 @@ extension WallpierTests {
                                                        display: stage.displayPixelSize, scaling: stage.scaling)
             let metrics = try XCTUnwrap(stage.activeCropMetrics)
             XCTAssertTrue(stage.bounds.insetBy(dx: 3, dy: 3).contains(artwork), "The proof shows the whole image")
-            XCTAssertEqual(min(1, viewport.width / artwork.width), metrics.visibleWidthFraction, accuracy: 0.001)
-            XCTAssertEqual(min(1, viewport.height / artwork.height), metrics.visibleHeightFraction, accuracy: 0.001)
+            XCTAssertEqual(min(1, viewport.width / artwork.width), metrics.visibleWidthFraction, accuracy: 0.000_001)
+            XCTAssertEqual(min(1, viewport.height / artwork.height), metrics.visibleHeightFraction, accuracy: 0.000_001)
             stage.showsCropBleed = false
             XCTAssertEqual(stage.stageRect, ordinaryViewport)
         }
