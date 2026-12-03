@@ -180,6 +180,8 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     /// The author's own WordPress gallery feed, read from his site's documented REST collection.
     case tysonTan
     case artic
+    /// The Blender Institute Archive's CC0 Backgrounds texture category, from its own public pages.
+    case blenderArchive
 
     var isCatalog: Bool {
         switch self {
@@ -204,6 +206,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .flickr: return "Flickr"
         case .saam: return "Smithsonian American Art"
         case .artic: return "Art Institute of Chicago"
+        case .blenderArchive: return "Blender Archive"
         case .portfolios: return "Artist Portfolios"
         case .opengameart: return "OpenGameArt"
         case .rijksmuseum: return "Rijksmuseum"

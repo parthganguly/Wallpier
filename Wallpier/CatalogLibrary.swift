@@ -188,7 +188,7 @@ final class CatalogLibrary {
             PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter(),
             OpenGameArtCatalogAdapter(), RijksCatalogAdapter(), LOCCatalogAdapter(), EndlessSkyCatalogAdapter(),
             NGACatalogAdapter(), WeasylCatalogAdapter(), FlickrFeedAdapter(), TysonTanCatalogAdapter(),
-            SAAMCatalogAdapter(), ArticCatalogAdapter()
+            SAAMCatalogAdapter(), ArticCatalogAdapter(), BlenderArchiveCatalogAdapter()
         ]
         return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
     }

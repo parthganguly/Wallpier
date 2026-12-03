@@ -12,7 +12,7 @@ enum SourceNavigation {
         Group(title: "Museums & Archives", providers: [.cma, .met, .wellcome, .rijksmuseum, .locFreeToUse, .nga, .saam, .artic]),
         Group(title: "Photography & Space", providers: [.openverse, .inaturalist, .nasa]),
         Group(title: "Artist Communities", providers: [.weasyl, .flickr, .tysonTan]),
-        Group(title: "Wallpapers & Digital", providers: [.wallhaven, .plasma, .pepper, .portfolios, .opengameart, .endlessSky])
+        Group(title: "Wallpapers & Digital", providers: [.wallhaven, .plasma, .pepper, .portfolios, .opengameart, .endlessSky, .blenderArchive])
     ]
 
     /// Browser-only sites: opened in the user's browser, never fetched by Wallpier.
@@ -69,6 +69,7 @@ extension RemoteProviderID {
         case .weasyl: return "paintpalette"
         case .endlessSky: return "sparkles"
         case .pepper, .opengameart: return "paintbrush"
+        case .blenderArchive: return "film"
         case .inaturalist: return "leaf"
         case .nasa: return "sparkles"
         case .portfolios: return "person.crop.square"

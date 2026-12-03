@@ -1137,6 +1137,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         searchField.placeholderString = state.discoverProvider == .nga ? "Search the Gallery snapshot"
             : state.discoverProvider == .saam ? "Search the Smithsonian snapshot"
             : state.discoverProvider == .artic ? "Search the Art Institute snapshot"
+            : state.discoverProvider == .blenderArchive ? "Search the Blender snapshot"
             : state.discoverProvider == .flickr ? "Filter recent Flickr art"
             : state.discoverProvider == .locFreeToUse ? LOCCatalogAdapter.searchLabel()
             : state.discoverProvider.filtersPublishedCatalog
@@ -1152,6 +1153,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .locFreeToUse: searchField.setAccessibilityHelp("Searches only the Library of Congress Free to Use and Reuse dataset, not the whole Library")
         case .nga: searchField.setAccessibilityHelp(NGACatalogAdapter.snapshotDescription)
         case .artic: searchField.setAccessibilityHelp(ArticCatalogAdapter.snapshotDescription)
+        case .blenderArchive: searchField.setAccessibilityHelp(BlenderArchiveCatalogAdapter.snapshotDescription)
         case .weasyl: searchField.setAccessibilityHelp("Searches titles, uploader accounts and tags in Weasyl’s public frontpage")
         case .flickr: searchField.setAccessibilityHelp("Filters Flickr’s own public tagged recent-upload feeds on this Mac; Flickr itself is never searched")
         case .saam:
@@ -2006,6 +2008,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
         if reference.provider == .artic {
             return "Open this catalogue record on the Art Institute of Chicago website."
+        }
+        if reference.provider == .blenderArchive, reference.isBrowseOnly {
+            return "This Blender Institute Archive record is listed as text only. Open it on the archive to download the file."
         }
         if reference.cmaKind == .metadataOnly { return "No downloadable image is listed for this record. View it on the Cleveland Museum of Art." }
         guard let restriction = reference.exportRestriction else { return nil }
@@ -4098,6 +4103,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             if ref.provider == .opengameart, ref.isBrowseOnly {
                 let lines: [String?] = [ref.displayTitle, ref.catalog?.credit, "Open on OpenGameArt"]
                 item.setCaption(lines.compactMap { $0 }.joined(separator: "\n"), style: .text)
+                return item
+            }
+            // A Blender row that isn't settable is the pinned snapshot's text and source link; no image is requested.
+            if ref.provider == .blenderArchive, ref.isBrowseOnly {
+                item.setCaption([ref.displayTitle, ref.catalog?.credit, "Open on Blender Institute Archive ↗"]
+                                .compactMap { $0 }.joined(separator: "\n"), style: .text)
                 return item
             }
             if ref.provider == .artic {
