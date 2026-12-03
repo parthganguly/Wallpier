@@ -7671,6 +7671,15 @@ extension WallpierTests {
         c.toggleViewer(nil); XCTAssertFalse(c.isViewerVisible)
         let textRow = c.collectionView(c.collectionView, itemForRepresentedObjectAt: IndexPath(item: 3, section: 0)) as? WallpaperCollectionViewItem
         XCTAssertEqual(textRow?.captionText, "Plain Copyrighted\nabout 1831\nKatsushika Hokusai\nView on Cleveland Museum of Art ↗")
+        let browseMenu = c.itemMenu()
+        XCTAssertEqual(browseMenu.items.filter { !$0.isSeparatorItem }.map(\.title),
+                       ["Back to Gallery", "Open on Cleveland Museum of Art", "Copy Link"])
+        XCTAssertFalse(browseMenu.items.first?.isSeparatorItem ?? true)
+        var sourcePages: [URL] = []
+        c.urlOpenerForTesting = { sourcePages.append($0) }
+        let sourceAction = try XCTUnwrap(browseMenu.item(withTitle: "Open on Cleveland Museum of Art"))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(sourceAction.action), to: sourceAction.target, from: sourceAction))
+        XCTAssertEqual(sourcePages, [URL(string: "https://clevelandart.org/art/1930.900004")!])
         XCTAssertFalse(thumbnails.requested.contains { $0.absoluteString.contains("900004") }, "A text row never asks for an image")
         XCTAssertEqual(network.mediaEvents, [])
         XCTAssertTrue(network.urls.allSatisfy { $0.host == "openaccess-api.clevelandart.org" })
@@ -7678,6 +7687,8 @@ extension WallpierTests {
         // A settable work: preview downloads nothing; the credit and the museum link are shown.
         selectCMAItem(0, in: c)
         XCTAssertTrue(c.setWallpaperButton.isEnabled); XCTAssertFalse(c.favoriteButton.isHidden)
+        XCTAssertNotNil(c.itemMenu().item(withTitle: "Set Wallpaper"))
+        XCTAssertNotNil(c.itemMenu().item(withTitle: "Add to Collection"))
         c.toggleViewer(nil); XCTAssertTrue(c.isViewerVisible)
         reached = await eventually { c.stageView.image != nil }
         XCTAssertTrue(reached)
@@ -7743,6 +7754,41 @@ extension WallpierTests {
         XCTAssertEqual(attribution.attribute(.link, at: linkAt, effectiveRange: nil) as? URL, URL(string: "https://clevelandart.org/art/1930.152506"))
         XCTAssertFalse(relaunched.moreByButton.isHidden, "The creator can be reopened from a saved favorite")
         relaunched.window?.close()
+    }
+
+    @MainActor
+    func testLegacyBrowseOnlyFavoriteCanBeRemovedAndUndone() throws {
+        let ref = Self.cmaReference(900004, title: "Published record", license: "Copyrighted", web: nil, printSize: nil)
+        XCTAssertTrue(ref.isBrowseOnly)
+        let root = try historyTestFolder()
+        let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 1120, height: 720), appearance: .aqua) { state in
+            state.favorites = [ref]
+            state.selectedRemoteIdentity = ref.identityKey
+        }
+        defer {
+            window.close()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = WallpaperStateStore(stateURL: root.appendingPathComponent("state.json"))
+        let menu = controller.itemMenu()
+        let remove = try XCTUnwrap(menu.item(withTitle: "Remove from Favorites"))
+        let action = try XCTUnwrap(remove.action)
+        XCTAssertTrue(controller.validateMenuItem(remove))
+        XCTAssertNil(menu.item(withTitle: "Add to Collection"))
+
+        let undo = try XCTUnwrap(window.undoManager)
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        XCTAssertTrue(NSApp.sendAction(action, to: remove.target, from: remove))
+        undo.endUndoGrouping()
+        XCTAssertTrue(store.load().favorites.isEmpty)
+
+        undo.undo()
+        XCTAssertEqual(store.load().favorites.map(\.identityKey), [ref.identityKey])
+        undo.beginUndoGrouping()
+        controller.removeSelected(nil)
+        undo.endUndoGrouping()
+        XCTAssertTrue(store.load().favorites.isEmpty)
     }
 
     @MainActor
