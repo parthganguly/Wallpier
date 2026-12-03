@@ -8776,7 +8776,7 @@ extension WallpierTests {
         defer { try? FileManager.default.removeItem(at: root) }
         // Minimum window height guarantees the 20+ provider sidebar scrolls and Wallpapers & Digital sits below the top fold.
         let (c, window) = makeCaptureController(root: root, size: NSSize(width: 820, height: 540), appearance: .aqua,
-                                                windowClass: KeyTestWindow.self, network: network) { state in
+                                                network: network, windowClass: KeyTestWindow.self) { state in
             state.currentSource = .favorites
             state.discoverProvider = .wallhaven
         }
