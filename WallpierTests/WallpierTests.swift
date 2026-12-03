@@ -8981,13 +8981,13 @@ extension WallpierTests {
             displayPixelSize: display, scaling: .center, fidelity: .lowResolution),
             "Center mode cannot truthfully estimate 1:1 crop without known original pixel dimensions")
 
-        // 2. Stage geometry & pixel rendering: baseline unchanged, bleed stays >= 64% of baseline and draws outer flanks.
+        // 2. A moderate crop still draws its outer flanks around a readable display frame.
         let stage = DesktopPreviewView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
-        let pattern = NSImage(cgImage: CompositionFixtures.pattern(original: CGSize(width: 5120, height: 1440),
-                                                                   canvas: CGSize(width: 300, height: 84)),
-                              size: CGSize(width: 300, height: 84))
+        let pattern = NSImage(cgImage: CompositionFixtures.pattern(original: CGSize(width: 2880, height: 1440),
+                                                                   canvas: CGSize(width: 300, height: 150)),
+                              size: CGSize(width: 300, height: 150))
         stage.image = pattern
-        stage.imagePixelSize = CGSize(width: 5120, height: 1440)
+        stage.imagePixelSize = CGSize(width: 2880, height: 1440)
         stage.displayPixelSize = display
         stage.scaling = .fill
         stage.previewFidelity = .lowResolution
@@ -9107,5 +9107,34 @@ extension WallpierTests {
         XCTAssertFalse(c.isCropBleedPinned)
         XCTAssertFalse(c.stageView.showsCropBleed)
         XCTAssertTrue(network.downloads.isEmpty, "Crop proofing never downloads originals")
+    }
+
+    @MainActor
+    func testCropProofKeepsExtremeArtworkInsideProportionalViewport() throws {
+        let stage = DesktopPreviewView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
+        stage.image = NSImage(size: CGSize(width: 100, height: 100))
+        stage.displayPixelSize = CGSize(width: 2880, height: 1800)
+        let ordinaryViewport = stage.stageRect
+        let cases: [(original: CGSize, scaling: ScalingMode)] = [
+            (CGSize(width: 10000, height: 204), .fill),
+            (CGSize(width: 204, height: 10000), .fill),
+            (CGSize(width: 10000, height: 204), .center),
+            (CGSize(width: 10000, height: 10000), .center)
+        ]
+
+        for example in cases {
+            stage.imagePixelSize = example.original
+            stage.scaling = example.scaling
+            stage.showsCropBleed = true
+            let viewport = stage.stageRect
+            let artwork = DesktopPreviewView.imageRect(in: viewport, image: stage.imagePixelSize,
+                                                       display: stage.displayPixelSize, scaling: stage.scaling)
+            let metrics = try XCTUnwrap(stage.activeCropMetrics)
+            XCTAssertTrue(stage.bounds.insetBy(dx: 3, dy: 3).contains(artwork), "The proof shows the whole image")
+            XCTAssertEqual(min(1, viewport.width / artwork.width), metrics.visibleWidthFraction, accuracy: 0.001)
+            XCTAssertEqual(min(1, viewport.height / artwork.height), metrics.visibleHeightFraction, accuracy: 0.001)
+            stage.showsCropBleed = false
+            XCTAssertEqual(stage.stageRect, ordinaryViewport)
+        }
     }
 }

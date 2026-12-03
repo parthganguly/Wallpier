@@ -227,10 +227,12 @@ final class DesktopPreviewView: NSView {
         unavailableLabel.sizeToFit()
         unavailableLabel.setFrameOrigin(NSPoint(x: (stage.midX - unavailableLabel.frame.width / 2).rounded(),
                                                 y: (stage.midY - unavailableLabel.frame.height / 2).rounded()))
-        // The save control rides the desktop's own upper-right corner, so it stays put as the window resizes.
+        // Keep Save accessible in Focus mode without covering a small crop viewport.
         if let accessory = cornerAccessory {
             let size = accessory.frame.size
-            accessory.setFrameOrigin(NSPoint(x: stage.maxX - size.width - 10, y: stage.maxY - size.height - 10))
+            let fitsStage = stage.width >= size.width + 20 && stage.height >= size.height + 20
+            let anchor = isDrawingCropBleed && !fitsStage ? bounds : stage
+            accessory.setFrameOrigin(NSPoint(x: anchor.maxX - size.width - 10, y: anchor.maxY - size.height - 10))
         }
     }
 
@@ -245,9 +247,7 @@ final class DesktopPreviewView: NSView {
 
     required init?(coder: NSCoder) { fatalError("Use programmatic initialization") }
 
-    /// The largest display-shaped rectangle that fits in `bounds`. When crop bleed is active on one or
-    /// both axes, reserves a restrained outer margin so clipped artwork can appear outside the bezel
-    /// without shrinking the display frame below 64% of its baseline size.
+    /// The largest display-shaped rectangle that fits in `bounds`, with optional initial room for bleed.
     static func stageRect(in bounds: CGRect, display: CGSize, bleedHorizontally: Bool = false, bleedVertically: Bool = false) -> CGRect {
         func fit(in rect: CGRect) -> CGRect {
             let aspect = display.width > 0 && display.height > 0 ? display.width / display.height : 1.6
@@ -291,27 +291,42 @@ final class DesktopPreviewView: NSView {
 
     var stageRect: CGRect {
         let metrics = isDrawingCropBleed ? activeCropMetrics : nil
-        return Self.stageRect(
+        let stage = Self.stageRect(
             in: bounds.insetBy(dx: 1, dy: 1),
             display: displayPixelSize,
             bleedHorizontally: metrics?.cropsHorizontally ?? false,
             bleedVertically: metrics?.cropsVertically ?? false
         )
+        guard metrics != nil, let image else { return stage }
+        let available = bounds.insetBy(dx: 4, dy: 4)
+        guard !available.isEmpty else { return stage }
+
+        // Fit the complete proof into the view. Both rectangles use the same scale so the area
+        // outside the frame always represents the entire crop, even on extreme panoramas.
+        let artwork = imageRect(in: stage, for: image)
+        let scale = min(1, available.width / artwork.width, available.height / artwork.height)
+        let size = CGSize(width: stage.width * scale, height: stage.height * scale)
+        return CGRect(x: stage.midX - size.width / 2, y: stage.midY - size.height / 2, width: size.width, height: size.height)
+    }
+
+    private func imageRect(in stage: CGRect, for image: NSImage) -> CGRect {
+        let original = imagePixelSize.width > 0 && imagePixelSize.height > 0 ? imagePixelSize : image.size
+        return Self.imageRect(in: stage, image: original, display: displayPixelSize, scaling: scaling)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let stage = stageRect
         let scale = window?.backingScaleFactor ?? 2
         let drawBleed = isDrawingCropBleed
-        let outline = NSBezierPath(roundedRect: stage, xRadius: 6, yRadius: 6)
+        let cornerRadius = max(0, min(6, stage.width / 2, stage.height / 2))
+        let outline = NSBezierPath(roundedRect: stage, xRadius: cornerRadius, yRadius: cornerRadius)
 
         if let image, drawBleed {
-            let original = imagePixelSize.width > 0 ? imagePixelSize : image.size
-            let target = Self.imageRect(in: stage, image: original, display: displayPixelSize, scaling: scaling)
+            let target = imageRect(in: stage, for: image)
             let source = Self.cropRect(of: image.size, toAspectOf: target.size)
-            let bleedRect = target.intersection(bounds.insetBy(dx: 4, dy: 4))
-            if !bleedRect.isEmpty {
-                let bleedPath = NSBezierPath(roundedRect: bleedRect, xRadius: 4, yRadius: 4)
+            if !target.isEmpty {
+                let bleedRadius = min(4, target.width / 2, target.height / 2)
+                let bleedPath = NSBezierPath(roundedRect: target, xRadius: bleedRadius, yRadius: bleedRadius)
                 let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
                 NSGraphicsContext.saveGraphicsState()
                 bleedPath.addClip()
@@ -330,8 +345,7 @@ final class DesktopPreviewView: NSView {
             NSGraphicsContext.saveGraphicsState()
             outline.addClip()
             NSGraphicsContext.current?.imageInterpolation = .high
-            let original = imagePixelSize.width > 0 ? imagePixelSize : image.size
-            let target = Self.imageRect(in: stage, image: original, display: displayPixelSize, scaling: scaling)
+            let target = imageRect(in: stage, for: image)
             image.draw(in: target, from: Self.cropRect(of: image.size, toAspectOf: target.size), operation: .sourceOver, fraction: 1)
             NSGraphicsContext.restoreGraphicsState()
         }
@@ -339,7 +353,8 @@ final class DesktopPreviewView: NSView {
         if drawBleed {
             let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
             let lineWidth: CGFloat = highContrast ? 2 : 1.5
-            let frame = NSBezierPath(roundedRect: stage.insetBy(dx: -lineWidth / 2, dy: -lineWidth / 2), xRadius: 6, yRadius: 6)
+            let frame = NSBezierPath(roundedRect: stage.insetBy(dx: -lineWidth / 2, dy: -lineWidth / 2),
+                                     xRadius: cornerRadius, yRadius: cornerRadius)
             Theme.accentText.setStroke()
             frame.lineWidth = lineWidth
             frame.stroke()
