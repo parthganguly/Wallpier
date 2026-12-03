@@ -3508,7 +3508,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if let metrics {
             cropProofingLabel.stringValue = metrics.summary
             cropProofingNotice.toolTip = metrics.isCropped
-                ? "Muted artwork outside the vermilion frame shows what \(scalingTitle(metrics.scaling)) crops off this display."
+                ? "Preview estimate: muted artwork outside the vermilion frame shows what \(scalingTitle(metrics.scaling)) is expected to crop on this display."
                 : metrics.summary
             cropProofingNotice.setAccessibilityLabel(metrics.summary)
             cropProofingNotice.isHidden = false

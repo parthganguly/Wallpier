@@ -183,6 +183,9 @@ final class SidebarController: NSObject, NSOutlineViewDataSource, NSOutlineViewD
         let currentTop = scrollView.contentView.contentInsets.top
         if currentTop != lastObservedContentInsetsTop {
             lastObservedContentInsetsTop = currentTop
+            if pendingRevealItem != nil {
+                revealPendingItemIfPossible()
+            }
             return
         }
         guard !isReloading, !isProgrammaticScroll else { return }
