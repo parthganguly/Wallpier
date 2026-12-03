@@ -76,11 +76,11 @@ enum SourceCapability: Equatable {
     var footerGuidance: String {
         switch self {
         case .nativeImages:
-            return "Browsed in Wallpier with direct desktop preview and wallpaper apply."
+            return "Preview and set artwork in Wallpier."
         case .mixedImagesAndLinks:
-            return "Includes in-app wallpapers alongside browse-only official source links."
+            return "Preview artworks or open official source links."
         case .textCatalogLinks:
-            return "Text-only catalogue in Wallpier — records open on their official site."
+            return "Open records on the official site."
         }
     }
 
@@ -161,7 +161,7 @@ enum SourceNavigatorRow: Equatable {
 /// Builds and filters the unified Quick Source Navigator list from the single `SourceNavigation` truth.
 enum SourceNavigatorModel {
     static let defaultFooterGuidance = "↑↓ to choose · Return to open · Esc to close"
-    static let externalWebsiteGuidance = "Opens in your default browser — never fetched by Wallpier."
+    static let externalWebsiteGuidance = "Opens in your default browser."
 
     static func rows(for snapshot: SourceNavigatorSnapshot, scope: SourceNavigatorScope, query: String) -> [SourceNavigatorRow] {
         let tokens = query.trimmingCharacters(in: .whitespacesAndNewlines)
