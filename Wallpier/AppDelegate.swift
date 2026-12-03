@@ -137,6 +137,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(viewMenu, "Collections", #selector(MainWindowController.showCollections(_:)), "4")
         viewMenu.addItem(.separator())
         add(viewMenu, "Preview on Desktop", #selector(MainWindowController.toggleViewer(_:)), "y")
+        add(viewMenu, "Show Crop Proofing", #selector(MainWindowController.toggleCropBleed(_:)))
+        add(viewMenu, "Cycle Scaling Mode", #selector(MainWindowController.cycleScalingMode(_:)))
         add(viewMenu, "Larger Thumbnails", #selector(MainWindowController.makeThumbnailsLarger(_:)), "+")
         add(viewMenu, "Smaller Thumbnails", #selector(MainWindowController.makeThumbnailsSmaller(_:)), "-")
         viewMenu.addItem(.separator())

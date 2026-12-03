@@ -2681,6 +2681,7 @@ extension WallpierTests {
     @MainActor
     private func batch2Controller(_ network: Batch2Network, _ thumbnails: CompositionThumbnails = CompositionThumbnails(),
                                   items: [[String: Any]] = CompositionFixtures.shapeListings(), screens: [NSScreen]? = nil,
+                                  windowClass: NSWindow.Type = NSWindow.self,
                                   desktop: WallpaperService = SetAuditWallpaperService(),
                                   configure: (inout WallpaperState) -> Void = { _ in }) async throws -> (MainWindowController, NSWindow, URL) {
         network.pageItems = items
@@ -2693,7 +2694,7 @@ extension WallpierTests {
                                     rateLimit: decoded.rateLimit)
         let root = try historyTestFolder()
         let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 1120, height: 720), appearance: .aqua,
-                                                         network: network, desktop: desktop, thumbnails: thumbnails, page: page,
+                                                         network: network, windowClass: windowClass, desktop: desktop, thumbnails: thumbnails, page: page,
                                                          screens: screens, configure: configure)
         addTeardownBlock {
             let tasks = await MainActor.run { () -> [Task<Void, Never>] in
@@ -4956,6 +4957,21 @@ extension WallpierTests {
             _ = await eventually { c.stageView.image != nil }
             await shot("09-favorites-preview")
 
+            thumbnails.failing = []
+            c.toggleViewer(nil)
+            c.showDiscover(nil)
+            c.toggleViewer(nil)
+            await show("sw03", .fill)
+            c.toggleCropBleed(nil)
+            await shot("11-preview-ultrawide-crop-bleed")
+            await show("sw02", .fill)
+            await shot("12-preview-portrait-crop-bleed")
+            size = window.minSize
+            await show("sw03", .fill)
+            await shot("13-preview-minimum-crop-bleed")
+            size = NSSize(width: 1120, height: 720)
+            c.toggleViewer(nil)
+
             let emptyRoot = try historyTestFolder()
             defer { try? FileManager.default.removeItem(at: emptyRoot) }
             let (e, emptyWindow) = makeCaptureController(root: emptyRoot, size: NSSize(width: 1120, height: 720), appearance: appearance,
@@ -5537,6 +5553,22 @@ extension WallpierTests {
 
 extension WallpierTests {
     /// What Wallpier asks NSWorkspace for (what macOS then renders is verified only by the opt-in physical check).
+    @MainActor
+    func testPreviewMatUsesReportedDisplayColorWithNeutralFallback() {
+        let color = NSColor(deviceRed: 0.72, green: 0.65, blue: 0.53, alpha: 1)
+        let stage = DesktopPreviewView(frame: NSRect(x: 0, y: 0, width: 480, height: 300))
+        XCTAssertNil(WallpaperService.desktopFillColor(from: [:]))
+        XCTAssertEqual(stage.effectiveDesktopColor, DesktopPreviewView.desktopColor)
+
+        stage.reportedDesktopFillColor = WallpaperService.desktopFillColor(from: [.fillColor: color])
+        XCTAssertEqual(stage.effectiveDesktopColor, color)
+        XCTAssertNil(WallpaperService.desktopImageOptions(for: .fit)[.fillColor])
+        XCTAssertNil(WallpaperService.desktopImageOptions(for: .center)[.fillColor])
+
+        stage.reportedDesktopFillColor = nil
+        XCTAssertEqual(stage.effectiveDesktopColor, DesktopPreviewView.desktopColor)
+    }
+
     func testFitAsksNSWorkspaceForProportionalScalingWithoutClipping() {
         func options(_ mode: ScalingMode) -> (scaling: UInt?, clipping: Bool?) {
             let o = WallpaperService.desktopImageOptions(for: mode)
@@ -8712,5 +8744,398 @@ extension WallpierTests {
         XCTAssertEqual(nasa("NASA/JSC · NASA Image and Video Library").exportCredit, "NASA/JSC")
         XCTAssertNil(nasa("Jane Doe · NASA Image and Video Library").exportCredit, "Only a trusted NASA credit is reused")
         XCTAssertNil(nasa(nil).exportCredit)
+    }
+}
+
+// MARK: - Batch II: sidebar active-source visibility, keyboard scaling & truthful crop proofing
+
+extension WallpierTests {
+    @MainActor
+    func testSidebarRevealsActiveSourceOnInitialAndExplicitNavigationWhilePreservingUserScrollOnRefreshes() async throws {
+        // 1. Initial launch with a deep, below-the-fold active source reveals it automatically.
+        let initialRoot = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: initialRoot) }
+        let deepCollections = (1...18).map { WallpaperCollection(name: "Study \($0)") }
+        let deepTarget = try XCTUnwrap(deepCollections.last)
+        let (initialController, initialWindow) = makeCaptureController(root: initialRoot, size: NSSize(width: 820, height: 540),
+                                                                       appearance: .aqua, windowClass: KeyTestWindow.self) { state in
+            state.collections = deepCollections
+            state.selectedCollectionID = deepTarget.id
+            state.currentSource = .collections
+        }
+        defer { initialWindow.close() }
+        initialWindow.orderFront(nil)
+        initialWindow.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(initialController.sidebarForTesting.selectedItem, .collection(deepTarget.id))
+        XCTAssertTrue(initialController.sidebarForTesting.isItemVisible(.collection(deepTarget.id)),
+                      "Initial startup must reveal a below-the-fold active source")
+
+        // 2. Explicit navigation vs routine refreshes with intentional user scroll.
+        let network = Batch2Network()
+        let root = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Minimum window height guarantees the 20+ provider sidebar scrolls and Wallpapers & Digital sits below the top fold.
+        let (c, window) = makeCaptureController(root: root, size: NSSize(width: 820, height: 540), appearance: .aqua,
+                                                network: network, windowClass: KeyTestWindow.self) { state in
+            state.currentSource = .favorites
+            state.discoverProvider = .wallhaven
+        }
+        defer {
+            [c.searchTask, c.downloadTask, c.detailTask, c.undoValidationTask].forEach { $0?.cancel() }
+            window.close()
+        }
+        window.orderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let sidebar = c.sidebarForTesting
+
+        // Initial launch in Favorites: active source is visible at the top.
+        XCTAssertEqual(sidebar.selectedItem, .favorites)
+        XCTAssertTrue(sidebar.isItemVisible(.favorites), "Initial active source must be visible")
+        XCTAssertFalse(sidebar.isItemVisible(.discover), "Precondition: Wallhaven sits below the fold at 820×540")
+
+        // Explicit navigation to Wallhaven (deep in Wallpapers & Digital) reveals it cleanly.
+        c.showDiscover(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(sidebar.selectedItem, .discover)
+        XCTAssertTrue(sidebar.isItemVisible(.discover), "Explicit navigation must reveal Wallhaven")
+
+        // Explicit navigation back to Favorites reveals Favorites (near the top).
+        c.showFavorites(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(sidebar.selectedItem, .favorites)
+        XCTAssertTrue(sidebar.isItemVisible(.favorites))
+
+        // Explicit navigation to a collapsed group's source expands the group and reveals the row.
+        if let digitalGroup = sidebar.rows.first(where: { $0.item == nil && $0.title == "Wallpapers & Digital" }) {
+            sidebar.outlineView.collapseItem(digitalGroup)
+            XCTAssertFalse(sidebar.outlineView.isItemExpanded(digitalGroup))
+        }
+        c.showDiscover(provider: .blenderArchive)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(sidebar.selectedItem, .catalog(.blenderArchive))
+        XCTAssertTrue(sidebar.isItemVisible(.catalog(.blenderArchive)), "Explicit navigation expands collapsed group and reveals active source")
+
+        // Intentional user scroll away from the active source must be preserved across routine refreshes.
+        let clipView = sidebar.scrollView.contentView
+        let topOrigin = NSPoint(x: 0, y: -clipView.contentInsets.top)
+        clipView.scroll(to: topOrigin)
+        sidebar.scrollView.reflectScrolledClipView(clipView)
+        NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: clipView)
+        let intentionalY = clipView.bounds.origin.y
+        XCTAssertFalse(sidebar.isItemVisible(.catalog(.blenderArchive)), "User intentionally scrolled back to the top")
+
+        // Routine refreshes: favoriting, changing rotation interval, and re-running a search in the same source.
+        c.showDiscover(provider: .wallhaven)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(sidebar.isItemVisible(.discover))
+        clipView.scroll(to: topOrigin)
+        sidebar.scrollView.reflectScrolledClipView(clipView)
+        NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: clipView)
+        let scrolledY = clipView.bounds.origin.y
+        XCTAssertFalse(sidebar.isItemVisible(.discover))
+
+        c.toggleFavorite(nil)
+        XCTAssertEqual(clipView.bounds.origin.y, scrolledY, accuracy: 0.5, "Favoriting (badge refresh) must preserve intentional sidebar scroll")
+        c.rotationPopUp.selectItem(at: 1)
+        c.rotationSelectionChanged()
+        XCTAssertEqual(clipView.bounds.origin.y, scrolledY, accuracy: 0.5, "Rotation refresh must preserve intentional sidebar scroll")
+        c.rotationPopUp.selectItem(at: 0)
+        c.rotationSelectionChanged()
+        c.search(nil)
+        XCTAssertEqual(clipView.bounds.origin.y, scrolledY, accuracy: 0.5, "Routine same-source search must preserve intentional sidebar scroll")
+
+        // Explicit navigation from Favorites via Search switches to Discover and reveals the active source again.
+        c.showFavorites(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(sidebar.selectedItem, .favorites)
+        c.search(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(sidebar.selectedItem, .discover)
+        XCTAssertTrue(sidebar.isItemVisible(.discover), "Search switching from Favorites to Discover reveals the active source")
+        XCTAssertEqual(intentionalY, scrolledY, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testNativeKeyboardScalingCyclesModesPersistsAndPreservesFitAndUndo() async throws {
+        let network = Batch2Network(), desktop = SetAuditWallpaperService()
+        let (c, window, root) = try await batch2Controller(network, windowClass: KeyTestWindow.self, desktop: desktop) { state in
+            state.scalingMode = .fit
+        }
+        window.orderFront(nil)
+        let store = WallpaperStateStore(stateURL: root.appendingPathComponent("state.json"))
+        let prior = root.appendingPathComponent("prior.png")
+        try writeTestImage(to: prior); desktop.current = prior
+        let download = root.appendingPathComponent("download.png")
+        try CompositionFixtures.writeOriginal(CGSize(width: 3840, height: 2160), to: download)
+        network.originalFile = download
+
+        c.showDiscover(nil)
+        XCTAssertEqual(c.state.scalingMode, .fit)
+        XCTAssertEqual(c.stageView.scaling, .fit)
+
+        // Pressing S in the gallery (preview closed) does not alter scaling.
+        window.makeFirstResponder(c.collectionView)
+        key("s", code: 1, in: window)
+        XCTAssertEqual(c.state.scalingMode, .fit, "S only cycles scaling in Desktop Preview")
+
+        // Open preview: plain S cycles Fit → Fill → Center → Fit through the real popup & persistence path.
+        c.toggleViewer(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(window.firstResponder === c.viewerView)
+
+        let expectedCycle: [(ScalingMode, String)] = [(.fill, "Fill Screen"), (.center, "Center"), (.fit, "Fit to Screen")]
+        for (mode, title) in expectedCycle {
+            key("s", code: 1, in: window)
+            XCTAssertEqual(c.state.scalingMode, mode)
+            XCTAssertEqual(c.stageView.scaling, mode)
+            XCTAssertEqual(c.scalingPopUp.titleOfSelectedItem, title)
+            XCTAssertEqual(store.load().scalingMode, mode)
+            XCTAssertTrue(window.firstResponder === c.viewerView, "Keyboard scaling keeps focus in preview")
+        }
+
+        // Modified S chords never trigger the plain-S cycle.
+        for modifiers: NSEvent.ModifierFlags in [[.command], [.command, .shift], [.command, .control], [.shift]] {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                         context: nil, characters: "s", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1)!
+            c.viewerView.keyDown(with: event)
+            XCTAssertEqual(c.state.scalingMode, .fit)
+        }
+
+        // S continues working inside Focus Mode, and costs zero network requests.
+        key("f", code: 3, in: window)
+        XCTAssertTrue(c.isFocusMode)
+        key("s", code: 1, in: window)
+        XCTAssertEqual(c.state.scalingMode, .fill)
+        XCTAssertEqual(c.stageView.scaling, .fill)
+        XCTAssertTrue(network.downloads.isEmpty)
+
+        // Set uses the keyboard-selected scaling mode, and Undo restores the prior wallpaper and scaling cleanly.
+        c.setWallpaper(nil)
+        try await finishAuditTask(c.downloadTask)
+        XCTAssertEqual(desktop.calls.last?.scaling, .fill)
+        try await finishAuditTask(c.undoValidationTask)
+        c.undoWallpaperChange(nil)
+        try await finishAuditTask(c.downloadTask)
+        XCTAssertEqual(desktop.calls.count, 2)
+        XCTAssertTrue(c.state.history.isEmpty)
+        XCTAssertEqual(c.stageView.scaling, c.state.scalingMode)
+    }
+
+    @MainActor
+    func testTruthfulCropProofingMetricsStageRenderingAndCroppedThumbnailGating() async throws {
+        // 1. Pure metrics: exact percentages and truthful nil-gating for unknown or cropped sources.
+        let display = CGSize(width: 2880, height: 1800)
+        let ultrawideFill = try XCTUnwrap(CropProofingMetrics.compute(
+            imagePixelSize: CGSize(width: 5120, height: 1440), displayPixelSize: display, scaling: .fill, fidelity: .original))
+        XCTAssertTrue(ultrawideFill.isCropped)
+        XCTAssertTrue(ultrawideFill.cropsHorizontally)
+        XCTAssertFalse(ultrawideFill.cropsVertically)
+        XCTAssertEqual(ultrawideFill.visibleWidthPercent, 45)
+        XCTAssertEqual(ultrawideFill.croppedPercent, 55)
+        XCTAssertEqual(ultrawideFill.summary, "Fill shows 45% of width · 55% cropped")
+
+        let portraitFill = try XCTUnwrap(CropProofingMetrics.compute(
+            imagePixelSize: CGSize(width: 1440, height: 2560), displayPixelSize: display, scaling: .fill, fidelity: .lowResolution))
+        XCTAssertTrue(portraitFill.isCropped)
+        XCTAssertFalse(portraitFill.cropsHorizontally)
+        XCTAssertTrue(portraitFill.cropsVertically)
+        XCTAssertEqual(portraitFill.visibleHeightPercent, 35)
+        XCTAssertEqual(portraitFill.croppedPercent, 65)
+
+        let exactFill = try XCTUnwrap(CropProofingMetrics.compute(
+            imagePixelSize: CGSize(width: 2560, height: 1600), displayPixelSize: display, scaling: .fill, fidelity: .original))
+        XCTAssertFalse(exactFill.isCropped)
+        XCTAssertEqual(exactFill.croppedPercent, 0)
+
+        let fitMetrics = try XCTUnwrap(CropProofingMetrics.compute(
+            imagePixelSize: CGSize(width: 1440, height: 2560), displayPixelSize: display, scaling: .fit, fidelity: .original))
+        XCTAssertFalse(fitMetrics.isCropped)
+        XCTAssertEqual(fitMetrics.summary, "Fit shows 100% of artwork")
+
+        let oversizedCenter = try XCTUnwrap(CropProofingMetrics.compute(
+            imagePixelSize: CGSize(width: 3840, height: 2160), displayPixelSize: display, scaling: .center, fidelity: .original))
+        XCTAssertTrue(oversizedCenter.isCropped)
+        XCTAssertTrue(oversizedCenter.cropsHorizontally && oversizedCenter.cropsVertically)
+        XCTAssertEqual(oversizedCenter.visibleWidthPercent, 75)
+        XCTAssertEqual(oversizedCenter.visibleHeightPercent, 83)
+        XCTAssertEqual(oversizedCenter.croppedPercent, 38)
+
+        let smallCenter = try XCTUnwrap(CropProofingMetrics.compute(
+            imagePixelSize: CGSize(width: 1200, height: 900), displayPixelSize: display, scaling: .center, fidelity: .original))
+        XCTAssertFalse(smallCenter.isCropped)
+
+        let slightCenter = try XCTUnwrap(CropProofingMetrics.compute(
+            imagePixelSize: CGSize(width: 1004, height: 1004), displayPixelSize: CGSize(width: 1000, height: 1000),
+            scaling: .center, fidelity: .original))
+        XCTAssertTrue(slightCenter.cropsHorizontally && slightCenter.cropsVertically)
+        XCTAssertEqual(slightCenter.summary, "Center crops 1% of artwork")
+
+        // Truthfulness boundaries: no metrics for missing, cropped thumbnails, or unknown-dimension Center.
+        XCTAssertNil(CropProofingMetrics.compute(
+            imagePixelSize: CGSize(width: 5120, height: 1440), displayPixelSize: display, scaling: .fill, fidelity: .none))
+        XCTAssertNil(CropProofingMetrics.compute(
+            imagePixelSize: CGSize(width: 5120, height: 1440), displayPixelSize: display, scaling: .fill, fidelity: .croppedThumbnail))
+        XCTAssertNil(CropProofingMetrics.compute(
+            imagePixelSize: .zero, previewImageSize: CGSize(width: 1000, height: 600),
+            displayPixelSize: display, scaling: .center, fidelity: .lowResolution),
+            "Center mode cannot truthfully estimate 1:1 crop without known original pixel dimensions")
+
+        // 2. A moderate crop still draws its outer flanks around a readable display frame.
+        let stage = DesktopPreviewView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
+        let pattern = NSImage(cgImage: CompositionFixtures.pattern(original: CGSize(width: 2880, height: 1440),
+                                                                   canvas: CGSize(width: 300, height: 150)),
+                              size: CGSize(width: 300, height: 150))
+        stage.image = pattern
+        stage.imagePixelSize = CGSize(width: 2880, height: 1440)
+        stage.displayPixelSize = display
+        stage.scaling = .fill
+        stage.previewFidelity = .lowResolution
+        let baselineStage = stage.stageRect
+        XCTAssertFalse(stage.isDrawingCropBleed)
+        XCTAssertTrue(compositionErrors(stage, .fill).isEmpty, "Baseline stage drawing stays pixel-faithful")
+
+        stage.showsCropBleed = true
+        XCTAssertTrue(stage.isDrawingCropBleed)
+        let bleedStage = stage.stageRect
+        XCTAssertGreaterThanOrEqual(bleedStage.width, baselineStage.width * 0.64)
+        XCTAssertGreaterThanOrEqual(bleedStage.height, baselineStage.height * 0.64)
+        let minBounds = CGRect(x: 0, y: 0, width: 540, height: 220)
+        let minBase = DesktopPreviewView.stageRect(in: minBounds, display: display)
+        let minBleed = DesktopPreviewView.stageRect(in: minBounds, display: display, bleedHorizontally: true, bleedVertically: true)
+        XCTAssertGreaterThanOrEqual(minBleed.height, minBase.height * 0.64, "Minimum window stage keeps >= 64% height")
+
+        // Render bleed stage to sRGB context and verify clipped flank pixels are visibly drawn outside stageRect.
+        let width = Int(stage.bounds.width), height = Int(stage.bounds.height)
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        stage.draw(stage.bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+        let flankX = Int(bleedStage.minX - 18)
+        let flankY = Int(bleedStage.midY)
+        let flankOffset = (height - 1 - flankY) * context.bytesPerRow + flankX * 4
+        XCTAssertGreaterThan(pixels[flankOffset + 3], 0, "Clipped left flank is rendered outside the display frame")
+
+        // 3. Controller interaction: B toggle, momentary ⌥ peek, button click, cropped thumbnail refusal, empty stage hygiene.
+        let network = Batch2Network(), thumbnails = CompositionThumbnails()
+        let items = [
+            CompositionFixtures.listing(id: "cmp329", width: 5120, height: 1440, original: true),
+            CompositionFixtures.listing(id: "cmpcrp", width: 1200, height: 2133, original: false)
+        ]
+        network.details = ["cmpcrp": CompositionFixtures.listing(id: "cmpcrp", width: 1200, height: 2133, original: false, uploader: "u", tags: ["t"])]
+        let (c, window, _) = try await batch2Controller(network, thumbnails, items: items, windowClass: KeyTestWindow.self) { state in
+            state.scalingMode = .fill
+        }
+        window.orderFront(nil)
+        c.showDiscover(nil)
+        c.toggleViewer(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let loaded = await eventually { c.stageView.image != nil }
+        XCTAssertTrue(loaded)
+        XCTAssertFalse(c.isCropBleedPinned)
+        XCTAssertTrue(c.cropProofingNotice.isHidden)
+        XCTAssertTrue(c.previewCropBleedButton.isEnabled)
+        XCTAssertFalse(c.exportButtonsForTesting.stage.isHidden, "Stage save pill appears once an image is drawn")
+
+        // Press B: enables crop bleed, reveals metric, keeps viewerView first responder.
+        key("b", code: 11, in: window)
+        XCTAssertTrue(c.isCropBleedPinned)
+        XCTAssertTrue(c.stageView.isDrawingCropBleed)
+        XCTAssertFalse(c.cropProofingNotice.isHidden)
+        XCTAssertEqual(c.cropProofingNotice.accessibilityLabel(), "Fill shows 45% of width · 55% cropped")
+        XCTAssertTrue(window.firstResponder === c.viewerView)
+
+        // Pressing S to cycle to Fit keeps toggle armed while truthfully reporting 100% shown and disabling bleed.
+        key("s", code: 1, in: window) // Fill -> Center
+        key("s", code: 1, in: window) // Center -> Fit
+        XCTAssertEqual(c.state.scalingMode, .fit)
+        XCTAssertFalse(c.stageView.isDrawingCropBleed)
+        XCTAssertEqual(c.cropProofingNotice.accessibilityLabel(), "Fit shows 100% of artwork")
+        key("s", code: 1, in: window) // Fit -> Fill
+        XCTAssertTrue(c.stageView.isDrawingCropBleed)
+
+        // Clicking pager toggle turns it off without stealing keyboard focus.
+        click(c.previewCropBleedButton, in: window)
+        XCTAssertFalse(c.isCropBleedPinned)
+        XCTAssertFalse(c.stageView.isDrawingCropBleed)
+        XCTAssertTrue(c.cropProofingNotice.isHidden)
+        XCTAssertTrue(window.firstResponder === c.viewerView)
+
+        // Momentary Option peek activates only for pure ⌥ and releases cleanly.
+        let optionDown = NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: [.option],
+                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                          context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 58)!
+        let optionUp = NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: [],
+                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                        context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 58)!
+        let optionCommand = NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: [.option, .command],
+                                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                             context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 58)!
+        c.viewerView.flagsChanged(with: optionCommand)
+        XCTAssertFalse(c.stageView.isDrawingCropBleed, "⌥⌘ chords never trigger momentary crop peek")
+        c.viewerView.flagsChanged(with: optionDown)
+        XCTAssertTrue(c.stageView.isDrawingCropBleed)
+        c.viewerView.flagsChanged(with: optionUp)
+        XCTAssertFalse(c.stageView.isDrawingCropBleed)
+
+        // Cropped thumbnail strictly disables crop proofing and explains truthfully on B.
+        c.nextWallpaper(nil)
+        let croppedLoaded = await eventually { c.stageView.image != nil }
+        XCTAssertTrue(croppedLoaded)
+        XCTAssertFalse(c.previewCropBleedButton.isEnabled, "Cropped thumbnails cannot truthfully draw crop bleed")
+        XCTAssertFalse(c.stageView.isDrawingCropBleed)
+        key("b", code: 11, in: window)
+        XCTAssertFalse(c.isCropBleedPinned)
+        XCTAssertTrue(c.statusLabel.stringValue.localizedCaseInsensitiveContains("cropped thumbnail"), c.statusLabel.stringValue)
+
+        // Empty stage hides stageDownloadButton and disables crop proofing.
+        thumbnails.holds = true
+        c.previousWallpaper(nil)
+        XCTAssertNil(c.stageView.image)
+        XCTAssertTrue(c.exportButtonsForTesting.stage.isHidden, "No orphaned save pill on an empty loading stage")
+        XCTAssertFalse(c.previewCropBleedButton.isEnabled)
+        thumbnails.releaseHeld()
+
+        // Closing preview clears crop bleed state and costs zero extra original downloads.
+        key("b", code: 11, in: window)
+        XCTAssertTrue(c.isCropBleedPinned)
+        c.toggleViewer(nil)
+        XCTAssertFalse(c.isCropBleedPinned)
+        XCTAssertFalse(c.stageView.showsCropBleed)
+        XCTAssertTrue(network.downloads.isEmpty, "Crop proofing never downloads originals")
+    }
+
+    @MainActor
+    func testCropProofKeepsExtremeArtworkInsideProportionalViewport() throws {
+        let stage = DesktopPreviewView(frame: NSRect(x: 0, y: 0, width: 567, height: 474))
+        stage.image = NSImage(size: CGSize(width: 100, height: 100))
+        stage.displayPixelSize = CGSize(width: 2880, height: 1800)
+        let ordinaryViewport = stage.stageRect
+        let cases: [(original: CGSize, scaling: ScalingMode)] = [
+            (CGSize(width: 10000, height: 204), .fill),
+            (CGSize(width: 204, height: 10000), .fill),
+            (CGSize(width: 10000, height: 204), .center),
+            (CGSize(width: 10000, height: 10000), .center),
+            (CGSize(width: 5616, height: 3744), .fill)
+        ]
+
+        for example in cases {
+            stage.imagePixelSize = example.original
+            stage.scaling = example.scaling
+            stage.showsCropBleed = true
+            let viewport = stage.stageRect
+            let artwork = DesktopPreviewView.imageRect(in: viewport, image: stage.imagePixelSize,
+                                                       display: stage.displayPixelSize, scaling: stage.scaling)
+            let metrics = try XCTUnwrap(stage.activeCropMetrics)
+            XCTAssertTrue(stage.bounds.insetBy(dx: 3, dy: 3).contains(artwork), "The proof shows the whole image")
+            XCTAssertEqual(min(1, viewport.width / artwork.width), metrics.visibleWidthFraction, accuracy: 0.000_001)
+            XCTAssertEqual(min(1, viewport.height / artwork.height), metrics.visibleHeightFraction, accuracy: 0.000_001)
+            stage.showsCropBleed = false
+            XCTAssertEqual(stage.stageRect, ordinaryViewport)
+        }
     }
 }

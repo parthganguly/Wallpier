@@ -339,6 +339,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     let previewPreviousButton = NSButton()
     let previewNextButton = NSButton()
     let previewPositionLabel = NSTextField(labelWithString: "")
+    let previewCropBleedButton = NSButton()
+    private let previewFocusButton = NSButton()
+    private(set) var isCropBleedPinned = false
+    private var isPeekingCropBleed = false
+    private var isCropBleedRequested: Bool { isCropBleedPinned || isPeekingCropBleed }
     let previewMetadataLabel = NSTextField(labelWithString: "")
     private let previewTagsLabel = NSTextField(labelWithString: "")
     /// An Openverse work's reported license, its source page and the Openverse acknowledgement, as links.
@@ -348,6 +353,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     let approximatePreviewNotice = NSStackView()
     private let previewNoticeIcon = NSImageView()
     private let previewNoticeLabel = NSTextField(labelWithString: "")
+    /// Shown only while Crop Proofing is active on known, uncropped preview data.
+    let cropProofingNotice = NSStackView()
+    private let cropProofingIcon = NSImageView()
+    private let cropProofingLabel = NSTextField(labelWithString: "")
 
     // Apply bar
     /// A plain view holding three bounded groups (metadata, optional shortcuts, controls); see `configureApplyBar`.
@@ -556,7 +565,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         displayPopUp.toolTip = "The display the wallpaper is set on"
         scalingPopUp.addItems(withTitles: ScalingMode.allCases.map(scalingTitle))
         scalingPopUp.target = self; scalingPopUp.action = #selector(scalingSelectionChanged); scalingPopUp.setAccessibilityLabel("Scaling")
-        scalingPopUp.toolTip = "How the wallpaper is sized to the display"
+        scalingPopUp.toolTip = "How the wallpaper is sized to the display (S in Preview)"
         setWallpaperButton.target = self; setWallpaperButton.action = #selector(setWallpaper(_:)); setWallpaperButton.keyEquivalent = "\r"
         setWallpaperButton.setAccessibilityHelp("Downloads the original if needed and sets it on the selected display")
         configureSymbolButton(favoriteButton, symbol: "heart", label: "Favorite", action: #selector(toggleFavorite(_:)))
@@ -775,8 +784,21 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         approximatePreviewNotice.setAccessibilityElement(true)
         approximatePreviewNotice.setAccessibilityRole(.staticText)
         approximatePreviewNotice.isHidden = true
+        cropProofingIcon.image = NSImage(systemSymbolName: "crop", accessibilityDescription: nil)
+        cropProofingIcon.symbolConfiguration = .init(pointSize: NSFont.smallSystemFontSize, weight: .medium)
+        cropProofingIcon.contentTintColor = Theme.accentText
+        cropProofingLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        cropProofingLabel.textColor = .secondaryText
+        cropProofingLabel.lineBreakMode = .byTruncatingTail
+        cropProofingLabel.allowsExpansionToolTips = true
+        cropProofingLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        cropProofingNotice.setViews([cropProofingIcon, cropProofingLabel], in: .leading)
+        cropProofingNotice.spacing = 4
+        cropProofingNotice.setAccessibilityElement(true)
+        cropProofingNotice.setAccessibilityRole(.staticText)
+        cropProofingNotice.isHidden = true
         // Even the original's pixels only estimate the desktop: macOS's own rendering isn't reproduced.
-        stageView.toolTip = "An estimate of how the selected display and scaling show this wallpaper."
+        updateStageMatGuidance()
         for (button, symbol, label, key) in [(previewPreviousButton, "chevron.left", "Previous Wallpaper", "←"),
                                              (previewNextButton, "chevron.right", "Next Wallpaper", "→")] {
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
@@ -795,20 +817,31 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         previewPositionLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         previewPositionLabel.textColor = .secondaryText
         previewPositionLabel.alignment = .center
+        // Truthful crop proofing (B, or hold ⌥): reveals clipped outer artwork for known, uncropped previews.
+        previewCropBleedButton.image = NSImage(systemSymbolName: "crop", accessibilityDescription: "Crop Proofing")
+        previewCropBleedButton.isBordered = false
+        previewCropBleedButton.imagePosition = .imageOnly
+        previewCropBleedButton.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
+        previewCropBleedButton.contentTintColor = Theme.inkSecondary
+        previewCropBleedButton.refusesFirstResponder = true
+        previewCropBleedButton.target = self; previewCropBleedButton.action = #selector(toggleCropBleed(_:))
+        previewCropBleedButton.toolTip = "Show cropped artwork outside the display frame (B, or hold ⌥)"
+        previewCropBleedButton.setAccessibilityLabel("Crop Proofing")
+        previewCropBleedButton.widthAnchor.constraint(equalToConstant: 26).isActive = true
+        previewCropBleedButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
         // A visible way into focus mode (also F); Esc brings the caption and controls back.
-        let focusButton = NSButton()
-        focusButton.image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "Focus Mode")
-        focusButton.isBordered = false
-        focusButton.imagePosition = .imageOnly
-        focusButton.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
-        focusButton.contentTintColor = Theme.accentText
-        focusButton.refusesFirstResponder = true
-        focusButton.target = self; focusButton.action = #selector(focusButtonClicked(_:))
-        focusButton.toolTip = "Focus Mode: hide the caption and controls (F). Esc brings them back."
-        focusButton.setAccessibilityLabel("Focus Mode")
-        focusButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        focusButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
-        let pager = NSStackView(views: [previewPreviousButton, previewPositionLabel, previewNextButton, focusButton])
+        previewFocusButton.image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "Focus Mode")
+        previewFocusButton.isBordered = false
+        previewFocusButton.imagePosition = .imageOnly
+        previewFocusButton.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
+        previewFocusButton.contentTintColor = Theme.inkSecondary
+        previewFocusButton.refusesFirstResponder = true
+        previewFocusButton.target = self; previewFocusButton.action = #selector(focusButtonClicked(_:))
+        previewFocusButton.toolTip = "Focus Mode: hide the caption and controls (F). Esc brings them back."
+        previewFocusButton.setAccessibilityLabel("Focus Mode")
+        previewFocusButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        previewFocusButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        let pager = NSStackView(views: [previewPreviousButton, previewPositionLabel, previewNextButton, previewCropBleedButton, previewFocusButton])
         pager.spacing = 4
         // Links must be clickable: selectable, with attributes.
         previewAttributionLabel.isSelectable = true
@@ -840,7 +873,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             pager.topAnchor.constraint(equalTo: titleRow.topAnchor, constant: 2)
         ])
         let caption = previewCaptionBand
-        for view in [titleRow, previewMetadataLabel, previewTagsLabel, previewAttributionLabel, previewAcknowledgementLabel, approximatePreviewNotice] {
+        for view in [titleRow, previewMetadataLabel, previewTagsLabel, previewAttributionLabel, previewAcknowledgementLabel, approximatePreviewNotice, cropProofingNotice] {
             caption.addArrangedSubview(view)
         }
         caption.orientation = .vertical
@@ -873,11 +906,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         viewerView.onNavigate = { [weak self] direction in self?.moveSelection(direction: direction) }
         viewerView.onClose = { [weak self] in self?.setViewerVisible(false) }
         viewerView.onToggleFocus = { [weak self] in self?.setFocusMode(!(self?.isFocusMode ?? false)) }
+        viewerView.onCycleScaling = { [weak self] in self?.cycleScalingMode(nil) }
+        viewerView.onToggleCropBleed = { [weak self] in self?.toggleCropBleed(nil) }
+        viewerView.onPeekCropBleed = { [weak self] peeking in self?.setCropBleedPeek(peeking) }
         viewerView.onEscape = { [weak self] in
             guard let self, isFocusMode else { return false }
             setFocusMode(false)
             return true
         }
+        updateCropProofing()
     }
 
     private func configureApplyBar() {
@@ -1050,9 +1087,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         selectResolutionControl()
         scalingPopUp.selectItem(at: ScalingMode.allCases.firstIndex(of: state.scalingMode) ?? 0)
         stageView.scaling = state.scalingMode
+        updateCropProofing()
         rotationPopUp.selectItem(at: RotationInterval.allCases.firstIndex(of: state.rotationInterval) ?? 0)
         shuffleButton.state = state.shuffleEnabled ? .on : .off
-        refreshDisplays(); refreshCollectionControls(); updateSourceUI(); configureRotationTimer()
+        refreshDisplays(); refreshCollectionControls(); updateSourceUI(revealSidebar: true); configureRotationTimer()
         if let path = state.folderPath { loadFolder(URL(fileURLWithPath: path), persistSelection: false) }
         if state.currentSource == .discover { performSearch(page: 1, appending: false) } else { reloadCurrentSource() }
     }
@@ -1196,7 +1234,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         remoteThumbnailProvider.reset(); cancelDetails()
         isViewerVisible = false
         reconcileCreatorLevel()
-        updateSourceUI()
+        updateSourceUI(revealSidebar: true)
         if state.currentSource == .discover && remoteResults.isEmpty && creatorLevel == nil { performSearch(page: 1, appending: false) }
         else { reloadCurrentSource() }
         if let scroll = pendingCreatorScroll { pendingCreatorScroll = nil; restoreScroll(scroll) }
@@ -1232,12 +1270,13 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     // rather than leaving the preview to vanish and its wallpaper to change when the request completes.
     @objc func search(_ sender: Any?) {
         isViewerVisible = false
-        if state.currentSource != .discover {
+        let switchedSource = state.currentSource != .discover
+        if switchedSource {
             state.currentSource = .discover; reconcileCreatorLevel()
         }
         // A new search replaces the results a creator view was opened from.
         dropCreatorLevel()
-        updateSourceUI()
+        updateSourceUI(revealSidebar: switchedSource)
         persistSearchOptions(); performSearch(page: 1, appending: false)
     }
 
@@ -1787,6 +1826,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         exportButtonPressed(item)
     }
     var exportButtonsForTesting: (dock: NSButton, stage: DownloadPillButton) { (downloadButton, stageDownloadButton) }
+    var focusButtonForTesting: NSButton { previewFocusButton }
     func exportDisabledReasonForTesting(identity: String) -> String? {
         currentItems.first(where: { $0.identifier == identity }).flatMap { exportDisabledReason(for: $0) }
     }
@@ -2341,7 +2381,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         downloadButton.toolTip = busy ? "Cancel Download" : idle
         downloadButton.setAccessibilityLabel(busy ? "Cancel download" : wording.label)
         downloadButton.setAccessibilityHelp(busy ? nil : reason ?? wording.help)
-        stageDownloadButton.isHidden = item == nil
+        stageDownloadButton.isHidden = item == nil || stageView.image == nil
         stageDownloadButton.isEnabled = enabled
         stageDownloadButton.idleLabel = wording.label
         stageDownloadButton.idleToolTip = idle
@@ -2495,6 +2535,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         cancelLocalPreview()
         pendingAdvance = nil
         stageView.placeholder = .none
+        isCropBleedPinned = false
+        isPeekingCropBleed = false
+        updateCropProofing()
         if isFocusMode { setFocusMode(false) }
     }
 
@@ -2550,6 +2593,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         stageView.placeholder = .none
         stageFidelity = .none
         updatePreviewNotice()
+        updateCropProofing()
+        updateExportControls()
         // Attribution belongs to one Openverse selection; nothing else inherits it.
         previewAttributionLabel.attributedStringValue = NSAttributedString()
         previewAttributionLabel.isHidden = true
@@ -2576,6 +2621,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                     guard let self, case .local(let selectedURL) = self.selectedItem, selectedURL == url, let size else { return }
                     self.stageView.imagePixelSize = size
                     self.previewMetadataLabel.stringValue = WallpaperShape.summary(width: Int(size.width), height: Int(size.height))
+                    self.updateCropProofing()
                 }
             }
         case .remote(let ref):
@@ -2662,6 +2708,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         stageView.image = image
         stageFidelity = fidelity
         updatePreviewNotice()
+        updateCropProofing()
+        updateExportControls()
     }
 
     private func updatePreviewNotice() {
@@ -2684,6 +2732,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         configureRemoteMetadata(selected)
         if selected.width > 0 && selected.height > 0 {
             stageView.imagePixelSize = CGSize(width: selected.width, height: selected.height)
+            updateCropProofing()
         }
         if isViewerVisible { loadLocalPreview(url, identity: selected.identityKey) }
     }
@@ -2854,6 +2903,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
         guard visible != isViewerVisible else { return }
         isViewerVisible = visible
+        if visible, let screen = selectedScreen { updateStageDesktopFillColor(for: screen) }
         updateContentVisibility(animated: true)
         if visible, let item = selectedItem { loadPreviewContent(for: item) }
         window?.makeFirstResponder(visible ? viewerView : collectionView)
@@ -3096,7 +3146,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             }
             if state.selectedCollectionID == id { state.selectedCollectionID = state.collections.first?.id }
             stateStore.save(state)
-            refreshCollectionControls(); updateSourceUI(); reloadCurrentSource()
+            refreshCollectionControls(); updateSourceUI(revealSidebar: state.currentSource == .collections); reloadCurrentSource()
         }
     }
 
@@ -3325,6 +3375,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 let saved = stateStore.save(state)
                 refreshDisplays(); scalingPopUp.selectItem(at: ScalingMode.allCases.firstIndex(of: assignment.scaling) ?? 0)
                 stageView.scaling = assignment.scaling
+                updateCropProofing()
                 showStatus(String(format: "Restored %@ in %.1f ms.", url.lastPathComponent, result.elapsedTime * 1_000), isError: false)
                 refreshUndoAvailability()
                 if saved { await cleanupRollbackFiles() }
@@ -3384,7 +3435,96 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     @objc func scalingSelectionChanged() {
         state.scalingMode = selectedScalingMode; stateStore.save(state)
         stageView.scaling = selectedScalingMode
+        updateCropProofing()
         updateControlAvailability()
+    }
+
+    /// Cycles Fit → Fill → Center → Fit in Desktop Preview through the exact popup and persistence path.
+    @objc func cycleScalingMode(_ sender: Any?) {
+        guard isViewerVisible else { return }
+        let order: [ScalingMode] = [.fit, .fill, .center]
+        let next = order[((order.firstIndex(of: selectedScalingMode) ?? 0) + 1) % order.count]
+        guard let popupIndex = ScalingMode.allCases.firstIndex(of: next) else { return }
+        scalingPopUp.selectItem(at: popupIndex)
+        scalingSelectionChanged()
+        NSAccessibility.post(element: stageView, notification: .announcementRequested,
+                             userInfo: [.announcement: "Scaling: \(scalingTitle(next))"])
+    }
+
+    private var cropProofingUnavailableReason: String? {
+        guard stageView.image != nil else { return "No preview image is on stage." }
+        if stageFidelity == .croppedThumbnail {
+            return "Unavailable for cropped thumbnails; full framing requires an uncropped preview or original."
+        }
+        if selectedScalingMode == .center, stageView.imagePixelSize.width <= 0 || stageView.imagePixelSize.height <= 0 {
+            return "Crop proofing in Center mode requires known image dimensions."
+        }
+        guard stageView.activeCropMetrics != nil else {
+            return "Crop proofing requires known preview dimensions."
+        }
+        return nil
+    }
+
+    @objc func toggleCropBleed(_ sender: Any?) {
+        guard isViewerVisible else { return }
+        if sender is NSButton { window?.makeFirstResponder(viewerView) }
+        if isCropBleedPinned {
+            isCropBleedPinned = false
+            updateCropProofing()
+            return
+        }
+        if let reason = cropProofingUnavailableReason {
+            showStatus(reason, isError: false)
+            return
+        }
+        isCropBleedPinned = true
+        updateCropProofing()
+        if let summary = stageView.activeCropMetrics?.summary {
+            NSAccessibility.post(element: stageView, notification: .announcementRequested, userInfo: [.announcement: summary])
+        }
+    }
+
+    private func setCropBleedPeek(_ peeking: Bool) {
+        let next = peeking && isViewerVisible
+        guard next != isPeekingCropBleed else { return }
+        isPeekingCropBleed = next
+        updateCropProofing()
+    }
+
+    private func updateCropProofing() {
+        stageView.previewFidelity = stageFidelity
+        let unavailableReason = cropProofingUnavailableReason
+        let canProof = unavailableReason == nil
+        let active = canProof && isCropBleedRequested
+        stageView.showsCropBleed = active
+        let metrics = active ? stageView.activeCropMetrics : nil
+
+        previewCropBleedButton.isEnabled = canProof
+        previewCropBleedButton.alphaValue = canProof ? 1 : 0.45
+        previewCropBleedButton.contentTintColor = active ? Theme.accentText : Theme.inkSecondary
+        previewCropBleedButton.symbolConfiguration = .init(pointSize: 12, weight: active ? .bold : .semibold)
+        previewCropBleedButton.toolTip = unavailableReason
+            ?? (active ? "Hide cropped artwork outside the display frame (B, or hold ⌥)"
+                       : "Show cropped artwork outside the display frame (B, or hold ⌥)")
+        previewCropBleedButton.setAccessibilityValue(active ? "On" : "Off")
+
+        if let metrics {
+            cropProofingLabel.stringValue = metrics.summary
+            cropProofingNotice.toolTip = metrics.isCropped
+                ? "Preview estimate: muted artwork outside the vermilion frame shows what \(scalingTitle(metrics.scaling)) is expected to crop on this display."
+                : metrics.summary
+            cropProofingNotice.setAccessibilityLabel(metrics.summary)
+            cropProofingNotice.isHidden = false
+        } else {
+            cropProofingLabel.stringValue = ""
+            cropProofingNotice.toolTip = nil
+            cropProofingNotice.setAccessibilityLabel(nil)
+            cropProofingNotice.isHidden = true
+        }
+
+        if stageView.placeholder != .unavailable {
+            stageView.setAccessibilityValue(metrics?.summary)
+        }
     }
     @objc private func screenParametersChanged(_ notification: Notification) { refreshDisplays() }
 
@@ -3402,7 +3542,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if let desired, let index = screens.firstIndex(where: { identifier(for: $0) == desired }) { displayPopUp.selectItem(at: index) }
         else { displayPopUp.selectItem(at: screens.isEmpty ? -1 : 0) }
         displayPopUp.isEnabled = !screens.isEmpty
-        if let screen = selectedScreen { state.selectedDisplayID = identifier(for: screen); updateDisplayMinimum(); updateStageDisplay(screen) }
+        if let screen = selectedScreen {
+            state.selectedDisplayID = identifier(for: screen); updateDisplayMinimum(); updateStageDisplay(screen)
+        } else {
+            stageView.reportedDesktopFillColor = nil
+            updateStageMatGuidance()
+        }
         stateStore.save(state); updateControlAvailability(); updatePendingSearch()
     }
 
@@ -3410,6 +3555,24 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         displayPopUp.toolTip = description(for: screen)
         let size = CGSize(width: screen.frame.width * screen.backingScaleFactor, height: screen.frame.height * screen.backingScaleFactor)
         if size.width > 0, size.height > 0 { stageView.displayPixelSize = size }
+        updateStageDesktopFillColor(for: screen)
+        updateCropProofing()
+    }
+
+    private func updateStageDesktopFillColor(for screen: NSScreen) {
+        stageView.reportedDesktopFillColor = wallpaperService.desktopFillColor(on: screen)
+        updateStageMatGuidance()
+    }
+
+    private func updateStageMatGuidance() {
+        let guidance: String
+        if stageView.reportedDesktopFillColor != nil {
+            guidance = "An estimate of how the selected display and scaling show this wallpaper. Unused Fit or Center margins reflect the display’s reported fill color as a guide."
+        } else {
+            guidance = "An estimate of how the selected display and scaling show this wallpaper. Unused Fit or Center margins use an approximate neutral mat because macOS did not report a fill color for this display."
+        }
+        stageView.toolTip = guidance
+        stageView.setAccessibilityHelp(guidance)
     }
 
     private func identifier(for screen: NSScreen) -> String {
@@ -3470,12 +3633,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
     }
 
-    private func updateSourceUI() {
+    private func updateSourceUI(revealSidebar: Bool = false) {
         updateScopeBar()
         if let path = state.folderPath, folderPathLabel.stringValue.isEmpty {
             folderPathLabel.stringValue = (path as NSString).abbreviatingWithTildeInPath; folderPathLabel.toolTip = path
         }
-        sidebar.select(currentSidebarItem)
+        sidebar.select(currentSidebarItem, reveal: revealSidebar)
         updateWindowTitle()
         updateControlAvailability()
     }
@@ -3786,6 +3949,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         Return — Set Wallpaper
         ⌘D — Add to or Remove from Favorites
         ⇧⌘S — Download Original… (Save Published JPEG… for SAAM; Save a Copy… for a local file); ⌘. cancels
+        S — cycle scaling mode in the preview (Fit, Fill, Center)
+        B — show cropped artwork outside the display frame (or hold ⌥ to peek)
         F — focus mode in the preview; Esc brings the details back
         Esc — leave the preview or an artist's works
         ⌘F — search the current source
@@ -3946,6 +4111,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private func setFocusMode(_ focused: Bool) {
         guard focused == false || isViewerVisible else { return }
         isFocusMode = focused
+        previewFocusButton.contentTintColor = focused ? Theme.accentText : Theme.inkSecondary
         previewCaptionBand.isHidden = focused
         applyBar.isHidden = focused
         barSeparator.isHidden = focused
@@ -4002,6 +4168,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case #selector(toggleViewer(_:)):
             menuItem.title = isViewerVisible ? "Back to Gallery" : "Preview on Desktop"
             return isViewerVisible || (selectedItem != nil && selectedItem?.isBrowseOnly != true)
+        case #selector(toggleCropBleed(_:)):
+            menuItem.state = isCropBleedPinned && cropProofingUnavailableReason == nil ? .on : .off
+            return isViewerVisible && cropProofingUnavailableReason == nil
+        case #selector(cycleScalingMode(_:)):
+            return isViewerVisible
         case #selector(showCreator(_:)):
             if let creator = pivotCreator { menuItem.title = "More by \(creator.name)" }
             else if let account = pivotAccount { menuItem.title = "More from \(account.name)" }
