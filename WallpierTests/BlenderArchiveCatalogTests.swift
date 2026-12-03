@@ -239,7 +239,8 @@ extension WallpierTests {
         XCTAssertEqual(Array(RemoteProviderID.allCases.prefix(10)).map(\.rawValue),
                        ["wallhaven", "openverse", "cma", "plasma", "pepper", "met", "wellcome", "inaturalist", "nasa",
                         "portfolios"])
-        XCTAssertEqual(RemoteProviderID.allCases.last, .blenderArchive, "the new case only appends")
+        XCTAssertTrue(RemoteProviderID.allCases.contains(.blenderArchive), "the new case only appends")
+        XCTAssertEqual(RemoteProviderID.allCases.firstIndex(of: .blenderArchive), RemoteProviderID.allCases.firstIndex(of: .artic).map { $0 + 1 })
         XCTAssertEqual(RemoteProviderID.blenderArchive.rawValue, "blenderArchive")
         XCTAssertTrue(RemoteProviderID.blenderArchive.isCatalog)
         XCTAssertFalse(RemoteProviderID.blenderArchive.filtersPublishedCatalog)

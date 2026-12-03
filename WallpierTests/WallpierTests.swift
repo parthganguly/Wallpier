@@ -1761,6 +1761,7 @@ private final class ActiveApp {
     let root: URL
     let prior: URL
     private let savedMenu = NSApp.mainMenu
+    private var keyboardBatchID: Int64 = 0
 
     init(test: WallpierTests, root: URL, network: NetworkClient = OfflineNetwork(), configure: (inout WallpaperState) -> Void = { _ in }) throws {
         self.root = root
@@ -1828,31 +1829,52 @@ private final class ActiveApp {
     }
 
     /// Runs the application's own event dispatch until `condition` holds or time runs out.
-    func pump(_ seconds: TimeInterval = 0.25, until condition: () -> Bool = { false }) {
+    func pump(_ seconds: TimeInterval = 0.25, afterDispatch: (NSEvent) -> Void = { _ in },
+              until condition: () -> Bool = { false }) {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end, !condition() {
             if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.01), inMode: .default, dequeue: true) {
                 NSApp.sendEvent(event)
+                afterDispatch(event)
             }
         }
     }
 
-    private func post(_ quartz: CGEvent) { NSApp.postEvent(NSEvent(cgEvent: quartz)!, atStart: false) }
+    private func dispatchKeys(_ keys: [CGEvent], file: StaticString, line: UInt) {
+        guard !keys.isEmpty else { return }
+        keyboardBatchID += 1
+        let batchID = keyboardBatchID
+        for key in keys {
+            key.setIntegerValueField(.eventSourceUserData, value: batchID)
+            NSApp.postEvent(NSEvent(cgEvent: key)!, atStart: false)
+        }
+        // A slow event ahead of these keys can consume the normal settle interval. Wait for the
+        // actual key events to pass through NSApp before evaluating the command's result.
+        var dispatched = 0
+        pump(2, afterDispatch: { event in
+            if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == batchID {
+                dispatched += 1
+            }
+        }) { dispatched == keys.count }
+        XCTAssertEqual(dispatched, keys.count, "ENVIRONMENT: synthetic keyboard events were not dispatched (\(environment))",
+                       file: file, line: line)
+        pump()
+    }
 
     /// One key press on the ANSI layout (z 6, Delete 51, Return 36, Space 49, Escape 53, → 124, ← 123).
     func press(_ key: CGKeyCode, _ flags: CGEventFlags = [], expecting characters: String? = nil,
                file: StaticString = #filePath, line: UInt = #line) {
         guard ensureReady("key \(key)", file: file, line: line) else { return }
         let source = CGEventSource(stateID: .privateState)
-        for down in [true, false] {
+        let keys = [true, false].map { down in
             let quartz = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)!
             quartz.flags = flags
             if down, let characters {
                 XCTAssertEqual(NSEvent(cgEvent: quartz)?.charactersIgnoringModifiers, characters, "keyboard layout", file: file, line: line)
             }
-            post(quartz)
+            return quartz
         }
-        pump()
+        dispatchKeys(keys, file: file, line: line)
     }
 
     func commandZ(file: StaticString = #filePath, line: UInt = #line) { press(6, .maskCommand, expecting: "z", file: file, line: line) }
@@ -1862,15 +1884,16 @@ private final class ActiveApp {
     func type(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         guard ensureReady("typing", file: file, line: line) else { return }
         let source = CGEventSource(stateID: .privateState)
+        var keys: [CGEvent] = []
         for character in text {
             let units = Array(String(character).utf16)
             for down in [true, false] {
                 let quartz = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)!
                 quartz.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                post(quartz)
+                keys.append(quartz)
             }
         }
-        pump()
+        dispatchKeys(keys, file: file, line: line)
     }
 
     func click(_ point: NSPoint, file: StaticString = #filePath, line: UInt = #line) {
