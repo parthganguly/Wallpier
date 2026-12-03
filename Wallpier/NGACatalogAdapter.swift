@@ -66,22 +66,14 @@ struct NGACatalogAdapter: CatalogAdapter {
     }
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
-        let query = options.trimmedQuery
-        let matches = (corpus?.works ?? []).filter { work in
-            (options.creator.map { creator in work.artists.contains { $0.id == creator.id } } ?? true)
-                && (query.isEmpty || ([work.title, work.attribution, work.medium, work.classification, work.date]
-                    .compactMap { $0 } + work.artists.map(\.name)).contains { $0.localizedStandardContains(query) })
-        }
-        .sorted { lhs, rhs in
-            let order = (lhs.title ?? "").localizedStandardCompare(rhs.title ?? "")
-            return order != .orderedSame ? order == .orderedAscending : lhs.id < rhs.id
-        }
-        let size = 20
         let currentPage = max(1, page)
-        let lastPage = max(1, (matches.count + size - 1) / size)
-        let works = currentPage <= lastPage ? matches.dropFirst((currentPage - 1) * size).prefix(size) : []
-        return RemoteSearchPage(wallpapers: works.compactMap(Self.reference(for:)), currentPage: currentPage,
-                                lastPage: lastPage, total: matches.count,
+        let size = 20
+        let result = corpus?.page(query: options.trimmedQuery, creatorID: options.creator?.id,
+                                  number: currentPage, size: size)
+        let total = result?.total ?? 0
+        let wallpapers = result?.works.compactMap(Self.reference(for:)) ?? []
+        return RemoteSearchPage(wallpapers: wallpapers, currentPage: currentPage,
+                                lastPage: max(1, (total + size - 1) / size), total: total,
                                 rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil))
     }
 
@@ -136,6 +128,15 @@ struct NGACorpus: Decodable, Equatable {
         let thumbnail: String
         /// Makers in the record's `displayorder`, as `(constituent id, forward display name)`.
         let artists: [Artist]
+
+        fileprivate func matches(_ query: String) -> Bool {
+            title?.localizedStandardContains(query) == true
+                || attribution?.localizedStandardContains(query) == true
+                || medium?.localizedStandardContains(query) == true
+                || classification?.localizedStandardContains(query) == true
+                || date?.localizedStandardContains(query) == true
+                || artists.contains { $0.name.localizedStandardContains(query) }
+        }
     }
 
     struct Header: Equatable {
@@ -149,14 +150,58 @@ struct NGACorpus: Decodable, Equatable {
 
     let header: Header
     let works: [Work]
-    private let index: [String: Work]
+    private let rowByID: [String: Int]
+    private let rowsByArtist: [String: [Int]]
 
-    func work(id: String) -> Work? { index[id] }
+    func work(id: String) -> Work? { rowByID[id].map { works[$0] } }
 
     init(header: Header, works: [Work]) {
         self.header = header
         self.works = works
-        index = Dictionary(works.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var rowByID: [String: Int] = [:]
+        rowByID.reserveCapacity(works.count)
+        var rowsByArtist: [String: [Int]] = [:]
+        for (row, work) in works.enumerated() {
+            if rowByID[work.id] == nil { rowByID[work.id] = row }
+            for artist in work.artists where rowsByArtist[artist.id]?.last != row {
+                rowsByArtist[artist.id, default: []].append(row)
+            }
+        }
+        self.rowByID = rowByID
+        self.rowsByArtist = rowsByArtist
+    }
+
+    func page(query: String, creatorID: String?, number: Int, size: Int) -> (works: [Work], total: Int) {
+        let candidates = creatorID.map { rowsByArtist[$0] ?? [] } ?? Array(works.indices)
+        let matches = query.isEmpty ? candidates : candidates.filter { works[$0].matches(query) }
+        let total = matches.count
+        guard total > 0, number - 1 <= (total - 1) / size else { return ([], total) }
+        let start = (number - 1) * size
+        let end = min(start + size, total)
+
+        // Keep just the first 'end' rows in display order. Later candidates only need one comparison
+        // against the cutoff unless they can enter that prefix. Merge those candidates in batches
+        // so even a reverse-ordered corpus never shifts an entire page for every qualifying row.
+        var prefix = matches.prefix(end).sorted(by: precedes)
+        var cutoff = prefix[end - 1]
+        for row in matches.dropFirst(end) where precedes(row, cutoff) {
+            prefix.append(row)
+            if prefix.count - end == end {
+                prefix.sort(by: precedes)
+                prefix.removeLast(end)
+                cutoff = prefix[end - 1]
+            }
+        }
+        if prefix.count > end { prefix.sort(by: precedes) }
+        return (prefix[start..<end].map { works[$0] }, total)
+    }
+
+    private func precedes(_ lhs: Int, _ rhs: Int) -> Bool {
+        let a = works[lhs], b = works[rhs]
+        let order = (a.title ?? "").localizedStandardCompare(b.title ?? "")
+        if order != .orderedSame { return order == .orderedAscending }
+        if a.id != b.id { return a.id < b.id }
+        return lhs < rhs
     }
 
     static func decode(_ compressed: Data) throws -> NGACorpus {
