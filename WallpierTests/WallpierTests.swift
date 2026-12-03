@@ -5530,6 +5530,22 @@ extension WallpierTests {
 
 extension WallpierTests {
     /// What Wallpier asks NSWorkspace for (what macOS then renders is verified only by the opt-in physical check).
+    @MainActor
+    func testPreviewMatUsesReportedDisplayColorWithNeutralFallback() {
+        let color = NSColor(deviceRed: 0.72, green: 0.65, blue: 0.53, alpha: 1)
+        let stage = DesktopPreviewView(frame: NSRect(x: 0, y: 0, width: 480, height: 300))
+        XCTAssertNil(WallpaperService.desktopFillColor(from: [:]))
+        XCTAssertEqual(stage.effectiveDesktopColor, DesktopPreviewView.desktopColor)
+
+        stage.reportedDesktopFillColor = WallpaperService.desktopFillColor(from: [.fillColor: color])
+        XCTAssertEqual(stage.effectiveDesktopColor, color)
+        XCTAssertNil(WallpaperService.desktopImageOptions(for: .fit)[.fillColor])
+        XCTAssertNil(WallpaperService.desktopImageOptions(for: .center)[.fillColor])
+
+        stage.reportedDesktopFillColor = nil
+        XCTAssertEqual(stage.effectiveDesktopColor, DesktopPreviewView.desktopColor)
+    }
+
     func testFitAsksNSWorkspaceForProportionalScalingWithoutClipping() {
         func options(_ mode: ScalingMode) -> (scaling: UInt?, clipping: Bool?) {
             let o = WallpaperService.desktopImageOptions(for: mode)
