@@ -7671,6 +7671,15 @@ extension WallpierTests {
         c.toggleViewer(nil); XCTAssertFalse(c.isViewerVisible)
         let textRow = c.collectionView(c.collectionView, itemForRepresentedObjectAt: IndexPath(item: 3, section: 0)) as? WallpaperCollectionViewItem
         XCTAssertEqual(textRow?.captionText, "Plain Copyrighted\nabout 1831\nKatsushika Hokusai\nView on Cleveland Museum of Art ↗")
+        let browseMenu = c.itemMenu()
+        XCTAssertEqual(browseMenu.items.filter { !$0.isSeparatorItem }.map(\.title),
+                       ["Back to Gallery", "Open on Cleveland Museum of Art", "Copy Link"])
+        XCTAssertFalse(browseMenu.items.first?.isSeparatorItem ?? true)
+        var sourcePages: [URL] = []
+        c.urlOpenerForTesting = { sourcePages.append($0) }
+        let sourceAction = try XCTUnwrap(browseMenu.item(withTitle: "Open on Cleveland Museum of Art"))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(sourceAction.action), to: sourceAction.target, from: sourceAction))
+        XCTAssertEqual(sourcePages, [URL(string: "https://clevelandart.org/art/1930.900004")!])
         XCTAssertFalse(thumbnails.requested.contains { $0.absoluteString.contains("900004") }, "A text row never asks for an image")
         XCTAssertEqual(network.mediaEvents, [])
         XCTAssertTrue(network.urls.allSatisfy { $0.host == "openaccess-api.clevelandart.org" })
@@ -7678,6 +7687,8 @@ extension WallpierTests {
         // A settable work: preview downloads nothing; the credit and the museum link are shown.
         selectCMAItem(0, in: c)
         XCTAssertTrue(c.setWallpaperButton.isEnabled); XCTAssertFalse(c.favoriteButton.isHidden)
+        XCTAssertNotNil(c.itemMenu().item(withTitle: "Set Wallpaper"))
+        XCTAssertNotNil(c.itemMenu().item(withTitle: "Add to Collection"))
         c.toggleViewer(nil); XCTAssertTrue(c.isViewerVisible)
         reached = await eventually { c.stageView.image != nil }
         XCTAssertTrue(reached)

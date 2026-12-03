@@ -3033,14 +3033,19 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         urlOpener(url)
     }
 
+    private var selectedCopyURL: URL? {
+        switch selectedItem {
+        case .remote(let ref)?: return browsableSourceURL(ref)
+        case .local(let url)?: return url
+        case nil: return nil
+        }
+    }
+
     @objc func copy(_ sender: Any?) {
-        guard let item = selectedItem else { return }
+        guard let url = selectedCopyURL else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        switch item {
-        case .remote(let ref): if let url = browsableSourceURL(ref) { pasteboard.writeObjects([url as NSURL]) }
-        case .local(let url): pasteboard.writeObjects([url as NSURL])
-        }
+        pasteboard.writeObjects([url as NSURL])
     }
 
     @objc func createCollection(_ sender: Any?) {
@@ -3852,38 +3857,39 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             item.keyEquivalentModifierMask = modifiers
             item.target = self
         }
-        add("Set Wallpaper", #selector(setWallpaper(_:)))
-        add(isViewerVisible ? "Back to Gallery" : "Preview on Desktop", #selector(toggleViewer(_:)))
-        if let item = selectedItem {
+        guard let item = selectedItem else { return menu }
+        if !item.isBrowseOnly {
+            add("Set Wallpaper", #selector(setWallpaper(_:)))
+            add(isViewerVisible ? "Back to Gallery" : "Preview on Desktop", #selector(toggleViewer(_:)))
             // Bound to the item this menu was opened on, so a selection change can't redirect it.
             let save = menu.addItem(withTitle: exportTitle(item), action: #selector(downloadOriginal(_:)), keyEquivalent: "")
             save.target = self
             save.representedObject = item
+            menu.addItem(.separator())
         }
-        menu.addItem(.separator())
         if let ref = selectedReference {
-            if let creator = pivotCreator { add("More by \(creator.name)", #selector(showCreator(_:))); menu.addItem(.separator()) }
-            if let account = pivotAccount {
-                add("More from \(account.name)", #selector(showCreator(_:)))
-                menu.addItem(.separator())
+            if let creator = pivotCreator { add("More by \(creator.name)", #selector(showCreator(_:))) }
+            if let account = pivotAccount { add("More from \(account.name)", #selector(showCreator(_:))) }
+            if creatorLevel != nil { add("Back to Gallery", #selector(closeCreator(_:))) }
+            if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
+            if !ref.isBrowseOnly {
+                add(state.isFavorite(ref) ? "Remove from Favorites" : "Add to Favorites", #selector(toggleFavorite(_:)))
+                let collections = NSMenuItem(title: "Add to Collection", action: nil, keyEquivalent: "")
+                collections.submenu = NSMenu(title: "Add to Collection")
+                populateCollectionMenu(collections.submenu!)
+                menu.addItem(collections)
             }
-            if creatorLevel != nil { add("Back to Gallery", #selector(closeCreator(_:))); menu.addItem(.separator()) }
-            add(state.isFavorite(ref) ? "Remove from Favorites" : "Add to Favorites", #selector(toggleFavorite(_:)))
-            let collections = NSMenuItem(title: "Add to Collection", action: nil, keyEquivalent: "")
-            collections.submenu = NSMenu(title: "Add to Collection")
-            populateCollectionMenu(collections.submenu!)
-            menu.addItem(collections)
             if state.currentSource == .collections, let collection = selectedCollection {
                 add("Remove from “\(collection.name)”", #selector(removeFromCollection(_:)))
             }
-            menu.addItem(.separator())
+            if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
             if ref.provider == .openverse, !ref.licenseIsConsistent { add("Review Original Source", #selector(openSourcePage(_:))) }
             else { add("Open on \(ref.sourceDisplayName)", #selector(openSourcePage(_:))) }
             if ref.licenseIsConsistent || CatalogLibrary.licensePage(for: ref) != nil {
                 add("View License (\(ref.licenseDescription ?? ""))", #selector(openLicense(_:)))
             }
             add("Copy Link", #selector(copy(_:)))
-        } else if selectedItem != nil {
+        } else {
             add("Show in Finder", #selector(openSourcePage(_:)))
             add("Copy", #selector(copy(_:)))
         }
@@ -4019,7 +4025,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             return reference.provider?.isCatalog == true
                 ? CatalogLibrary.licensePage(for: reference) != nil : reference.licenseIsConsistent
         case #selector(focusSearch(_:)): menuItem.title = "Search \(discoverName)"; return true
-        case #selector(copy(_:)): return selectedItem != nil
+        case #selector(copy(_:)): return selectedCopyURL != nil
         case #selector(addToCollection(_:)): return selectedReference != nil && selectedReference?.isBrowseOnly != true
         case #selector(createCollection(_:)):
             return menuItem.representedObject as? String != "withSelection" || (selectedReference != nil && selectedReference?.isBrowseOnly != true)
