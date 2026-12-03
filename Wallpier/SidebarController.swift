@@ -45,10 +45,25 @@ final class SidebarOutlineView: NSOutlineView {
     }
 }
 
+final class SidebarScrollView: NSScrollView {
+    var onLayout: (() -> Void)?
+    var onUserScroll: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        onUserScroll?()
+        super.scrollWheel(with: event)
+    }
+}
+
 /// Source list: Library (Favorites, Folder, Collections) and the Discover sources in three groups.
 final class SidebarController: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     let outlineView = SidebarOutlineView()
-    let scrollView = NSScrollView()
+    let scrollView = SidebarScrollView()
     var onSelect: ((SidebarItem) -> Void)?
     /// The `+` in the Collections header.
     var onAddCollection: (() -> Void)?
@@ -56,6 +71,11 @@ final class SidebarController: NSObject, NSOutlineViewDataSource, NSOutlineViewD
     var onDrop: ((SidebarItem, [String]) -> Bool)?
     private var groups: [SidebarNode] = []
     private var isReloading = false
+    private var isProgrammaticScroll = false
+    /// Armed by initial or explicit navigation when the sidebar hasn't settled its layout/insets yet;
+    /// cleared once revealed or as soon as the user scrolls intentionally.
+    private var pendingRevealItem: SidebarItem?
+    private var lastObservedContentInsetsTop: CGFloat = 0
 
     override init() {
         super.init()
@@ -75,29 +95,141 @@ final class SidebarController: NSObject, NSOutlineViewDataSource, NSOutlineViewD
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.onLayout = { [weak self] in self?.revealPendingItemIfPossible() }
+        scrollView.onUserScroll = { [weak self] in self?.pendingRevealItem = nil }
+        NotificationCenter.default.addObserver(self, selector: #selector(sidebarDidScroll(_:)),
+                                               name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     var selectedItem: SidebarItem? { (outlineView.item(atRow: outlineView.selectedRow) as? SidebarNode)?.item }
     var rows: [SidebarNode] { groups.flatMap { [$0] + $0.children } }
 
-    func reload(groups: [SidebarNode], selection: SidebarItem?) {
+    func reload(groups: [SidebarNode], selection: SidebarItem?, reveal: Bool = false) {
         isReloading = true
-        defer { isReloading = false }
+        isProgrammaticScroll = true
+        defer {
+            isProgrammaticScroll = false
+            isReloading = false
+        }
+        let savedOrigin = scrollView.contentView.bounds.origin
+        let hadLayout = scrollView.contentView.bounds.height > 0
         let collapsed = Set(self.groups.filter { !outlineView.isItemExpanded($0) }.map(\.title))
         self.groups = groups
         outlineView.reloadData()
         for group in groups where !collapsed.contains(group.title) {
             outlineView.expandItem(group)
         }
-        select(selection)
+        if hadLayout {
+            outlineView.tile()
+            outlineView.layoutSubtreeIfNeeded()
+            let insets = scrollView.contentView.contentInsets
+            let minY = -insets.top
+            let maxY = max(minY, outlineView.frame.height - scrollView.contentView.bounds.height + insets.bottom)
+            let clamped = NSPoint(x: savedOrigin.x, y: min(max(savedOrigin.y, minY), maxY))
+            scrollView.contentView.scroll(to: clamped)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+        select(selection, reveal: reveal)
     }
 
-    func select(_ item: SidebarItem?) {
+    func select(_ item: SidebarItem?, reveal: Bool = false) {
         let wasReloading = isReloading
         isReloading = true
         defer { isReloading = wasReloading }
-        let row = rows.first { $0.item != nil && $0.item == item }.map { outlineView.row(forItem: $0) } ?? -1
+        if reveal, let item,
+           let group = groups.first(where: { $0.children.contains { $0.item == item } }),
+           !outlineView.isItemExpanded(group) {
+            outlineView.expandItem(group)
+        }
+        let row = rowIndex(for: item)
         outlineView.selectRowIndexes(row >= 0 ? [row] : [], byExtendingSelection: false)
+        if reveal {
+            pendingRevealItem = item
+            revealPendingItemIfPossible()
+        } else if pendingRevealItem != item {
+            pendingRevealItem = nil
+        }
+    }
+
+    /// True when `item`'s row is expanded and vertically within the sidebar's unobscured viewport.
+    func isItemVisible(_ item: SidebarItem) -> Bool {
+        let row = rowIndex(for: item)
+        guard row >= 0, row < outlineView.numberOfRows else { return false }
+        let rowRect = outlineView.rect(ofRow: row)
+        guard !rowRect.isEmpty else { return false }
+        let visible = unobscuredVisibleRect
+        return visible.height > 0 && rowRect.minY >= visible.minY - 0.5 && rowRect.maxY <= visible.maxY + 0.5
+    }
+
+    private func rowIndex(for item: SidebarItem?) -> Int {
+        guard let item else { return -1 }
+        return rows.first { $0.item == item }.map { outlineView.row(forItem: $0) } ?? -1
+    }
+
+    private var unobscuredVisibleRect: NSRect {
+        let insets = scrollView.contentView.contentInsets
+        var visible = scrollView.documentVisibleRect
+        visible.origin.y += insets.top
+        visible.size.height = max(0, visible.size.height - insets.top - insets.bottom)
+        return visible
+    }
+
+    @objc private func sidebarDidScroll(_ notification: Notification) {
+        let currentTop = scrollView.contentView.contentInsets.top
+        if currentTop != lastObservedContentInsetsTop {
+            lastObservedContentInsetsTop = currentTop
+            return
+        }
+        guard !isReloading, !isProgrammaticScroll else { return }
+        pendingRevealItem = nil
+    }
+
+    private func revealPendingItemIfPossible() {
+        guard let item = pendingRevealItem, item == selectedItem else {
+            pendingRevealItem = nil
+            return
+        }
+        if scrollView.contentView.bounds.height <= 0 {
+            scrollView.superview?.layoutSubtreeIfNeeded()
+        }
+        guard scrollView.contentView.bounds.height > 0 else { return }
+        let row = rowIndex(for: item)
+        guard row >= 0 else {
+            pendingRevealItem = nil
+            return
+        }
+        scrollRowIntoViewIfNeeded(row)
+        let waitingForFullSizeTitlebarInset = scrollView.window?.styleMask.contains(.fullSizeContentView) == true
+            && scrollView.contentView.contentInsets.top <= 0
+        if !waitingForFullSizeTitlebarInset {
+            pendingRevealItem = nil
+        }
+    }
+
+    private func scrollRowIntoViewIfNeeded(_ row: Int) {
+        guard row >= 0, row < outlineView.numberOfRows else { return }
+        outlineView.tile()
+        outlineView.layoutSubtreeIfNeeded()
+        let rowRect = outlineView.rect(ofRow: row)
+        guard !rowRect.isEmpty else { return }
+        let visible = unobscuredVisibleRect
+        if visible.height > 0 && rowRect.minY >= visible.minY - 0.5 && rowRect.maxY <= visible.maxY + 0.5 {
+            return
+        }
+        let wasProgrammatic = isProgrammaticScroll
+        isProgrammaticScroll = true
+        defer { isProgrammaticScroll = wasProgrammatic }
+        // When scrolling upward to a group's first child, bring its group header along if needed.
+        if rowRect.minY < visible.minY, row > 0,
+           (outlineView.item(atRow: row - 1) as? SidebarNode)?.item == nil {
+            outlineView.scrollRowToVisible(row - 1)
+        }
+        outlineView.scrollRowToVisible(row)
     }
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {

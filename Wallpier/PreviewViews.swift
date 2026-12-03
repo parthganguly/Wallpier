@@ -1,6 +1,86 @@
 import AppKit
 import ImageIO
 
+/// Truthful framing metrics computed only from known, uncropped preview data.
+/// Returns `nil` when no uncropped framing is available (no image, a cropped thumbnail,
+/// or `Center` mode without known original pixel dimensions).
+struct CropProofingMetrics: Equatable {
+    let scaling: ScalingMode
+    let visibleWidthFraction: CGFloat
+    let visibleHeightFraction: CGFloat
+    let croppedAreaFraction: CGFloat
+    let cropsHorizontally: Bool
+    let cropsVertically: Bool
+
+    var isCropped: Bool { croppedAreaFraction >= 0.005 }
+    var croppedPercent: Int { Int((croppedAreaFraction * 100).rounded()) }
+    var visibleWidthPercent: Int { Int((visibleWidthFraction * 100).rounded()) }
+    var visibleHeightPercent: Int { Int((visibleHeightFraction * 100).rounded()) }
+
+    /// Concise caption copy describing exactly how much of the artwork lands on screen.
+    var summary: String {
+        guard isCropped else {
+            switch scaling {
+            case .fit: return "Fit shows 100% of artwork"
+            case .fill: return "Fill matches display aspect · 0% cropped"
+            case .center: return "Center shows 100% of artwork"
+            }
+        }
+        let mode = scaling.displayName
+        if cropsHorizontally && cropsVertically {
+            return "\(mode) shows \(visibleWidthPercent)% × \(visibleHeightPercent)% · \(croppedPercent)% cropped"
+        }
+        if cropsHorizontally {
+            return "\(mode) shows \(visibleWidthPercent)% of width · \(croppedPercent)% cropped"
+        }
+        return "\(mode) shows \(visibleHeightPercent)% of height · \(croppedPercent)% cropped"
+    }
+
+    static func compute(
+        imagePixelSize: CGSize,
+        previewImageSize: CGSize = .zero,
+        displayPixelSize: CGSize,
+        scaling: ScalingMode,
+        fidelity: PreviewFidelity
+    ) -> CropProofingMetrics? {
+        guard fidelity >= .lowResolution,
+              displayPixelSize.width > 0, displayPixelSize.height > 0 else { return nil }
+        let hasKnownOriginalSize = imagePixelSize.width > 0 && imagePixelSize.height > 0
+        // Center maps 1:1 original pixels to display pixels; without known original pixel dimensions,
+        // a downsampled preview cannot truthfully report how much Center crops.
+        if scaling == .center && !hasKnownOriginalSize { return nil }
+        let effectiveSize = hasKnownOriginalSize ? imagePixelSize : previewImageSize
+        guard effectiveSize.width > 0, effectiveSize.height > 0 else { return nil }
+
+        let visibleW: CGFloat
+        let visibleH: CGFloat
+        switch scaling {
+        case .fit:
+            visibleW = 1
+            visibleH = 1
+        case .fill:
+            let scale = max(displayPixelSize.width / effectiveSize.width,
+                            displayPixelSize.height / effectiveSize.height)
+            let scaledW = effectiveSize.width * scale
+            let scaledH = effectiveSize.height * scale
+            visibleW = min(1, displayPixelSize.width / scaledW)
+            visibleH = min(1, displayPixelSize.height / scaledH)
+        case .center:
+            visibleW = min(1, displayPixelSize.width / effectiveSize.width)
+            visibleH = min(1, displayPixelSize.height / effectiveSize.height)
+        }
+        let croppedArea = max(0, 1 - visibleW * visibleH)
+        return CropProofingMetrics(
+            scaling: scaling,
+            visibleWidthFraction: visibleW,
+            visibleHeightFraction: visibleH,
+            croppedAreaFraction: croppedArea,
+            cropsHorizontally: visibleW < 0.995,
+            cropsVertically: visibleH < 0.995
+        )
+    }
+}
+
 /// Estimates how the desktop will show a wallpaper: inside a frame with the target display's
 /// proportions, scaled by the chosen mode. The image may be a downsampled preview, so
 /// geometry always comes from the original's pixel size, never the preview bitmap's; the
@@ -14,10 +94,59 @@ final class DesktopPreviewView: NSView {
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.42) : NSColor(white: 0, alpha: 0.16)
     }
 
-    var image: NSImage? { didSet { needsDisplay = true; if image != nil { placeholder = .none } } }
-    var imagePixelSize: CGSize = .zero { didSet { needsDisplay = true } }
+    var image: NSImage? {
+        didSet {
+            needsDisplay = true
+            if showsCropBleed { needsLayout = true }
+            if image != nil { placeholder = .none }
+        }
+    }
+    var imagePixelSize: CGSize = .zero {
+        didSet {
+            needsDisplay = true
+            if showsCropBleed { needsLayout = true }
+        }
+    }
     var displayPixelSize = CGSize(width: 2880, height: 1800) { didSet { needsDisplay = true; needsLayout = true } }
-    var scaling: ScalingMode = .fill { didSet { needsDisplay = true } }
+    var scaling: ScalingMode = .fill {
+        didSet {
+            needsDisplay = true
+            if showsCropBleed { needsLayout = true }
+        }
+    }
+    /// Tracks how faithfully the stage's bitmap represents the full original; cropped thumbnails never draw crop bleed.
+    var previewFidelity: PreviewFidelity = .original {
+        didSet {
+            if previewFidelity != oldValue {
+                needsDisplay = true
+                needsLayout = true
+            }
+        }
+    }
+    /// When true and the current scaling crops known uncropped artwork, reveals the clipped outer bleed around the display rim.
+    var showsCropBleed = false {
+        didSet {
+            if showsCropBleed != oldValue {
+                needsDisplay = true
+                needsLayout = true
+            }
+        }
+    }
+
+    var activeCropMetrics: CropProofingMetrics? {
+        guard let image else { return nil }
+        return CropProofingMetrics.compute(
+            imagePixelSize: imagePixelSize,
+            previewImageSize: image.size,
+            displayPixelSize: displayPixelSize,
+            scaling: scaling,
+            fidelity: previewFidelity
+        )
+    }
+
+    var isDrawingCropBleed: Bool {
+        showsCropBleed && image != nil && (activeCropMetrics?.isCropped == true)
+    }
 
     /// What the empty stage says while it has no picture. Never a substitute image: a spinner once loading
     /// has taken a moment (cached pictures arrive first, so browsing them never flickers), or a note that
@@ -86,13 +215,32 @@ final class DesktopPreviewView: NSView {
 
     required init?(coder: NSCoder) { fatalError("Use programmatic initialization") }
 
-    /// The largest display-shaped rectangle that fits in `bounds`.
-    static func stageRect(in bounds: CGRect, display: CGSize) -> CGRect {
-        let aspect = display.width > 0 && display.height > 0 ? display.width / display.height : 1.6
-        var size = CGSize(width: bounds.width, height: bounds.width / aspect)
-        if size.height > bounds.height { size = CGSize(width: bounds.height * aspect, height: bounds.height) }
-        return CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
-                      width: size.width, height: size.height).integral
+    /// The largest display-shaped rectangle that fits in `bounds`. When crop bleed is active on one or
+    /// both axes, reserves a restrained outer margin so clipped artwork can appear outside the bezel
+    /// without shrinking the display frame below 64% of its baseline size.
+    static func stageRect(in bounds: CGRect, display: CGSize, bleedHorizontally: Bool = false, bleedVertically: Bool = false) -> CGRect {
+        func fit(in rect: CGRect) -> CGRect {
+            let aspect = display.width > 0 && display.height > 0 ? display.width / display.height : 1.6
+            var size = CGSize(width: rect.width, height: rect.width / aspect)
+            if size.height > rect.height { size = CGSize(width: rect.height * aspect, height: rect.height) }
+            return CGRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2,
+                          width: size.width, height: size.height).integral
+        }
+        let base = fit(in: bounds)
+        guard bleedHorizontally || bleedVertically else { return base }
+        let dx = bleedHorizontally ? floor(bounds.width * 0.16) : 0
+        let dy = bleedVertically ? floor(bounds.height * 0.16) : 0
+        let inset = bounds.insetBy(dx: dx, dy: dy)
+        guard inset.width > 40, inset.height > 40 else { return base }
+        let candidate = fit(in: inset)
+        if candidate.width < base.width * 0.64 || candidate.height < base.height * 0.64 {
+            let fallback = bounds.insetBy(
+                dx: bleedHorizontally ? floor(bounds.width * 0.12) : 0,
+                dy: bleedVertically ? floor(bounds.height * 0.12) : 0
+            )
+            return fallback.width > 40 && fallback.height > 40 ? fit(in: fallback) : base
+        }
+        return candidate
     }
 
     /// Where the full original lands inside `stage` for a scaling mode (may extend past it for Fill/Center).
@@ -111,11 +259,41 @@ final class DesktopPreviewView: NSView {
         return CGRect(x: stage.midX - size.width / 2, y: stage.midY - size.height / 2, width: size.width, height: size.height)
     }
 
-    var stageRect: CGRect { Self.stageRect(in: bounds.insetBy(dx: 1, dy: 1), display: displayPixelSize) }
+    var stageRect: CGRect {
+        let metrics = isDrawingCropBleed ? activeCropMetrics : nil
+        return Self.stageRect(
+            in: bounds.insetBy(dx: 1, dy: 1),
+            display: displayPixelSize,
+            bleedHorizontally: metrics?.cropsHorizontally ?? false,
+            bleedVertically: metrics?.cropsVertically ?? false
+        )
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let stage = stageRect
+        let scale = window?.backingScaleFactor ?? 2
+        let drawBleed = isDrawingCropBleed
         let outline = NSBezierPath(roundedRect: stage, xRadius: 6, yRadius: 6)
+
+        if let image, drawBleed {
+            let original = imagePixelSize.width > 0 ? imagePixelSize : image.size
+            let target = Self.imageRect(in: stage, image: original, display: displayPixelSize, scaling: scaling)
+            let source = Self.cropRect(of: image.size, toAspectOf: target.size)
+            let bleedRect = target.intersection(bounds.insetBy(dx: 4, dy: 4))
+            if !bleedRect.isEmpty {
+                let bleedPath = NSBezierPath(roundedRect: bleedRect, xRadius: 4, yRadius: 4)
+                let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+                NSGraphicsContext.saveGraphicsState()
+                bleedPath.addClip()
+                NSGraphicsContext.current?.imageInterpolation = .high
+                image.draw(in: target, from: source, operation: .sourceOver, fraction: highContrast ? 0.36 : 0.28)
+                NSGraphicsContext.restoreGraphicsState()
+                Theme.hairlineColor.setStroke()
+                bleedPath.lineWidth = 1 / scale
+                bleedPath.stroke()
+            }
+        }
+
         Self.desktopColor.setFill()
         outline.fill()
         if let image {
@@ -127,11 +305,20 @@ final class DesktopPreviewView: NSView {
             image.draw(in: target, from: Self.cropRect(of: image.size, toAspectOf: target.size), operation: .sourceOver, fraction: 1)
             NSGraphicsContext.restoreGraphicsState()
         }
-        let scale = window?.backingScaleFactor ?? 2
-        let rim = NSBezierPath(roundedRect: stage.insetBy(dx: -0.5 / scale, dy: -0.5 / scale), xRadius: 6, yRadius: 6)
-        Self.rimColor.setStroke()
-        rim.lineWidth = 1 / scale
-        rim.stroke()
+
+        if drawBleed {
+            let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let lineWidth: CGFloat = highContrast ? 2 : 1.5
+            let frame = NSBezierPath(roundedRect: stage.insetBy(dx: -lineWidth / 2, dy: -lineWidth / 2), xRadius: 6, yRadius: 6)
+            Theme.accentText.setStroke()
+            frame.lineWidth = lineWidth
+            frame.stroke()
+        } else {
+            let rim = NSBezierPath(roundedRect: stage.insetBy(dx: -0.5 / scale, dy: -0.5 / scale), xRadius: 6, yRadius: 6)
+            Self.rimColor.setStroke()
+            rim.lineWidth = 1 / scale
+            rim.stroke()
+        }
     }
 
     /// Trims a preview's rounding difference from the original's shape. A thumbnail that was cropped
@@ -159,13 +346,17 @@ final class DesktopPreviewView: NSView {
 }
 
 /// Container for the single-wallpaper preview, on the studio mat. Owns its keyboard: ←/→ browse, Space or Esc
-/// return, F toggles focus mode (Esc leaves focus mode first).
+/// return, F toggles focus mode (Esc leaves focus mode first), S cycles scaling, B or holding ⌥ proofs crops.
 final class ViewerView: NSView {
     var onNavigate: ((Int) -> Void)?
     var onClose: (() -> Void)?
     var onToggleFocus: (() -> Void)?
+    var onCycleScaling: (() -> Void)?
+    var onToggleCropBleed: (() -> Void)?
+    var onPeekCropBleed: ((Bool) -> Void)?
     /// Esc while focus mode hides the caption and controls: returns whether it was consumed.
     var onEscape: (() -> Bool)?
+    private var isPeekingCropBleed = false
 
     override var acceptsFirstResponder: Bool { true }
     override var wantsUpdateLayer: Bool { true }
@@ -179,7 +370,14 @@ final class ViewerView: NSView {
         needsDisplay = true
     }
 
+    private func setPeekingCropBleed(_ peeking: Bool) {
+        guard peeking != isPeekingCropBleed else { return }
+        isPeekingCropBleed = peeking
+        onPeekCropBleed?(peeking)
+    }
+
     override func keyDown(with event: NSEvent) {
+        if isPeekingCropBleed { setPeekingCropBleed(false) }
         guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return super.keyDown(with: event) }
         switch event.specialKey {
         case .leftArrow?, .upArrow?: onNavigate?(-1)
@@ -189,12 +387,29 @@ final class ViewerView: NSView {
                 if onEscape?() != true { onClose?() }
             } else if event.charactersIgnoringModifiers == " " {
                 onClose?()
-            } else if event.charactersIgnoringModifiers?.lowercased() == "f", event.modifierFlags.intersection([.shift]).isEmpty {
-                onToggleFocus?()
+            } else if event.modifierFlags.intersection([.shift]).isEmpty,
+                      let key = event.charactersIgnoringModifiers?.lowercased() {
+                switch key {
+                case "f": onToggleFocus?()
+                case "s": onCycleScaling?()
+                case "b": onToggleCropBleed?()
+                default: super.keyDown(with: event)
+                }
             } else {
                 super.keyDown(with: event)
             }
         }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        setPeekingCropBleed(modifiers == .option)
+        super.flagsChanged(with: event)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        setPeekingCropBleed(false)
+        return super.resignFirstResponder()
     }
 
     override init(frame: NSRect) {
