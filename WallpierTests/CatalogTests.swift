@@ -835,6 +835,36 @@ extension WallpierTests {
         }
     }
 
+    func testCatalogNGACancelledRequestsStopFilteringAndOrdering() async throws {
+        let rows = (1...25).map { ngaWork(String($0), title: "Study \($0)", width: 500, height: 700) }
+        let corpus = try ngaCorpus(works: rows)
+        let adapter = NGACatalogAdapter(corpus: corpus)
+        let transport = CatalogTransport(hosts: [], client: CatalogFixtureClient())
+
+        func expectCancellation(_ work: @escaping () async throws -> Void, line: UInt = #line) async {
+            let task = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await work()
+            }
+            switch await task.result {
+            case .success: XCTFail("Expected the superseded search to stop", line: line)
+            case .failure(let error): XCTAssertTrue(error is CancellationError, "\(error)", line: line)
+            }
+        }
+
+        await expectCancellation {
+            _ = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: transport)
+        }
+        // Enter each scan directly, as when the task is cancelled after the adapter starts.
+        for query in ["no matching title", ""] {
+            await expectCancellation { _ = try corpus.page(query: query, creatorID: nil, number: 1, size: 20) }
+        }
+
+        let current = try await adapter.search(CatalogSearchOptions(query: "study"), page: 2, transport: transport)
+        XCTAssertEqual(current.total, 25)
+        XCTAssertEqual(current.wallpapers.map(\.wallpaperID), ["21", "22", "23", "24", "25"])
+    }
+
     func testCatalogNGAPagesMatchFullOrderingAndPreserveArtistMembership() async throws {
         // Descending natural titles repeatedly replace the early-page cutoff. Ties exercise both
         // the UUID tiebreaker and the source order when two injected rows have the same title/UUID.

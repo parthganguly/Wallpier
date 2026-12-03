@@ -67,9 +67,11 @@ struct NGACatalogAdapter: CatalogAdapter {
     }
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
+        // A request superseded before its task runs need not initialize the shared snapshot.
+        try Task.checkCancellation()
         let currentPage = max(1, page)
         let size = 20
-        let result = corpus?.page(query: options.trimmedQuery, creatorID: options.creator?.id,
+        let result = try corpus?.page(query: options.trimmedQuery, creatorID: options.creator?.id,
                                   number: currentPage, size: size)
         let total = result?.total ?? 0
         let wallpapers = result?.works.compactMap(Self.reference(for:)) ?? []
@@ -172,9 +174,12 @@ struct NGACorpus: Equatable {
         self.rowsByArtist = rowsByArtist
     }
 
-    func page(query: String, creatorID: String?, number: Int, size: Int) -> (works: [Work], total: Int) {
+    func page(query: String, creatorID: String?, number: Int, size: Int) throws -> (works: [Work], total: Int) {
         let candidates = creatorID.map { rowsByArtist[$0] ?? [] } ?? Array(works.indices)
-        let matches = query.isEmpty ? candidates : candidates.filter { works[$0].matches(query) }
+        let matches = query.isEmpty ? candidates : try candidates.filter { row in
+            try Task.checkCancellation()
+            return works[row].matches(query)
+        }
         let total = matches.count
         guard total > 0, number - 1 <= (total - 1) / size else { return ([], total) }
         let start = (number - 1) * size
@@ -183,21 +188,22 @@ struct NGACorpus: Equatable {
         // Keep just the first 'end' rows in display order. Later candidates only need one comparison
         // against the cutoff unless they can enter that prefix. Merge those candidates in batches
         // so even a reverse-ordered corpus never shifts an entire page for every qualifying row.
-        var prefix = matches.prefix(end).sorted(by: precedes)
+        var prefix = try matches.prefix(end).sorted(by: precedes)
         var cutoff = prefix[end - 1]
-        for row in matches.dropFirst(end) where precedes(row, cutoff) {
+        for row in matches.dropFirst(end) where try precedes(row, cutoff) {
             prefix.append(row)
             if prefix.count - end == end {
-                prefix.sort(by: precedes)
+                try prefix.sort(by: precedes)
                 prefix.removeLast(end)
                 cutoff = prefix[end - 1]
             }
         }
-        if prefix.count > end { prefix.sort(by: precedes) }
+        if prefix.count > end { try prefix.sort(by: precedes) }
         return (prefix[start..<end].map { works[$0] }, total)
     }
 
-    private func precedes(_ lhs: Int, _ rhs: Int) -> Bool {
+    private func precedes(_ lhs: Int, _ rhs: Int) throws -> Bool {
+        try Task.checkCancellation()
         let a = works[lhs], b = works[rhs]
         let order = (a.title ?? "").localizedStandardCompare(b.title ?? "")
         if order != .orderedSame { return order == .orderedAscending }
