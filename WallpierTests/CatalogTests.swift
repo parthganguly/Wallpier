@@ -732,6 +732,62 @@ extension WallpierTests {
         XCTAssertThrowsError(try NGACorpus.decode(Data("not deflate".utf8)))
     }
 
+    func testCatalogNGABundledRowsMatchTypedJSONDecode() throws {
+        // An independent Codable reader for the generator's wire document. Compare every field of
+        // every work so a faster loader cannot change a credit, rendition address or artist order.
+        struct Row: Decodable {
+            let i, th: String
+            let o, w, h: Int
+            let t, d, a, m, c: String?
+            let k: [[String]]?
+        }
+        struct Document: Decodable {
+            let header: NGACorpus.Header
+            let rows: [Row]
+            private enum CodingKeys: String, CodingKey { case rows }
+
+            init(from decoder: Decoder) throws {
+                header = try NGACorpus.Header(from: decoder)
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                rows = try container.decode([Row].self, forKey: .rows)
+            }
+        }
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "nga-corpus.json", withExtension: "deflate"))
+        let compressed = try Data(contentsOf: url)
+        let expected = try JSONDecoder().decode(Document.self, from: (compressed as NSData).decompressed(using: .zlib) as Data)
+        let actual = try XCTUnwrap(NGACatalogAdapter().corpus)
+        XCTAssertEqual(actual.header, expected.header)
+        XCTAssertEqual(actual.works.count, expected.rows.count)
+        for (row, work) in zip(expected.rows, actual.works) {
+            let artists = (row.k ?? []).compactMap { pair in
+                pair.count == 2 ? NGACorpus.Artist(id: pair[0], name: pair[1]) : nil
+            }
+            let reference = NGACorpus.Work(id: row.i, objectID: row.o, title: row.t, date: row.d,
+                                           attribution: row.a, medium: row.m, classification: row.c,
+                                           width: row.w, height: row.h, thumbnail: row.th, artists: artists)
+            guard work == reference else { return XCTFail("NGA snapshot fields differ for \(row.i)") }
+        }
+    }
+
+    func testCatalogNGADecodeRejectsMistypedPublishedFields() throws {
+        var row = ngaWork("test", width: 2, height: 1)
+        row["t"] = NSNull()
+        row["k"] = [[], ["alone"], ["2", "Maker"]]
+        let valid = try XCTUnwrap(ngaCorpus(works: [row]).works.first)
+        XCTAssertNil(valid.title)
+        XCTAssertEqual(valid.artists, [NGACorpus.Artist(id: "2", name: "Maker")])
+
+        let invalid: [(String, Any)] = [
+            ("i", 2), ("o", true), ("w", 1.5), ("h", "2"), ("th", NSNull()),
+            ("t", false), ("d", 1950), ("a", ["Maker"]), ("c", [:]), ("m", 0), ("k", [["2", 42]])
+        ]
+        for (key, value) in invalid {
+            var broken = row
+            broken[key] = value
+            XCTAssertThrowsError(try ngaCorpus(works: [broken]), "mistyped field \(key)")
+        }
+    }
+
     func testCatalogNGASearchPagingAndCreatorFilter() async throws {
         let works = (1...25).map { index -> [String: Any] in
             let id = String(format: "00000000-0000-4000-8000-%012ld", index)

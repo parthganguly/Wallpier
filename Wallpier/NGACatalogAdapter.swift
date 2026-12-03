@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// National Gallery of Art open data, as a pinned snapshot bundled with the app.
 ///
@@ -99,7 +100,7 @@ struct NGACatalogAdapter: CatalogAdapter {
 
 /// The generated corpus document: a header about the pinned snapshot, then one compact row per work.
 /// Short keys keep the bundle small; every field is either the archive's own value or absent.
-struct NGACorpus: Decodable, Equatable {
+struct NGACorpus: Equatable {
     struct Counts: Codable, Equatable {
         let rows: Int
         let openaccess: Int
@@ -139,7 +140,7 @@ struct NGACorpus: Decodable, Equatable {
         }
     }
 
-    struct Header: Equatable {
+    struct Header: Decodable, Equatable {
         let source: String
         let commit: String
         let commitDate: String
@@ -207,42 +208,51 @@ struct NGACorpus: Decodable, Equatable {
     static func decode(_ compressed: Data) throws -> NGACorpus {
         // Raw DEFLATE, as written by `zlib.compressobj(…, wbits=-15)`; verified interoperable.
         let json = try (compressed as NSData).decompressed(using: .zlib) as Data
-        return try JSONDecoder().decode(NGACorpus.self, from: json)
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let header = Header(
-            source: try container.decode(String.self, forKey: .source),
-            commit: try container.decode(String.self, forKey: .commit),
-            commitDate: try container.decode(String.self, forKey: .commitDate),
-            archiveSHA256: try container.decode(String.self, forKey: .archiveSHA256),
-            generatedAt: try container.decode(String.self, forKey: .generatedAt),
-            counts: try container.decode(Counts.self, forKey: .counts))
-        self.init(header: header, works: try container.decode([Work].self, forKey: .rows))
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case source, commit, commitDate, archiveSHA256, generatedAt, counts, rows
+        // Foundation parses the snapshot once. Mapping the compact row dictionaries directly avoids
+        // creating a keyed Codable container for each of the 55,000+ works and its artist list.
+        guard var metadata = try JSONSerialization.jsonObject(with: json) as? [String: Any],
+              let rows = metadata.removeValue(forKey: "rows") as? NSArray else { throw CocoaError(.coderReadCorrupt) }
+        let headerData = try JSONSerialization.data(withJSONObject: metadata)
+        let header = try JSONDecoder().decode(Header.self, from: headerData)
+        var works: [Work] = []
+        works.reserveCapacity(rows.count)
+        for raw in rows {
+            works.append(try autoreleasepool {
+                guard let row = raw as? NSDictionary else { throw CocoaError(.coderReadCorrupt) }
+                return try Work(row: row)
+            })
+        }
+        return NGACorpus(header: header, works: works)
     }
 }
 
-extension NGACorpus.Work: Decodable {
-    private enum CodingKeys: String, CodingKey { case i, o, t, d, a, m, c, w, h, th, k }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .i)
-        objectID = try container.decode(Int.self, forKey: .o)
-        title = try container.decodeIfPresent(String.self, forKey: .t)
-        date = try container.decodeIfPresent(String.self, forKey: .d)
-        attribution = try container.decodeIfPresent(String.self, forKey: .a)
-        medium = try container.decodeIfPresent(String.self, forKey: .m)
-        classification = try container.decodeIfPresent(String.self, forKey: .c)
-        width = try container.decode(Int.self, forKey: .w)
-        height = try container.decode(Int.self, forKey: .h)
-        thumbnail = try container.decode(String.self, forKey: .th)
-        let pairs = try container.decodeIfPresent([[String]].self, forKey: .k) ?? []
-        artists = pairs.compactMap { pair in pair.count == 2 ? NGACorpus.Artist(id: pair[0], name: pair[1]) : nil }
+private extension NGACorpus.Work {
+    init(row: NSDictionary) throws {
+        func optionalString(_ key: String) throws -> String? {
+            guard let value = row[key] else { return nil }
+            if let text = value as? String { return text }
+            if value is NSNull { return nil }
+            throw CocoaError(.coderReadCorrupt)
+        }
+        func integer(_ key: String) throws -> Int {
+            // NSNumber also represents JSON booleans; integer fields must reject those.
+            guard let number = row[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let value = number as? Int else { throw CocoaError(.coderReadCorrupt) }
+            return value
+        }
+        guard let id = row["i"] as? String, let thumbnail = row["th"] as? String else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        let artists: [NGACorpus.Artist]
+        if let value = row["k"], !(value is NSNull) {
+            guard let pairs = value as? [[String]] else { throw CocoaError(.coderReadCorrupt) }
+            artists = pairs.compactMap { $0.count == 2 ? NGACorpus.Artist(id: $0[0], name: $0[1]) : nil }
+        } else {
+            artists = []
+        }
+        try self.init(id: id, objectID: integer("o"), title: optionalString("t"), date: optionalString("d"),
+                      attribution: optionalString("a"), medium: optionalString("m"),
+                      classification: optionalString("c"), width: integer("w"), height: integer("h"),
+                      thumbnail: thumbnail, artists: artists)
     }
 }
