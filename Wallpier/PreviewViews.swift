@@ -111,6 +111,20 @@ final class DesktopPreviewView: NSView {
         }
     }
     var displayPixelSize = CGSize(width: 2880, height: 1800) { didSet { needsDisplay = true; needsLayout = true } }
+    /// The target display's reported desktop fill color, if macOS exposes one; `nil` falls back
+    /// to the approximate Print Room neutral mat (`desktopColor`).
+    var reportedDesktopFillColor: NSColor? {
+        didSet {
+            if reportedDesktopFillColor != oldValue {
+                needsDisplay = true
+                updatePlaceholderAppearance()
+            }
+        }
+    }
+    /// The fill color drawn behind Fit and Center margins on the stage.
+    var effectiveDesktopColor: NSColor {
+        reportedDesktopFillColor ?? Self.desktopColor
+    }
     var scaling: ScalingMode = .fill {
         didSet {
             needsDisplay = true
@@ -177,6 +191,19 @@ final class DesktopPreviewView: NSView {
     }
 
     private(set) var isShowingLoadingIndicator = false
+
+    private func updatePlaceholderAppearance() {
+        let isLightFill: Bool
+        if let srgb = reportedDesktopFillColor?.usingColorSpace(.sRGB) {
+            let luminance = 0.2126 * srgb.redComponent + 0.7152 * srgb.greenComponent + 0.0722 * srgb.blueComponent
+            isLightFill = luminance > 0.55
+        } else {
+            isLightFill = false
+        }
+        let appearance = NSAppearance(named: isLightFill ? .aqua : .darkAqua)
+        spinner.appearance = appearance
+        unavailableLabel.appearance = appearance
+    }
 
     private func updatePlaceholder() {
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(startSpinner), object: nil)
@@ -297,7 +324,7 @@ final class DesktopPreviewView: NSView {
             }
         }
 
-        Self.desktopColor.setFill()
+        effectiveDesktopColor.setFill()
         outline.fill()
         if let image {
             NSGraphicsContext.saveGraphicsState()

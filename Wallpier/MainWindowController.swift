@@ -798,7 +798,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         cropProofingNotice.setAccessibilityRole(.staticText)
         cropProofingNotice.isHidden = true
         // Even the original's pixels only estimate the desktop: macOS's own rendering isn't reproduced.
-        stageView.toolTip = "An estimate of how the selected display and scaling show this wallpaper."
+        updateStageMatGuidance()
         for (button, symbol, label, key) in [(previewPreviousButton, "chevron.left", "Previous Wallpaper", "←"),
                                              (previewNextButton, "chevron.right", "Next Wallpaper", "→")] {
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
@@ -2901,6 +2901,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
         guard visible != isViewerVisible else { return }
         isViewerVisible = visible
+        if visible, let screen = selectedScreen { updateStageDesktopFillColor(for: screen) }
         updateContentVisibility(animated: true)
         if visible, let item = selectedItem { loadPreviewContent(for: item) }
         window?.makeFirstResponder(visible ? viewerView : collectionView)
@@ -3539,7 +3540,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if let desired, let index = screens.firstIndex(where: { identifier(for: $0) == desired }) { displayPopUp.selectItem(at: index) }
         else { displayPopUp.selectItem(at: screens.isEmpty ? -1 : 0) }
         displayPopUp.isEnabled = !screens.isEmpty
-        if let screen = selectedScreen { state.selectedDisplayID = identifier(for: screen); updateDisplayMinimum(); updateStageDisplay(screen) }
+        if let screen = selectedScreen {
+            state.selectedDisplayID = identifier(for: screen); updateDisplayMinimum(); updateStageDisplay(screen)
+        } else {
+            stageView.reportedDesktopFillColor = nil
+            updateStageMatGuidance()
+        }
         stateStore.save(state); updateControlAvailability(); updatePendingSearch()
     }
 
@@ -3547,7 +3553,24 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         displayPopUp.toolTip = description(for: screen)
         let size = CGSize(width: screen.frame.width * screen.backingScaleFactor, height: screen.frame.height * screen.backingScaleFactor)
         if size.width > 0, size.height > 0 { stageView.displayPixelSize = size }
+        updateStageDesktopFillColor(for: screen)
         updateCropProofing()
+    }
+
+    private func updateStageDesktopFillColor(for screen: NSScreen) {
+        stageView.reportedDesktopFillColor = wallpaperService.desktopFillColor(on: screen)
+        updateStageMatGuidance()
+    }
+
+    private func updateStageMatGuidance() {
+        let guidance: String
+        if stageView.reportedDesktopFillColor != nil {
+            guidance = "An estimate of how the selected display and scaling show this wallpaper. Unused Fit or Center margins reflect the display’s reported fill color as a guide."
+        } else {
+            guidance = "An estimate of how the selected display and scaling show this wallpaper. Unused Fit or Center margins use an approximate neutral mat because macOS did not report a fill color for this display."
+        }
+        stageView.toolTip = guidance
+        stageView.setAccessibilityHelp(guidance)
     }
 
     private func identifier(for screen: NSScreen) -> String {

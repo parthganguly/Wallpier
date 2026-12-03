@@ -29,6 +29,24 @@ class WallpaperService {
         return (imageURL, Self.scalingMode(from: options))
     }
 
+    /// Reads the display's reported desktop fill color (`.fillColor`) on the main thread when available.
+    /// Returns `nil` off the main thread, for non-system `NSScreen` instances (such as test doubles),
+    /// or when macOS omits `.fillColor`.
+    func desktopFillColor(on screen: NSScreen) -> NSColor? {
+        guard Thread.isMainThread,
+              NSScreen.screens.contains(where: { $0 === screen }),
+              let options = NSWorkspace.shared.desktopImageOptions(for: screen) else {
+            return nil
+        }
+        return Self.desktopFillColor(from: options)
+    }
+
+    static func desktopFillColor(
+        from options: [NSWorkspace.DesktopImageOptionKey: Any]
+    ) -> NSColor? {
+        options[.fillColor] as? NSColor
+    }
+
     /// What NSWorkspace is asked for. Fit and Fill both scale proportionally up or down; only Fill may clip.
     static func desktopImageOptions(for scaling: ScalingMode) -> [NSWorkspace.DesktopImageOptionKey: Any] {
         switch scaling {
