@@ -27,6 +27,9 @@ struct CropProofingMetrics: Equatable {
             }
         }
         let mode = scaling.displayName
+        if (cropsHorizontally && visibleWidthPercent == 100) || (cropsVertically && visibleHeightPercent == 100) {
+            return "\(mode) crops \(croppedPercent)% of artwork"
+        }
         if cropsHorizontally && cropsVertically {
             return "\(mode) shows \(visibleWidthPercent)% × \(visibleHeightPercent)% · \(croppedPercent)% cropped"
         }
@@ -75,8 +78,8 @@ struct CropProofingMetrics: Equatable {
             visibleWidthFraction: visibleW,
             visibleHeightFraction: visibleH,
             croppedAreaFraction: croppedArea,
-            cropsHorizontally: visibleW < 0.995,
-            cropsVertically: visibleH < 0.995
+            cropsHorizontally: visibleW < 1,
+            cropsVertically: visibleH < 1
         )
     }
 }

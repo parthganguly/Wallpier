@@ -8926,6 +8926,12 @@ extension WallpierTests {
             imagePixelSize: CGSize(width: 1200, height: 900), displayPixelSize: display, scaling: .center, fidelity: .original))
         XCTAssertFalse(smallCenter.isCropped)
 
+        let slightCenter = try XCTUnwrap(CropProofingMetrics.compute(
+            imagePixelSize: CGSize(width: 1004, height: 1004), displayPixelSize: CGSize(width: 1000, height: 1000),
+            scaling: .center, fidelity: .original))
+        XCTAssertTrue(slightCenter.cropsHorizontally && slightCenter.cropsVertically)
+        XCTAssertEqual(slightCenter.summary, "Center crops 1% of artwork")
+
         // Truthfulness boundaries: no metrics for missing, cropped thumbnails, or unknown-dimension Center.
         XCTAssertNil(CropProofingMetrics.compute(
             imagePixelSize: CGSize(width: 5120, height: 1440), displayPixelSize: display, scaling: .fill, fidelity: .none))
