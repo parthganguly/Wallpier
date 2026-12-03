@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let viewMenu = submenu("View")
         add(viewMenu, "Hide Sidebar", #selector(MainWindowController.toggleSidebar(_:)), "s", [.command, .control])
         viewMenu.addItem(.separator())
+        add(viewMenu, "Go to Source…", #selector(MainWindowController.showSourceNavigator(_:)), "k")
         add(viewMenu, "Discover", #selector(MainWindowController.showDiscover(_:)), "1")
         // All eleven sources, grouped as in the sidebar, each by its full name.
         let sources = NSMenu(title: "Discover Sources")

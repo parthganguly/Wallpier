@@ -9234,3 +9234,228 @@ extension WallpierTests {
         }
     }
 }
+
+// MARK: - Batch III: Quick Source Navigator (⌘K) for native sources, collections & external art websites
+
+extension WallpierTests {
+    func testSourceNavigatorModelCoversAllNativeAndExternalSourcesTruthfully() throws {
+        let eveningID = UUID()
+        let quietID = UUID()
+        let snapshot = SourceNavigatorSnapshot(
+            favoritesCount: 6,
+            folderTitle: "Wallpapers",
+            folderCount: 12,
+            isFolderRotating: false,
+            collections: [
+                SourceNavigatorCollectionSummary(id: eveningID, name: "Evening Light", count: 5, isRotating: true),
+                SourceNavigatorCollectionSummary(id: quietID, name: "Quiet Mornings", count: 2, isRotating: false)
+            ],
+            currentSelection: .catalog(.blenderArchive)
+        )
+
+        let allRows = SourceNavigatorModel.rows(for: snapshot, scope: .all, query: "")
+        let allEntries = allRows.compactMap(\.entry)
+
+        // Every native provider in SourceNavigation.groups is represented with truthful capability copy.
+        let nativeProviders = SourceNavigation.groups.flatMap(\.providers)
+        XCTAssertEqual(Set(nativeProviders), Set(RemoteProviderID.allCases))
+        for provider in nativeProviders {
+            let entry = try XCTUnwrap(allEntries.first { $0.destination == .sidebar(provider.sidebarItem) }, provider.rawValue)
+            XCTAssertFalse(entry.isExternal)
+            XCTAssertEqual(entry.detail, provider.sourceCapability.badgeText)
+            XCTAssertEqual(entry.footerGuidance, provider.sourceCapability.footerGuidance)
+            XCTAssertEqual(entry.isSelected, provider == .blenderArchive)
+        }
+        XCTAssertEqual(RemoteProviderID.artic.sourceCapability, .textCatalogLinks)
+        XCTAssertEqual(RemoteProviderID.weasyl.sourceCapability, .textCatalogLinks)
+        XCTAssertEqual(RemoteProviderID.flickr.sourceCapability, .textCatalogLinks)
+        XCTAssertEqual(RemoteProviderID.blenderArchive.sourceCapability, .mixedImagesAndLinks)
+        XCTAssertEqual(RemoteProviderID.cma.sourceCapability, .mixedImagesAndLinks)
+        XCTAssertEqual(RemoteProviderID.wallhaven.sourceCapability, .nativeImages)
+        XCTAssertEqual(RemoteProviderID.revoyFramasoft.sourceCapability, .nativeImages)
+
+        // Every external website in SourceNavigation.websiteGroups is surfaced honestly as browser-only.
+        let websites = SourceNavigation.websiteGroups.flatMap(\.sites)
+        for site in websites {
+            let entry = try XCTUnwrap(allEntries.first { $0.destination == .website(name: site.name, url: site.url) }, site.name)
+            XCTAssertTrue(entry.isExternal)
+            XCTAssertEqual(entry.detail, "Opens in Browser ↗")
+            XCTAssertEqual(entry.footerGuidance, SourceNavigatorModel.externalWebsiteGuidance)
+        }
+
+        // Library & collections carry live counts, rotation state and accessible descriptions.
+        let evening = try XCTUnwrap(allEntries.first { $0.destination == .sidebar(.collection(eveningID)) })
+        XCTAssertTrue(evening.isRotating)
+        XCTAssertEqual(evening.detail, "5 wallpapers")
+        XCTAssertTrue(evening.accessibilityDescription.contains("used for automatic rotation"))
+        let blender = try XCTUnwrap(allEntries.first { $0.destination == .sidebar(.catalog(.blenderArchive)) })
+        XCTAssertTrue(blender.isSelected)
+        XCTAssertTrue(blender.accessibilityDescription.contains("current source"))
+
+        // Scopes cleanly partition in-app vs external destinations.
+        let inAppEntries = SourceNavigatorModel.rows(for: snapshot, scope: .inApp, query: "").compactMap(\.entry)
+        XCTAssertTrue(inAppEntries.allSatisfy { !$0.isExternal })
+        XCTAssertEqual(inAppEntries.count, 2 + 2 + nativeProviders.count)
+
+        let websiteEntries = SourceNavigatorModel.rows(for: snapshot, scope: .websites, query: "").compactMap(\.entry)
+        XCTAssertTrue(websiteEntries.allSatisfy(\.isExternal))
+        XCTAssertEqual(websiteEntries.count, websites.count)
+
+        // Filtering distinguishes native vs external entries with shared names and supports capability keywords.
+        let weasylMatches = SourceNavigatorModel.rows(for: snapshot, scope: .all, query: "weasyl").compactMap(\.entry)
+        XCTAssertEqual(weasylMatches.count, 2)
+        XCTAssertEqual(weasylMatches[0].destination, .sidebar(.catalog(.weasyl)))
+        XCTAssertFalse(weasylMatches[0].isExternal)
+        XCTAssertEqual(weasylMatches[1].destination, .website(name: "Weasyl", url: URL(string: "https://www.weasyl.com/")!))
+        XCTAssertTrue(weasylMatches[1].isExternal)
+
+        let textMatches = SourceNavigatorModel.rows(for: snapshot, scope: .inApp, query: "text catalog").compactMap(\.entry)
+        XCTAssertEqual(Set(textMatches.map(\.destination)),
+                       Set([.sidebar(.catalog(.artic)), .sidebar(.catalog(.weasyl)), .sidebar(.catalog(.flickr))]))
+
+        let collectionMatches = SourceNavigatorModel.rows(for: snapshot, scope: .all, query: "quiet mornings").compactMap(\.entry)
+        XCTAssertEqual(collectionMatches.map(\.destination), [.sidebar(.collection(quietID))])
+
+        XCTAssertTrue(SourceNavigatorModel.rows(for: snapshot, scope: .all, query: "nonexistent-source-999").isEmpty)
+    }
+
+    @MainActor
+    func testQuickSourceNavigatorKeyboardFocusSidebarRevealExternalWebsitesAndUndoIsolation() async throws {
+        let network = Batch2Network()
+        let root = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WallpierSourceNavigator.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (c, window) = makeCaptureController(root: root, size: NSSize(width: 820, height: 540), appearance: .aqua,
+                                                network: network, windowClass: KeyTestWindow.self, defaults: defaults) { state in
+            state.currentSource = .favorites
+            state.discoverProvider = .wallhaven
+        }
+        let savedMenu = NSApp.mainMenu
+        defer {
+            [c.searchTask, c.downloadTask, c.detailTask, c.undoValidationTask].forEach { $0?.cancel() }
+            if c.sourceNavigatorPopover.isShown { c.sourceNavigatorPopover.close() }
+            window.close()
+            NSApp.mainMenu = savedMenu
+        }
+        AppDelegate().configureMainMenu(for: c)
+        window.orderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        // 1. Menu shortcut (⌘K), toolbar accessibility, and Undo isolation on the filter search field.
+        let viewMenu = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "View")?.submenu)
+        let goToSource = try XCTUnwrap(viewMenu.item(withTitle: "Go to Source…"))
+        XCTAssertEqual(goToSource.keyEquivalent, "k")
+        XCTAssertEqual(goToSource.keyEquivalentModifierMask, .command)
+        XCTAssertEqual(goToSource.action, #selector(MainWindowController.showSourceNavigator(_:)))
+        XCTAssertTrue(c.validateMenuItem(goToSource))
+        XCTAssertEqual(c.sourceNavigatorButton.accessibilityLabel(), "Go to Source")
+
+        let nav = c.sourceNavigatorForTesting
+        let dummyEditor = NSTextView()
+        XCTAssertFalse(nav.searchField.undoManager === window.undoManager,
+                       "Filtering sources keeps its own text UndoManager separate from library Undo")
+
+        // 2. Dismissing (Esc) from Desktop Preview restores preview focus and leaves intentional sidebar scroll intact.
+        let sidebar = c.sidebarForTesting
+        sidebar.outlineView.tile()
+        sidebar.outlineView.layoutSubtreeIfNeeded()
+        let clipView = sidebar.scrollView.contentView
+        let maxScrollY = max(0, sidebar.outlineView.frame.height - clipView.bounds.height + clipView.contentInsets.bottom)
+        clipView.scroll(to: NSPoint(x: 0, y: maxScrollY))
+        sidebar.scrollView.reflectScrolledClipView(clipView)
+        NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: clipView)
+        let intentionalSidebarY = clipView.bounds.origin.y
+        XCTAssertFalse(sidebar.isItemVisible(.favorites), "Precondition: user intentionally scrolled away from Favorites")
+
+        c.toggleViewer(nil)
+        XCTAssertTrue(c.isViewerVisible)
+        XCTAssertTrue(window.firstResponder === c.viewerView)
+
+        c.showSourceNavigator(nil)
+        XCTAssertTrue(c.sourceNavigatorPopover.isShown)
+        XCTAssertTrue(nav.control(nav.searchField, textView: dummyEditor, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        let dismissed = await eventually { !c.sourceNavigatorPopover.isShown }
+        XCTAssertTrue(dismissed)
+        XCTAssertTrue(c.isViewerVisible, "Cancelling Go to Source leaves Desktop Preview open")
+        XCTAssertTrue(window.firstResponder === c.viewerView, "Cancelling Go to Source restores preview focus")
+        XCTAssertEqual(clipView.bounds.origin.y, intentionalSidebarY, accuracy: 0.5, "Cancelling preserves intentional sidebar scroll")
+
+        // 3. Opening an external website opens only its official HTTPS URL via urlOpener, never touches network,
+        //    and keeps active source, preview, focus, and sidebar scroll untouched.
+        var openedURLs: [URL] = []
+        c.urlOpenerForTesting = { openedURLs.append($0) }
+        c.showSourceNavigator(nil)
+        nav.setQuery("cara")
+        XCTAssertEqual(nav.selectedEntry?.destination, .website(name: "Cara", url: URL(string: "https://cara.app/")!))
+        XCTAssertEqual(nav.footerLabel.stringValue, SourceNavigatorModel.externalWebsiteGuidance)
+        XCTAssertTrue(nav.emptyLabel.isHidden)
+        XCTAssertTrue(nav.control(nav.searchField, textView: dummyEditor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        let closedAfterWeb = await eventually { !c.sourceNavigatorPopover.isShown }
+        XCTAssertTrue(closedAfterWeb)
+        XCTAssertEqual(openedURLs, [URL(string: "https://cara.app/")!])
+        XCTAssertEqual(c.statusLabel.stringValue, "Opened Cara in your browser.")
+        XCTAssertEqual(c.state.currentSource, .favorites)
+        XCTAssertTrue(c.isViewerVisible)
+        XCTAssertTrue(window.firstResponder === c.viewerView)
+        XCTAssertEqual(clipView.bounds.origin.y, intentionalSidebarY, accuracy: 0.5, "External website opens preserve sidebar scroll")
+        XCTAssertTrue(network.searches.isEmpty)
+
+        // 4. Keyboard ↑/↓ skips section headers between native and external entries, updating truthful footer guidance.
+        c.showSourceNavigator(nil)
+        nav.setQuery("weasyl")
+        XCTAssertEqual(nav.selectedEntry?.destination, .sidebar(.catalog(.weasyl)))
+        XCTAssertEqual(nav.footerLabel.stringValue, SourceCapability.textCatalogLinks.footerGuidance)
+        XCTAssertTrue(nav.control(nav.searchField, textView: dummyEditor, doCommandBy: #selector(NSResponder.moveDown(_:))))
+        XCTAssertEqual(nav.selectedEntry?.destination, .website(name: "Weasyl", url: URL(string: "https://www.weasyl.com/")!))
+        XCTAssertEqual(nav.footerLabel.stringValue, SourceNavigatorModel.externalWebsiteGuidance)
+        XCTAssertTrue(nav.control(nav.searchField, textView: dummyEditor, doCommandBy: #selector(NSResponder.moveUp(_:))))
+        XCTAssertEqual(nav.selectedEntry?.destination, .sidebar(.catalog(.weasyl)))
+
+        // 5. No-match query shows truthful empty message; Websites scope lists all external art websites.
+        nav.setQuery("zzznomatch999")
+        XCTAssertTrue(nav.rows.isEmpty)
+        XCTAssertFalse(nav.emptyLabel.isHidden)
+        XCTAssertNil(nav.selectedEntry)
+        nav.setQuery("")
+        nav.setScope(.websites)
+        XCTAssertEqual(nav.rows.compactMap(\.entry).count, SourceNavigation.websiteGroups.flatMap(\.sites).count)
+        XCTAssertTrue(nav.rows.compactMap(\.entry).allSatisfy(\.isExternal))
+
+        // 6. Jumping to a deep native source (even inside a collapsed group) switches source, expands & reveals it, and focuses gallery.
+        if let digitalGroup = sidebar.rows.first(where: { $0.item == nil && $0.title == "Wallpapers & Digital" }) {
+            sidebar.outlineView.collapseItem(digitalGroup)
+            XCTAssertFalse(sidebar.outlineView.isItemExpanded(digitalGroup))
+        }
+        nav.setScope(.all)
+        nav.setQuery("blender")
+        XCTAssertEqual(nav.selectedEntry?.destination, .sidebar(.catalog(.blenderArchive)))
+        XCTAssertEqual(nav.footerLabel.stringValue, SourceCapability.mixedImagesAndLinks.footerGuidance)
+        XCTAssertTrue(nav.control(nav.searchField, textView: dummyEditor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        let closedAfterNative = await eventually { !c.sourceNavigatorPopover.isShown }
+        XCTAssertTrue(closedAfterNative)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(c.state.currentSource, .discover)
+        XCTAssertEqual(c.state.discoverProvider, .blenderArchive)
+        XCTAssertFalse(c.isViewerVisible)
+        XCTAssertEqual(sidebar.selectedItem, .catalog(.blenderArchive))
+        XCTAssertTrue(sidebar.isItemVisible(.catalog(.blenderArchive)), "Explicit source jump expands and reveals Blender Archive in sidebar")
+        XCTAssertTrue(window.firstResponder === c.collectionView)
+
+        // 7. Jumping to a Collection switches directly and reveals it in the sidebar.
+        let quiet = try XCTUnwrap(c.state.collections.first { $0.name == "Quiet Mornings" })
+        c.showSourceNavigator(nil)
+        nav.setQuery("quiet")
+        XCTAssertEqual(nav.selectedEntry?.destination, .sidebar(.collection(quiet.id)))
+        XCTAssertTrue(nav.control(nav.searchField, textView: dummyEditor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        let closedAfterCollection = await eventually { !c.sourceNavigatorPopover.isShown }
+        XCTAssertTrue(closedAfterCollection)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(c.state.currentSource, .collections)
+        XCTAssertEqual(c.state.selectedCollectionID, quiet.id)
+        XCTAssertEqual(sidebar.selectedItem, .collection(quiet.id))
+        XCTAssertTrue(sidebar.isItemVisible(.collection(quiet.id)))
+        XCTAssertTrue(window.firstResponder === c.collectionView)
+    }
+}
