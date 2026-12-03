@@ -309,8 +309,38 @@ enum OriginalExport {
         return (resolved, kind)
     }
 
-    /// Check the panel choice, then check it again immediately before creating the staging file.
-    static func checkedDestination(_ destination: URL, protectedRoots: [URL]) throws -> URL {
+    /// Keep the full image filename so two formats of the same work can share a destination folder.
+    static func creditURL(for image: URL) -> URL {
+        image.deletingLastPathComponent()
+            .appendingPathComponent("\(image.lastPathComponent).credit.txt", isDirectory: false)
+    }
+
+    /// A short, human-readable credit that travels with the image wherever the pair is copied, mailed or uploaded.
+    /// Only the source's public record is written: no local paths, account or dates. The digest lets a bare,
+    /// renamed copy of the unmodified image be matched back to this credit.
+    static func creditText(_ attribution: [String: String], fileName: String, sha256: String) -> String {
+        let a = attribution
+        func joined(_ parts: String?...) -> String? {
+            let kept = parts.compactMap { $0 }.filter { !$0.isEmpty }
+            return kept.isEmpty ? nil : kept.joined(separator: " — ")
+        }
+        let lines: [String?] = [
+            a["title"],
+            a["credit"].map { "By \($0)" },
+            joined(a["source"], a["sourcePage"]).map { "Source: \($0)" },
+            joined(a["license"], a["licenseURL"]).map { "License: \($0)" },
+            a["rightsNotice"],
+            a["originalURL"].map { "Original: \($0)" },
+            "",
+            "File: \(fileName)",
+            "SHA-256: \(sha256)"
+        ]
+        return lines.compactMap { $0 }.joined(separator: "\n") + "\n"
+    }
+
+    /// Check the panel choice, then check it again immediately before creating the staging file. With a credit file,
+    /// its name must be free too, so the pair is saved together or not at all.
+    static func checkedDestination(_ destination: URL, protectedRoots: [URL], creditFile: Bool = false) throws -> URL {
         guard destination.isFileURL else { throw OriginalExportError.unsupportedDestination }
         let directory = destination.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
         let directoryPath = directory.path
@@ -327,6 +357,8 @@ enum OriginalExport {
         let checked = directory.appendingPathComponent(destination.lastPathComponent, isDirectory: false)
         var existing = stat()
         guard lstat(checked.path, &existing) != 0 else { throw OriginalExportError.destinationExists(name: checked.lastPathComponent) }
+        let credit = creditURL(for: checked)
+        guard !creditFile || lstat(credit.path, &existing) != 0 else { throw OriginalExportError.destinationExists(name: credit.lastPathComponent) }
         return checked
     }
 
@@ -345,42 +377,74 @@ enum OriginalExport {
         }
     }
 
-    /// Stages and labels the bytes beside the destination, then exclusively publishes the new file.
+    /// Stages and labels the bytes beside the destination, then exclusively publishes the new file. With `creditFile`
+    /// and an attribution, a plain-text credit is staged too and published first; if the image then can't be
+    /// published, the credit is withdrawn, so a failed or cancelled save leaves neither file.
     @discardableResult
     static func write(_ source: URL, to choice: URL, protectedRoots: [URL] = [],
-                      whereFroms: [String] = [], attribution: [String: String] = [:]) throws -> URL {
+                      whereFroms: [String] = [], attribution: [String: String] = [:], creditFile: Bool = false) throws -> URL {
         try Task.checkCancellation()
-        let destination = try checkedDestination(choice, protectedRoots: protectedRoots)
+        let withCredit = creditFile && !attribution.isEmpty
+        let destination = try checkedDestination(choice, protectedRoots: protectedRoots, creditFile: withCredit)
         let directory = destination.deletingLastPathComponent()
         let failure = OriginalExportError.cannotWrite(folder: directory.lastPathComponent)
         let collision = OriginalExportError.destinationExists(name: destination.lastPathComponent)
         let part = directory.appendingPathComponent(".wallpier-\(UUID().uuidString).part", isDirectory: false)
+        let creditPart = directory.appendingPathComponent(".wallpier-\(UUID().uuidString).part", isDirectory: false)
+        let creditDestination = creditURL(for: destination)
         let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_EXCL | COPYFILE_NOFOLLOW)
         guard copyfile(source.path, part.path, nil, flags) == 0 else {
             if errno == EEXIST { throw collision }
             try? FileManager.default.removeItem(at: part)
             throw failure
         }
-        defer { try? FileManager.default.removeItem(at: part) }
+        defer {
+            try? FileManager.default.removeItem(at: part)
+            try? FileManager.default.removeItem(at: creditPart)
+        }
         guard let size = fileSize(source), size > 0, fileSize(part) == size else { throw failure }
         do {
             if !whereFroms.isEmpty { try setAttribute(whereFromsKey, value: whereFroms, at: part) }
             if !attribution.isEmpty { try setAttribute(attributionKey, value: attribution, at: part) }
         } catch { throw failure }
-        let descriptor = open(part.path, O_RDONLY | O_NOFOLLOW)
-        guard descriptor >= 0 else { throw failure }
-        let synchronized = fsync(descriptor) == 0
-        close(descriptor)
-        guard synchronized else { throw failure }
+        guard synchronized(part) else { throw failure }
+        var creditIdentity = stat()
+        if withCredit {
+            // The digest is of the staged bytes that are about to be published, which are the source's exact bytes.
+            let digest: String
+            do { digest = try WallpaperHistoryStore.sha256(of: part) } catch let error as CancellationError { throw error } catch { throw failure }
+            let text = creditText(attribution, fileName: destination.lastPathComponent, sha256: digest)
+            do { try Data(text.utf8).write(to: creditPart, options: .withoutOverwriting) } catch { throw failure }
+            guard synchronized(creditPart), lstat(creditPart.path, &creditIdentity) == 0 else { throw failure }
+        }
         try Task.checkCancellation()
-        if renamex_np(part.path, destination.path, renameExcl) != 0 {
-            switch errno {
-            case EEXIST: throw collision
-            case ENOTSUP, EXDEV: throw OriginalExportError.unsupportedDestination
-            default: throw failure
+        if withCredit { try publish(creditPart, to: creditDestination, failure: failure) }
+        do { try publish(part, to: destination, failure: failure) } catch {
+            var current = stat()
+            if withCredit, lstat(creditDestination.path, &current) == 0,
+               current.st_dev == creditIdentity.st_dev, current.st_ino == creditIdentity.st_ino {
+                unlink(creditDestination.path)
             }
+            throw error
         }
         return destination
+    }
+
+    /// Moves a staged file into place without ever replacing what is there.
+    private static func publish(_ part: URL, to destination: URL, failure: OriginalExportError) throws {
+        guard renamex_np(part.path, destination.path, renameExcl) != 0 else { return }
+        switch errno {
+        case EEXIST: throw OriginalExportError.destinationExists(name: destination.lastPathComponent)
+        case ENOTSUP, EXDEV: throw OriginalExportError.unsupportedDestination
+        default: throw failure
+        }
+    }
+
+    private static func synchronized(_ url: URL) -> Bool {
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        return fsync(descriptor) == 0
     }
 
     private static func fileSize(_ url: URL) -> Int64? {

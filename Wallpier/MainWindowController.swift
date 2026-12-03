@@ -208,6 +208,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private(set) var lastExportURL: URL?
     private var exportCollisionURL: URL?
     private var lastExportDirectory: URL?
+    /// The Save panel's “credit as a text file” choice, kept like the folder: for this window only, never stored.
+    var savesCreditFile = true
     private let exportStatusButton = NSButton(title: "Cancel", target: nil, action: nil)
     private let downloadButton = NSButton()
     private let stageDownloadButton = DownloadPillButton()
@@ -1826,6 +1828,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         exportButtonPressed(item)
     }
     var exportButtonsForTesting: (dock: NSButton, stage: DownloadPillButton) { (downloadButton, stageDownloadButton) }
+    var exportStatusButtonForTesting: NSButton { exportStatusButton }
     var focusButtonForTesting: NSButton { previewFocusButton }
     func exportDisabledReasonForTesting(identity: String) -> String? {
         currentItems.first(where: { $0.identifier == identity }).flatMap { exportDisabledReason(for: $0) }
@@ -2178,9 +2181,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 panelCredit = exportPanelCredit(for: current)
             }
             try Task.checkCancellation()
+            let offersCreditFile = !labels.attribution.isEmpty
             choice = await chooseDestination(name: name, kind: kind, isLocal: isLocal,
                                              protectedRoots: protectedRoots, credit: panelCredit, isDataset: isDatasetImage(item),
-                                             publishedJPEG: isPublishedJPEGExport(item))
+                                             publishedJPEG: isPublishedJPEGExport(item), offersCreditFile: offersCreditFile)
             try Task.checkCancellation()
             guard let destination = choice else {
                 showStatus("", isError: false)
@@ -2192,14 +2196,17 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             }
             defer { savingNote.cancel() }
             let froms = labels.whereFroms, attribution = labels.attribution
+            let withCredit = offersCreditFile && savesCreditFile
             let write = Task.detached(priority: .userInitiated) {
-                try OriginalExport.write(source, to: destination, protectedRoots: protectedRoots, whereFroms: froms, attribution: attribution)
+                try OriginalExport.write(source, to: destination, protectedRoots: protectedRoots, whereFroms: froms,
+                                         attribution: attribution, creditFile: withCredit)
             }
             let saved = try await withTaskCancellationHandler { try await write.value } onCancel: { write.cancel() }
             lastExportURL = saved
             lastExportDirectory = saved.deletingLastPathComponent()
             let folder = FileManager.default.displayName(atPath: saved.deletingLastPathComponent().path)
-            var message = isLocal ? "Saved copy “\(saved.lastPathComponent)” to \(folder)." : "Saved “\(saved.lastPathComponent)” to \(folder)."
+            var message = isLocal ? "Saved copy “\(saved.lastPathComponent)” to \(folder)."
+                : withCredit ? "Saved “\(saved.lastPathComponent)” and its credit to \(folder)." : "Saved “\(saved.lastPathComponent)” to \(folder)."
             if case .remote(let reference) = item, reference.provider == .wallhaven, let panelCredit {
                 message += " \(panelCredit)"
             }
@@ -2208,9 +2215,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         } catch where Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
             showStatus(isLocal ? "Copy cancelled." : "Download cancelled.", isError: false)
         } catch let error as OriginalExportError {
-            if case .destinationExists = error, let destination = choice {
-                exportCollisionURL = destination
-                showStatus(Self.collisionMessage(destination), isError: true, action: .reveal)
+            if case .destinationExists(let name) = error, let destination = choice {
+                // The file in the way may be the credit beside the chosen name.
+                let existing = destination.deletingLastPathComponent().appendingPathComponent(name)
+                exportCollisionURL = existing
+                showStatus(Self.collisionMessage(existing), isError: true, action: .reveal)
             } else {
                 presentExportFailure(error, item: item, sourceName: sourceName)
             }
@@ -2274,24 +2283,47 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// copy went (this session only; nothing is stored).
     private final class ExportPanelDelegate: NSObject, NSOpenSavePanelDelegate {
         let protectedRoots: [URL]
+        let creditCheckbox: NSButton?
 
-        init(protectedRoots: [URL]) { self.protectedRoots = protectedRoots }
+        init(protectedRoots: [URL], creditCheckbox: NSButton?) {
+            self.protectedRoots = protectedRoots
+            self.creditCheckbox = creditCheckbox
+        }
 
         func panel(_ sender: Any, validate url: URL) throws {
-            do { _ = try OriginalExport.checkedDestination(url, protectedRoots: protectedRoots) }
-            catch OriginalExportError.destinationExists {
+            do { _ = try OriginalExport.checkedDestination(url, protectedRoots: protectedRoots, creditFile: creditCheckbox?.state == .on) }
+            catch OriginalExportError.destinationExists(let name) {
+                let existing = url.deletingLastPathComponent().appendingPathComponent(name)
                 throw NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileWriteFileExists.rawValue,
-                              userInfo: [NSLocalizedDescriptionKey: MainWindowController.collisionMessage(url)])
+                              userInfo: [NSLocalizedDescriptionKey: MainWindowController.collisionMessage(existing)])
             }
         }
     }
 
     private func chooseDestination(name: String, kind: OriginalKind, isLocal: Bool, protectedRoots: [URL],
-                                   credit: String?, isDataset: Bool = false, publishedJPEG: Bool = false) async -> URL? {
+                                   credit: String?, isDataset: Bool = false, publishedJPEG: Bool = false,
+                                   offersCreditFile: Bool = false) async -> URL? {
         if let exportDestinationOverride { return await exportDestinationOverride(name, kind) }
         guard !Task.isCancelled else { return nil }
         let panel = NSSavePanel()
-        let panelDelegate = ExportPanelDelegate(protectedRoots: protectedRoots)
+        // A remembered (this session only) choice to save “Name.jpg.credit.txt” beside the image. The image's bytes and
+        // labels are the same either way; the text file is what survives mail, uploads and non-Mac disks.
+        let creditCheckbox = offersCreditFile ? NSButton(checkboxWithTitle: "Save credit as a text file alongside", target: nil, action: nil) : nil
+        if let creditCheckbox {
+            creditCheckbox.state = savesCreditFile ? .on : .off
+            creditCheckbox.toolTip = "Title, artist, source and license in a small text file that travels with the image."
+            let accessory = NSView()
+            creditCheckbox.translatesAutoresizingMaskIntoConstraints = false
+            accessory.addSubview(creditCheckbox)
+            NSLayoutConstraint.activate([
+                creditCheckbox.leadingAnchor.constraint(equalTo: accessory.leadingAnchor, constant: 20),
+                creditCheckbox.trailingAnchor.constraint(lessThanOrEqualTo: accessory.trailingAnchor, constant: -20),
+                creditCheckbox.topAnchor.constraint(equalTo: accessory.topAnchor, constant: 8),
+                creditCheckbox.bottomAnchor.constraint(equalTo: accessory.bottomAnchor, constant: -8)
+            ])
+            panel.accessoryView = accessory
+        }
+        let panelDelegate = ExportPanelDelegate(protectedRoots: protectedRoots, creditCheckbox: creditCheckbox)
         panel.delegate = panelDelegate
         panel.title = isLocal ? "Save Copy" : isDataset ? "Save Dataset Image"
             : publishedJPEG ? "Save Published JPEG" : "Download Original"
@@ -2305,7 +2337,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         panel.directoryURL = lastExportDirectory ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-        return await withTaskCancellationHandler {
+        let chosen = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<URL?, Never>) in
                 let finish: (NSApplication.ModalResponse) -> Void = { response in
                     withExtendedLifetime(panelDelegate) {
@@ -2317,6 +2349,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         } onCancel: {
             Task { @MainActor in panel.cancel(nil) }
         }
+        if chosen != nil, let creditCheckbox { savesCreditFile = creditCheckbox.state == .on }
+        return chosen
     }
 
     private func presentExportFailure(_ error: Error, item: BrowserItem, sourceName: String) {
