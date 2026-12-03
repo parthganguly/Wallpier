@@ -7757,6 +7757,41 @@ extension WallpierTests {
     }
 
     @MainActor
+    func testLegacyBrowseOnlyFavoriteCanBeRemovedAndUndone() throws {
+        let ref = Self.cmaReference(900004, title: "Published record", license: "Copyrighted", web: nil, printSize: nil)
+        XCTAssertTrue(ref.isBrowseOnly)
+        let root = try historyTestFolder()
+        let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 1120, height: 720), appearance: .aqua) { state in
+            state.favorites = [ref]
+            state.selectedRemoteIdentity = ref.identityKey
+        }
+        defer {
+            window.close()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = WallpaperStateStore(stateURL: root.appendingPathComponent("state.json"))
+        let menu = controller.itemMenu()
+        let remove = try XCTUnwrap(menu.item(withTitle: "Remove from Favorites"))
+        let action = try XCTUnwrap(remove.action)
+        XCTAssertTrue(controller.validateMenuItem(remove))
+        XCTAssertNil(menu.item(withTitle: "Add to Collection"))
+
+        let undo = try XCTUnwrap(window.undoManager)
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        XCTAssertTrue(NSApp.sendAction(action, to: remove.target, from: remove))
+        undo.endUndoGrouping()
+        XCTAssertTrue(store.load().favorites.isEmpty)
+
+        undo.undo()
+        XCTAssertEqual(store.load().favorites.map(\.identityKey), [ref.identityKey])
+        undo.beginUndoGrouping()
+        controller.removeSelected(nil)
+        undo.endUndoGrouping()
+        XCTAssertTrue(store.load().favorites.isEmpty)
+    }
+
+    @MainActor
     func testCMACreatorViewBackEscSourceSwitchAndRepeatedReopenNeverRepeatRequests() async throws {
         let network = Self.cmaCreatorNetwork(allOpen: true)
         network.setRoute("search:q", Self.cmaEnvelope([Self.cmaRow(111654, title: "The Great Wave"), Self.cmaRow(152509, title: "Another")], total: 2))

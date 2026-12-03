@@ -2901,10 +2901,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     // MARK: - Favorites and collections
 
     @objc func toggleFavorite(_ sender: Any?) {
-        guard let ref = selectedReference, !ref.isBrowseOnly else { return }
+        guard let ref = selectedReference else { return }
         if let index = state.favorites.firstIndex(where: { $0.identityKey == ref.identityKey }) {
             return setMembership(ref, in: .favorites, at: index, member: false)
         }
+        guard !ref.isBrowseOnly else { return }
         setMembership(ref, in: .favorites, at: state.favorites.count, member: true, addition: true)
     }
 
@@ -3879,6 +3880,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 populateCollectionMenu(collections.submenu!)
                 menu.addItem(collections)
             }
+            if ref.isBrowseOnly, state.currentSource == .favorites, state.isFavorite(ref) {
+                add("Remove from Favorites", #selector(toggleFavorite(_:)))
+            }
             if state.currentSource == .collections, let collection = selectedCollection {
                 add("Remove from “\(collection.name)”", #selector(removeFromCollection(_:)))
             }
@@ -4013,8 +4017,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case #selector(cancelDownload(_:)): return exportTask != nil
         case #selector(revealLastDownload(_:)): return lastExportURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         case #selector(toggleFavorite(_:)):
-            menuItem.title = selectedReference.map(state.isFavorite) == true ? "Remove from Favorites" : "Add to Favorites"
-            return selectedReference != nil && selectedReference?.isBrowseOnly != true
+            let isFavorite = selectedReference.map(state.isFavorite) == true
+            menuItem.title = isFavorite ? "Remove from Favorites" : "Add to Favorites"
+            return selectedReference.map { isFavorite || !$0.isBrowseOnly } ?? false
         case #selector(openSourcePage(_:)):
             if menuItem.keyEquivalent == "o" {
                 menuItem.title = selectedReference.map { "Open on \($0.sourceDisplayName)" } ?? (selectedItem != nil ? "Show in Finder" : "Open on \(discoverName)")
