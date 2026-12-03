@@ -8476,9 +8476,14 @@ extension WallpierTests {
         let saved = out.appendingPathComponent("Fixture 62.png")
         XCTAssertEqual(try Data(contentsOf: saved), bytes)
         XCTAssertEqual(h.controller.lastExportURL, saved)
-        XCTAssertEqual(listing(out), ["Fixture 62.png"], "No part file is left behind")
+        XCTAssertEqual(listing(out), ["Fixture 62.png", "Fixture 62.png.credit.txt"], "The credit is beside it; no part file is left behind")
+        let credit = try String(contentsOf: out.appendingPathComponent("Fixture 62.png.credit.txt"), encoding: .utf8)
+        XCTAssertTrue(credit.hasPrefix("Fixture 62\nBy Fixture Photographer\n"), credit)
+        XCTAssertTrue(credit.contains("License: CC0 1.0"), credit)
+        XCTAssertTrue(credit.contains("\nFile: Fixture 62.png\nSHA-256: \(try WallpaperHistoryStore.sha256(of: saved))\n"), credit)
+        XCTAssertFalse(credit.contains(out.path), "No local path")
         XCTAssertEqual(h.controller.selectedIdentityForTesting, a.identityKey, "Selection is unchanged")
-        XCTAssertTrue(h.controller.statusLabel.stringValue.hasPrefix("Saved “Fixture 62.png” to"), h.controller.statusLabel.stringValue)
+        XCTAssertTrue(h.controller.statusLabel.stringValue.hasPrefix("Saved “Fixture 62.png” and its credit to"), h.controller.statusLabel.stringValue)
 
         let froms = try XCTUnwrap(extendedAttribute(OriginalExport.whereFromsKey, at: saved) as? [String])
         XCTAssertEqual(froms.first, b.originalURL.absoluteString)
@@ -8514,6 +8519,24 @@ extension WallpierTests {
 
         XCTAssertTrue(h.network.downloads.isEmpty, "A validated cached original needs no request")
         XCTAssertEqual(try Data(contentsOf: out.appendingPathComponent("Fixture 71.png")), bytes)
+
+        // Without the credit file, only the labelled image is saved; a credit already beside a name blocks the pair.
+        h.controller.savesCreditFile = false
+        try FileManager.default.moveItem(at: out.appendingPathComponent("Fixture 71.png"), to: out.appendingPathComponent("first.png"))
+        h.controller.pressSaveButtonForTesting(identity: a.identityKey)
+        try await finishAuditTask(h.controller.exportTask)
+        XCTAssertEqual(listing(out), ["Fixture 71.png", "Fixture 71.png.credit.txt", "first.png"])
+        XCTAssertNotNil(extendedAttribute(OriginalExport.attributionKey, at: out.appendingPathComponent("Fixture 71.png")))
+        h.controller.savesCreditFile = true
+        try FileManager.default.removeItem(at: out.appendingPathComponent("Fixture 71.png"))
+        h.controller.pressSaveButtonForTesting(identity: a.identityKey)
+        try await finishAuditTask(h.controller.exportTask)
+        XCTAssertEqual(listing(out), ["Fixture 71.png.credit.txt", "first.png"], "Nothing written when the credit's name is taken")
+        XCTAssertTrue(h.controller.statusLabel.stringValue.hasPrefix("“Fixture 71.png.credit.txt” already exists"), h.controller.statusLabel.stringValue)
+        var revealed: URL?
+        h.controller.fileRevealerForTesting = { revealed = $0 }
+        h.controller.revealLastDownload(h.controller.exportStatusButtonForTesting)
+        XCTAssertEqual(revealed?.lastPathComponent, "Fixture 71.png.credit.txt", "Reveal shows the file in the way")
         XCTAssertEqual(try Data(contentsOf: cached), bytes)
         XCTAssertEqual(try cached.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, old, "Its LRU date is not touched")
         XCTAssertEqual(listing(cached.deletingLastPathComponent()), cacheListing)
@@ -8676,6 +8699,78 @@ extension WallpierTests {
         let failure = await cancelled.value
         XCTAssertTrue(failure is CancellationError)
         XCTAssertEqual(listing(out), ["folder.png", "fresh.png", "link.png", "taken.png"])
+    }
+
+    /// The credit text is saved beside the unchanged image as a pair: both or neither, never replacing anything.
+    func testCreditFileIsSavedBesideTheUnchangedImageOrNotAtAll() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("WallpierExportCredit-\(UUID().uuidString)", isDirectory: true)
+        let out = root.appendingPathComponent("Out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source.png")
+        let bytes = Self.pngData(width: 8, height: 8)
+        try bytes.write(to: source)
+        let sha = try WallpaperHistoryStore.sha256(of: source)
+        let record = ["title": "Dawn", "credit": "A. Painter", "source": "Museum", "sourcePage": "https://example.org/w/1",
+                      "license": "CC BY 4.0", "licenseURL": "https://creativecommons.org/licenses/by/4.0/",
+                      "originalURL": "https://example.org/1.png", "provider": "x", "id": "1"]
+
+        let image = out.appendingPathComponent("Dawn.png")
+        try OriginalExport.write(source, to: image, attribution: record, creditFile: true)
+        XCTAssertEqual(try Data(contentsOf: image), bytes, "The image's bytes are never changed")
+        let credit = out.appendingPathComponent("Dawn.png.credit.txt")
+        let expectedCredit = """
+            Dawn
+            By A. Painter
+            Source: Museum — https://example.org/w/1
+            License: CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/
+            Original: https://example.org/1.png
+
+            File: Dawn.png
+            SHA-256: \(sha)
+
+            """
+        XCTAssertEqual(try String(contentsOf: credit, encoding: .utf8), expectedCredit)
+
+        // Copy file contents through a transport that carries bytes but discards filesystem metadata.
+        let transferred = root.appendingPathComponent("Renamed.png")
+        let transferredCredit = root.appendingPathComponent("Renamed.png.credit.txt")
+        try Data(contentsOf: image).write(to: transferred)
+        try Data(contentsOf: credit).write(to: transferredCredit)
+        XCTAssertEqual(try WallpaperHistoryStore.sha256(of: transferred), sha)
+        XCTAssertEqual(try String(contentsOf: transferredCredit, encoding: .utf8), expectedCredit)
+
+        // A taken credit name, or a taken image name, blocks the pair; what was there is unchanged.
+        let mine = Data("mine".utf8)
+        try mine.write(to: out.appendingPathComponent("Dusk.jpg.credit.txt"))
+        XCTAssertThrowsError(try OriginalExport.write(source, to: out.appendingPathComponent("Dusk.jpg"), attribution: record, creditFile: true)) {
+            XCTAssertEqual($0 as? OriginalExportError, .destinationExists(name: "Dusk.jpg.credit.txt"))
+        }
+        XCTAssertThrowsError(try OriginalExport.write(source, to: image, attribution: record, creditFile: true)) {
+            XCTAssertEqual($0 as? OriginalExportError, .destinationExists(name: "Dawn.png"))
+        }
+        XCTAssertEqual(try Data(contentsOf: out.appendingPathComponent("Dusk.jpg.credit.txt")), mine)
+        XCTAssertThrowsError(try OriginalExport.checkedDestination(out.appendingPathComponent("Dusk.jpg"), protectedRoots: [], creditFile: true),
+                             "The panel refuses a name whose credit is taken")
+        XCTAssertNoThrow(try OriginalExport.checkedDestination(out.appendingPathComponent("Dusk.png"), protectedRoots: [], creditFile: true),
+                         "A different image extension has its own credit filename")
+        XCTAssertNoThrow(try OriginalExport.checkedDestination(out.appendingPathComponent("Dusk.jpg"), protectedRoots: []))
+
+        // No attribution (a local copy) or the option off: no credit file.
+        try OriginalExport.write(source, to: out.appendingPathComponent("Mine.png"), creditFile: true)
+        try OriginalExport.write(source, to: out.appendingPathComponent("Plain.png"), attribution: record)
+        XCTAssertEqual(listing(out), ["Dawn.png", "Dawn.png.credit.txt", "Dusk.jpg.credit.txt", "Mine.png", "Plain.png"], "No part files remain")
+
+        // Cancelled before the commit point, neither file appears.
+        let cancelled = Task { () -> Error? in
+            while !Task.isCancelled { await Task.yield() }
+            do { try OriginalExport.write(source, to: out.appendingPathComponent("Never.png"), attribution: record, creditFile: true); return nil }
+            catch { return error }
+        }
+        cancelled.cancel()
+        let failure = await cancelled.value
+        XCTAssertTrue(failure is CancellationError)
+        XCTAssertEqual(listing(out), ["Dawn.png", "Dawn.png.credit.txt", "Dusk.jpg.credit.txt", "Mine.png", "Plain.png"])
     }
 
     /// A local file is copied byte for byte, by what it is rather than what it is called, and is never changed.
