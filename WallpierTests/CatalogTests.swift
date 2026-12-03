@@ -779,6 +779,42 @@ extension WallpierTests {
         }
     }
 
+    func testCatalogNGAPagesMatchFullOrderingAndPreserveArtistMembership() async throws {
+        // Descending natural titles repeatedly replace the early-page cutoff. Ties exercise both
+        // the UUID tiebreaker and the source order when two injected rows have the same title/UUID.
+        let works = (0..<125).reversed().map { n in
+            ngaWork(String(format: "%04d", n / 2), objectID: n + 1,
+                    title: n < 4 ? nil : "Étude \(n / 4)", medium: n.isMultiple(of: 3) ? "oil" : nil,
+                    width: 500, height: 700, thumbnail: n == 10 ? "https://example.org/invalid" : nil,
+                    artists: n.isMultiple(of: 2) ? [["1", "First"], ["2", "Second"], ["2", "Second"]] : [])
+        }
+        let corpus = try ngaCorpus(works: works)
+        let adapter = NGACatalogAdapter(corpus: corpus)
+        let transport = CatalogTransport(hosts: [], client: CatalogFixtureClient())
+        XCTAssertEqual(corpus.work(id: "0000")?.objectID, 2)
+
+        for (query, artist) in [("", nil), ("etude", nil), ("", "2"), ("oil", "2"), ("Second", "2"), ("", "missing")] {
+            let expected = corpus.works.filter { work in
+                let fields = [work.title, work.medium].compactMap { $0 } + work.artists.map(\.name)
+                return (artist == nil || work.artists.contains { $0.id == artist })
+                    && (query.isEmpty || fields.contains { $0.localizedStandardContains(query) })
+            }.sorted {
+                let order = ($0.title ?? "").localizedStandardCompare($1.title ?? "")
+                return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+            }
+            let options = CatalogSearchOptions(query: query, creator: artist.map { CatalogCreator(id: $0, name: "unused") })
+            let last = max(1, (expected.count + 19) / 20)
+            for page in Array(1...last) + [Int.max] {
+                let actual = try await adapter.search(options, page: page, transport: transport)
+                let slice = page <= last ? expected.dropFirst((page - 1) * 20).prefix(20) : []
+                XCTAssertEqual(actual.wallpapers, slice.compactMap(NGACatalogAdapter.reference(for:)))
+                XCTAssertEqual(actual.total, expected.count)
+                XCTAssertEqual(actual.currentPage, page)
+                XCTAssertEqual(actual.lastPage, last)
+            }
+        }
+    }
+
     func testCatalogNGAAllowsOnlyItsOwnExactOfficialMediaURLs() throws {
         let id = "00007f61-4922-417b-8f27-893ea328206c"
         let adapter = NGACatalogAdapter(corpus: try ngaCorpus(works: [ngaWork(id, width: 3365, height: 4332)]))
