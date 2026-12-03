@@ -182,6 +182,8 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case artic
     /// The Blender Institute Archive's CC0 Backgrounds texture category, from its own public pages.
     case blenderArchive
+    /// David Revoy's 2024-2025 Framasoft illustrations, from his own Pepper&Carrot gallery.
+    case revoyFramasoft
 
     var isCatalog: Bool {
         switch self {
@@ -207,6 +209,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .saam: return "Smithsonian American Art"
         case .artic: return "Art Institute of Chicago"
         case .blenderArchive: return "Blender Archive"
+        case .revoyFramasoft: return "David Revoy · Framasoft"
         case .portfolios: return "Artist Portfolios"
         case .opengameart: return "OpenGameArt"
         case .rijksmuseum: return "Rijksmuseum"
