@@ -1,5 +1,124 @@
 import AppKit
 
+@MainActor
+final class StateRecoveryCoordinator {
+    enum LaunchDecision { case launch(WallpaperState), quit }
+
+    private enum Choice {
+        case keepViewing, restore(WallpaperStateStore.RecoverySource), startFresh, repairBackup, showFolder, quit
+
+        var title: String {
+            switch self {
+            case .keepViewing: return "Open Without Saving"
+            case .restore(.previous): return "Restore Previous Save…"
+            case .restore(.migration): return "Restore Pre-Upgrade Copy…"
+            case .startFresh: return "Start Fresh…"
+            case .repairBackup: return "Repair Recovery Copies…"
+            case .showFolder: return "Show Saved Files and Quit"
+            case .quit: return "Quit Wallpier"
+            }
+        }
+
+        var change: WallpaperStateStore.RecoveryAction? {
+            switch self {
+            case .restore(let source): return .restore(source)
+            case .startFresh: return .startFresh
+            case .repairBackup: return .repairBackup
+            case .keepViewing, .showFolder, .quit: return nil
+            }
+        }
+
+        var confirmation: (title: String, detail: String, action: String)? {
+            switch self {
+            case .restore(.previous):
+                return ("Restore the previous save?", "Wallpier will reopen your library and settings from its previous save. It keeps the current files for recovery.", "Restore Previous Save")
+            case .restore(.migration):
+                return ("Restore the pre-upgrade copy?", "Wallpier will reopen your library and settings from before the upgrade. It keeps the current files for recovery.", "Restore Pre-Upgrade Copy")
+            case .startFresh:
+                return ("Start with an empty library?", "Wallpier will open with default settings and an empty library. It keeps the current files for recovery.", "Start Fresh")
+            case .repairBackup:
+                return ("Repair the recovery copies?", "Wallpier will keep your current library and settings, and set the existing recovery files aside before repairing their copies.", "Repair Recovery Copies")
+            case .keepViewing, .showFolder, .quit: return nil
+            }
+        }
+    }
+
+    private let present: (NSAlert) -> NSApplication.ModalResponse
+    private let showFolder: (URL) -> Void
+
+    init(present: @escaping (NSAlert) -> NSApplication.ModalResponse = { alert in
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal()
+    }, showFolder: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }) {
+        self.present = present
+        self.showFolder = showFolder
+    }
+
+    func resolveLaunchState(for store: WallpaperStateStore) -> LaunchDecision {
+        let readableState = try? store.loadForLaunch()
+        if let readableState, store.persistenceIssue == nil { return .launch(readableState) }
+
+        while true {
+            let plan = try? store.inspectRecovery()
+            var choices: [Choice] = readableState == nil ? [.quit] : [.keepViewing]
+            if let plan {
+                if readableState == nil {
+                    choices += plan.sources.map { .restore($0) }
+                    if plan.canStartFresh { choices.append(.startFresh) }
+                } else if plan.canRepairBackup { choices.append(.repairBackup) }
+            }
+            choices.append(.showFolder)
+            if readableState != nil { choices.append(.quit) }
+
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            if readableState != nil {
+                alert.messageText = "Wallpier needs to check its recovery copies"
+                alert.informativeText = "You can open your saved library. Saving, wallpaper changes and automatic rotation are paused until the copy is repaired."
+            } else {
+                alert.messageText = "Wallpier couldn’t open your saved library"
+                alert.informativeText = choices.contains(where: { $0.change != nil })
+                    ? "Choose a verified recovery copy or start with an empty library. Wallpier will keep your current files for recovery."
+                    : "Wallpier kept your saved files. Try opening them with a newer version of Wallpier, or show the files to get help."
+            }
+            for choice in choices { alert.addButton(withTitle: choice.title) }
+            alert.buttons.first?.keyEquivalent = "\r"
+            if readableState != nil { alert.buttons.last?.keyEquivalent = "\u{1b}" }
+
+            let index = present(alert).rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            guard choices.indices.contains(index) else { return .quit }
+            switch choices[index] {
+            case .keepViewing:
+                return readableState.map(LaunchDecision.launch) ?? .quit
+            case .showFolder:
+                showFolder(store.stateURL.deletingLastPathComponent())
+                return .quit
+            case .quit:
+                return .quit
+            case let choice:
+                guard let plan, let action = choice.change, let text = choice.confirmation else { return .quit }
+                let confirm = NSAlert()
+                confirm.alertStyle = .warning
+                confirm.messageText = text.title
+                confirm.informativeText = text.detail
+                confirm.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+                confirm.addButton(withTitle: text.action).hasDestructiveAction = true
+                guard present(confirm) == .alertSecondButtonReturn else { continue }
+                do { return .launch(try store.recover(action, using: plan)) }
+                catch {
+                    let failure = NSAlert()
+                    failure.alertStyle = .warning
+                    failure.messageText = "Wallpier couldn’t complete recovery"
+                    failure.informativeText = "Close Wallpier and reopen it to check the saved files again."
+                    failure.addButton(withTitle: "Quit Wallpier")
+                    _ = present(failure)
+                    return .quit
+                }
+            }
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindowController: MainWindowController?
 
@@ -10,19 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
 
         let store = WallpaperStateStore()
-        let initialState: WallpaperState
-        do { initialState = try store.loadForLaunch() }
-        catch {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "Wallpier couldn’t open your saved state"
-            alert.informativeText = "\(error.localizedDescription) Your files have been kept in the Wallpier state folder. Review them before reopening the app."
-            alert.addButton(withTitle: "Quit Wallpier")
-            alert.addButton(withTitle: "Show State Folder and Quit")
-            NSApp.activate(ignoringOtherApps: true)
-            if alert.runModal() == .alertSecondButtonReturn {
-                NSWorkspace.shared.open(store.stateURL.deletingLastPathComponent())
-            }
+        let coordinator = StateRecoveryCoordinator()
+        guard case .launch(let initialState) = coordinator.resolveLaunchState(for: store) else {
             NSApp.terminate(nil)
             return
         }
