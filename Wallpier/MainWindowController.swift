@@ -1280,7 +1280,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         reconcileCreatorLevel()
         updateSourceUI(revealSidebar: true)
         if state.currentSource == .discover && remoteResults.isEmpty && creatorLevel == nil { performSearch(page: 1, appending: false) }
-        else { reloadCurrentSource() }
+        else {
+            reloadCurrentSource()
+            resumeIncompleteMetPage()
+        }
         if let scroll = pendingCreatorScroll { pendingCreatorScroll = nil; restoreScroll(scroll) }
     }
 
@@ -1412,13 +1415,32 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 case .openverse(let options): result = try await openverseProvider.search(options: options, page: page)
                 case .cma(let options): result = try await cmaProvider.search(options: options, page: page)
                 case .catalog(let source, let options):
-                    result = try await catalogLibrary.search(source, query: options, page: page)
+                    if source == .met, page == 1, remoteResults.isEmpty {
+                        result = try await catalogLibrary.search(source, query: options, page: page) { first, total in
+                            guard !Task.isCancelled, self.searchGeneration == generation,
+                                  self.state.currentSource == .discover, self.state.discoverProvider == .met else { return }
+                            self.remoteThumbnailProvider.reset()
+                            self.remoteResults = [first]
+                            self.resultOptions = query
+                            // Page one remains available to finish if navigation interrupts this request.
+                            self.currentPage = 0; self.lastPage = 1; self.totalResults = max(1, total ?? 1); self.hiddenResults = 0
+                            self.state.selectedRemoteIdentity = first.identityKey
+                            self.reloadCurrentSource()
+                        }
+                    } else {
+                        result = try await catalogLibrary.search(source, query: options, page: page)
+                    }
                 }
                 try Task.checkCancellation()
                 guard searchGeneration == generation, state.currentSource == .discover, state.discoverProvider == query.provider else { return }
+                // A retry can return a different first page. Only extend the displayed card when
+                // it is still the verified first result of the same query.
+                let finishesPrefix = hasIncompleteMetPage && resultOptions == query
+                    && remoteResults.first?.identityKey == result.wallpapers.first?.identityKey
+                let appendsPage = appending && page > 1
                 resultOptions = query
-                hiddenResults = (appending ? hiddenResults : 0) + result.hiddenCount
-                if appending {
+                hiddenResults = (appendsPage ? hiddenResults : 0) + result.hiddenCount
+                if appendsPage || finishesPrefix {
                     let known = Set(remoteResults.map(\.identityKey))
                     let added = result.wallpapers.filter { !known.contains($0.identityKey) }
                     let start = remoteResults.count
@@ -1474,6 +1496,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 updateEmptyAndPagination(); updateControlAvailability()
             }
         }
+    }
+
+    private var hasIncompleteMetPage: Bool {
+        state.discoverProvider == .met && currentPage == 0 && !remoteResults.isEmpty
+    }
+
+    private func resumeIncompleteMetPage() {
+        guard state.currentSource == .discover, creatorLevel == nil, hasIncompleteMetPage else { return }
+        performSearch(page: 1, appending: true)
     }
 
     @objc private func galleryDidScroll(_ notification: Notification) { loadMoreIfNeeded() }
@@ -1760,6 +1791,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         updateSourceUI()
         reloadCurrentSource()
         restoreScroll(level.parentScrollY)
+        resumeIncompleteMetPage()
         window?.makeFirstResponder(collectionView)
     }
 
