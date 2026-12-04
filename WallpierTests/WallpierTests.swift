@@ -547,6 +547,26 @@ final class WallpierTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: incoming.path))
     }
 
+    func testCacheWithUnverifiedRecoveryKeepsExistingOriginals() async throws {
+        let root = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let originals = root.appendingPathComponent("Originals", isDirectory: true)
+        try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+        let old = originals.appendingPathComponent("existing.png")
+        let incoming = root.appendingPathComponent("incoming.png")
+        try writeTestImage(to: old)
+        try writeTestImage(to: incoming)
+        let exactBytes = try Data(contentsOf: old)
+        let cache = RemoteWallpaperCache(rootURL: originals, maximumSizeBytes: 1)
+        do {
+            _ = try await cache.installDownloadedFile(incoming, for: remoteReference(id: "new"),
+                                                      protectedPaths: [], allowsEviction: false)
+            XCTFail("Expected capacity error")
+        } catch RemoteWallpaperCacheError.capacityReached { }
+        XCTAssertEqual(try Data(contentsOf: old), exactBytes)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: originals.path), ["existing.png"])
+    }
+
     private func writeTestImage(to url: URL, red: CGFloat = 0.2, width: Int = 8) throws {
         let context = try XCTUnwrap(CGContext(data: nil, width: width, height: 8, bitsPerComponent: 8, bytesPerRow: width * 4,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))

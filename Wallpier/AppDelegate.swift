@@ -12,6 +12,7 @@ final class StateRecoveryCoordinator {
             case .keepViewing: return "Open Without Saving"
             case .restore(.previous): return "Restore Previous Save…"
             case .restore(.migration): return "Restore Pre-Upgrade Copy…"
+            case .restore(.staged): return "Restore Interrupted Save’s Backup…"
             case .startFresh: return "Start Fresh…"
             case .repairBackup: return "Repair Recovery Copies…"
             case .showFolder: return "Show Saved Files and Quit"
@@ -34,6 +35,8 @@ final class StateRecoveryCoordinator {
                 return ("Restore the previous save?", "Wallpier will reopen your library and settings from its previous save. It keeps the current files for recovery.", "Restore Previous Save")
             case .restore(.migration):
                 return ("Restore the pre-upgrade copy?", "Wallpier will reopen your library and settings from before the upgrade. It keeps the current files for recovery.", "Restore Pre-Upgrade Copy")
+            case .restore(.staged):
+                return ("Restore the backup from an interrupted save?", "Wallpier will reopen your library and settings from before that save. It keeps the current files for recovery.", "Restore Backup")
             case .startFresh:
                 return ("Start with an empty library?", "Wallpier will open with default settings and an empty library. It keeps the current files for recovery.", "Start Fresh")
             case .repairBackup:

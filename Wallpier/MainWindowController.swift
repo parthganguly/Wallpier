@@ -3466,6 +3466,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             let ref = refs[index]
             state.rotationCursor = ref.identityKey
             guard saveState() else { state.rotationCursor = previousCursor; return }
+            guard canPersistChanges else { return }
             setWallpaperButton.isEnabled = false
             let scaling = selectedScalingMode
             rotationTask = Task { [weak self] in
@@ -3486,6 +3487,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             let index = rotationIndex(current: localURLs.firstIndex { $0.path == state.rotationCursor }, count: localURLs.count)
             state.rotationCursor = localURLs[index].path
             guard saveState() else { state.rotationCursor = previousCursor; return }
+            guard canPersistChanges else { return }
             let url = localURLs[index]; let scaling = selectedScalingMode
             rotationTask = Task { [weak self] in
                 guard let self else { return }
@@ -3630,6 +3632,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             recordPersistenceFailure()
             return false
         }
+        if stateStore.requiresRecovery { recordPersistenceFailure() }
         return true
     }
 
@@ -3649,24 +3652,34 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func recordPersistenceFailure() {
-        guard persistenceWarning == nil else { return }
-        persistenceWarning = "Changes aren’t saved. Automatic rotation is paused."
+        let needsRecovery = stateStore.requiresRecovery
+        let warning = needsRecovery
+            ? "Saving and rotation are paused. Reopen Wallpier to review recovery."
+            : "Changes aren’t saved. Automatic rotation is paused."
+        guard persistenceWarning != warning else { return }
+        persistenceWarning = warning
         rotationTimer?.invalidate()
         rotationTimer = nil
-        retryStateSaveButton.isHidden = false
+        retryStateSaveButton.isHidden = needsRecovery
         updateControlAvailability()
         showStatus("", isError: true)
     }
 
     @objc func retryStateSave(_ sender: Any?) {
-        guard persistenceWarning != nil, downloadTask == nil, rotationTask == nil else { return }
+        guard persistenceWarning != nil, !stateStore.requiresRecovery, downloadTask == nil, rotationTask == nil else { return }
         guard stateStore.save(state) else {
+            recordPersistenceFailure()
             showStatus("Couldn’t save. If the files changed, reopen Wallpier to review recovery.", isError: true,
                        offersUndo: unsavedWallpaperUndo != nil)
             return
         }
-        persistenceWarning = nil
         unsavedWallpaperUndo = nil
+        if stateStore.requiresRecovery {
+            recordPersistenceFailure()
+            showStatus("Changes saved.", isError: false)
+            return
+        }
+        persistenceWarning = nil
         retryStateSaveButton.isHidden = true
         configureRotationTimer()
         updateControlAvailability()
