@@ -124,9 +124,10 @@ extension WallpierTests {
         let suite = "WallpierTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        let thumbnails = RecordingThumbnails(memoryOnly: true)
         let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 900, height: 600),
                                                         appearance: .aqua, catalogLibrary: CatalogLibrary(client: server),
-                                                        defaults: defaults) { _ in }
+                                                        thumbnails: thumbnails, defaults: defaults) { _ in }
         defer { controller.searchTask?.cancel(); window.close() }
         controller.showDiscover(provider: .met)
         let task = try XCTUnwrap(controller.searchTask)
