@@ -1461,9 +1461,11 @@ extension WallpierTests {
 
     @MainActor
     private func setAuditHarness(historyLimit: Int64 = WallpaperHistoryStore.maximumSizeBytes,
+                                 references: [WallpaperReference]? = nil,
                                  writePrimary: @escaping (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }) throws -> SetAuditHarness {
         let root = try historyTestFolder()
-        let harness = SetAuditHarness(root: root, references: [remoteReference(id: "aaaaaa"), remoteReference(id: "bbbbbb")],
+        let wallpapers = references ?? [remoteReference(id: "aaaaaa"), remoteReference(id: "bbbbbb")]
+        let harness = SetAuditHarness(root: root, references: wallpapers,
                                       historyLimit: historyLimit, writePrimary: writePrimary)
         try writeTestImage(to: harness.incoming)
         try writeTestImage(to: harness.prior, width: 3)
@@ -1684,6 +1686,25 @@ extension WallpierTests {
         XCTAssertTrue(h.desktop.calls.isEmpty)
         XCTAssertTrue(h.network.downloads.isEmpty)
         XCTAssertTrue(h.controller.statusLabel.stringValue.contains("Automatic rotation is paused"))
+    }
+
+    @MainActor
+    func testRapidFavoriteNavigationPersistsLatestSelection() throws {
+        for size in [24, 240] {
+            let references = (0..<size).map { remoteReference(id: String(format: "%06d", $0)) }
+            let h = try setAuditHarness(references: references)
+            var samples: [Double] = []
+            for offset in 1...12 {
+                let start = DispatchTime.now().uptimeNanoseconds
+                h.controller.nextWallpaper(nil)
+                samples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+                XCTAssertEqual(h.controller.state.selectedRemoteIdentity, references[offset].identityKey)
+            }
+            let exact = try WallpaperStateStore(stateURL: h.store.stateURL).loadForLaunch()
+            XCTAssertEqual(exact.selectedRemoteIdentity, references[12].identityKey)
+            let bytes = try Data(contentsOf: h.store.stateURL).count
+            print("Favorite navigation fixture: \(size) favorites and \(size) collection members, \(bytes) state bytes, action milliseconds \(samples)")
+        }
     }
 
     @MainActor
