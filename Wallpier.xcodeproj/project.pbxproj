@@ -60,6 +60,7 @@
 		BFAD37DADE61FE4157650694 /* TysonTanCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54B8FC866889DE16997BE6E8 /* TysonTanCatalogAdapter.swift */; };
 		B1E4DA0C5A1100000000A001 /* BlenderArchiveCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E4DA0C5A1100000000A002 /* BlenderArchiveCatalogAdapter.swift */; };
 		B1E4DA0C5A1100000000B001 /* RevoyFramasoftCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E4DA0C5A1100000000B002 /* RevoyFramasoftCatalogAdapter.swift */; };
+		B1E4DA0C5A1100000000C001 /* ZeroADCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E4DA0C5A1100000000C002 /* ZeroADCatalogAdapter.swift */; };
 		790DC539AC5EF1D9DC941B32 /* WeasylCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 382DBBC2B803DCE3EBCED3CD /* WeasylCatalogAdapter.swift */; };
 		543987EF0AA6185FF18F7EFC /* EndlessSkyFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E27D2CC81CD3AE54C6D437A /* EndlessSkyFixtures.swift */; };
 		23956F67A3F5DB1FCCCB71A9 /* EndlessSkyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20572C35C3B2B29F1982B8A /* EndlessSkyTests.swift */; };
@@ -67,6 +68,7 @@
 		7EA8B90A0B34DC80D2A94EAC /* TysonTanCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CB52D2883FCF19664A3E282 /* TysonTanCatalogTests.swift */; };
 		B1E4DA0C5A1100000000A003 /* BlenderArchiveCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E4DA0C5A1100000000A004 /* BlenderArchiveCatalogTests.swift */; };
 		B1E4DA0C5A1100000000B003 /* RevoyFramasoftCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E4DA0C5A1100000000B004 /* RevoyFramasoftCatalogTests.swift */; };
+		B1E4DA0C5A1100000000C003 /* ZeroADCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1E4DA0C5A1100000000C004 /* ZeroADCatalogTests.swift */; };
 		8375D3874938DAD2CC38F406 /* WeasylCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DECDE9F9EC97CCC9CFC41B4B /* WeasylCatalogTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -146,6 +148,7 @@
 		54B8FC866889DE16997BE6E8 /* TysonTanCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TysonTanCatalogAdapter.swift"; sourceTree = "<group>"; };
 		B1E4DA0C5A1100000000A002 /* BlenderArchiveCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BlenderArchiveCatalogAdapter.swift"; sourceTree = "<group>"; };
 		B1E4DA0C5A1100000000B002 /* RevoyFramasoftCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RevoyFramasoftCatalogAdapter.swift"; sourceTree = "<group>"; };
+		B1E4DA0C5A1100000000C002 /* ZeroADCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ZeroADCatalogAdapter.swift"; sourceTree = "<group>"; };
 		382DBBC2B803DCE3EBCED3CD /* WeasylCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WeasylCatalogAdapter.swift"; sourceTree = "<group>"; };
 		5E27D2CC81CD3AE54C6D437A /* EndlessSkyFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EndlessSkyFixtures.swift"; sourceTree = "<group>"; };
 		E20572C35C3B2B29F1982B8A /* EndlessSkyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EndlessSkyTests.swift"; sourceTree = "<group>"; };
@@ -153,6 +156,7 @@
 		6CB52D2883FCF19664A3E282 /* TysonTanCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TysonTanCatalogTests.swift"; sourceTree = "<group>"; };
 		B1E4DA0C5A1100000000A004 /* BlenderArchiveCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BlenderArchiveCatalogTests.swift"; sourceTree = "<group>"; };
 		B1E4DA0C5A1100000000B004 /* RevoyFramasoftCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RevoyFramasoftCatalogTests.swift"; sourceTree = "<group>"; };
+		B1E4DA0C5A1100000000C004 /* ZeroADCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ZeroADCatalogTests.swift"; sourceTree = "<group>"; };
 		DECDE9F9EC97CCC9CFC41B4B /* WeasylCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WeasylCatalogTests.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -208,6 +212,7 @@
 				54B8FC866889DE16997BE6E8 /* TysonTanCatalogAdapter.swift */,
 				B1E4DA0C5A1100000000A002 /* BlenderArchiveCatalogAdapter.swift */,
 				B1E4DA0C5A1100000000B002 /* RevoyFramasoftCatalogAdapter.swift */,
+					B1E4DA0C5A1100000000C002 /* ZeroADCatalogAdapter.swift */,
 				E86046405A58063C639AF80D /* SAAMCatalogAdapter.swift */,
 				58EBF21CD3E04AF94BE55181 /* ArticCatalogAdapter.swift */,
 				B5BC313C88B61979015E57E1 /* SAAMCatalog.swift */,
@@ -260,6 +265,7 @@
 				6CB52D2883FCF19664A3E282 /* TysonTanCatalogTests.swift */,
 				B1E4DA0C5A1100000000A004 /* BlenderArchiveCatalogTests.swift */,
 				B1E4DA0C5A1100000000B004 /* RevoyFramasoftCatalogTests.swift */,
+					B1E4DA0C5A1100000000C004 /* ZeroADCatalogTests.swift */,
 				3C1DE3671A3CCBFEC31B790E /* SAAMCatalogTests.swift */,
 				E20572C35C3B2B29F1982B8A /* EndlessSkyTests.swift */,
 				5E27D2CC81CD3AE54C6D437A /* EndlessSkyFixtures.swift */,
@@ -432,6 +438,7 @@
 				BFAD37DADE61FE4157650694 /* TysonTanCatalogAdapter.swift in Sources */,
 				B1E4DA0C5A1100000000A001 /* BlenderArchiveCatalogAdapter.swift in Sources */,
 				B1E4DA0C5A1100000000B001 /* RevoyFramasoftCatalogAdapter.swift in Sources */,
+					B1E4DA0C5A1100000000C001 /* ZeroADCatalogAdapter.swift in Sources */,
 				9AA0DDAD8E1C64E1020DA03C /* SAAMCatalogAdapter.swift in Sources */,
 				EFBAF48CD1ADDD798D2DA898 /* ArticCatalogAdapter.swift in Sources */,
 				301BAB2F4D1D2295F8E38813 /* SAAMCatalog.swift in Sources */,
@@ -479,6 +486,7 @@
 				7EA8B90A0B34DC80D2A94EAC /* TysonTanCatalogTests.swift in Sources */,
 				B1E4DA0C5A1100000000A003 /* BlenderArchiveCatalogTests.swift in Sources */,
 				B1E4DA0C5A1100000000B003 /* RevoyFramasoftCatalogTests.swift in Sources */,
+					B1E4DA0C5A1100000000C003 /* ZeroADCatalogTests.swift in Sources */,
 				D45A75EB9A3C118AF9F4531A /* SAAMCatalogTests.swift in Sources */,
 				23956F67A3F5DB1FCCCB71A9 /* EndlessSkyTests.swift in Sources */,
 				543987EF0AA6185FF18F7EFC /* EndlessSkyFixtures.swift in Sources */,

@@ -335,7 +335,8 @@ extension WallpierTests {
     func testRevoyFramasoftJoinsTheSourcesWithoutDisturbingPersistentState() throws {
         XCTAssertEqual(Array(RemoteProviderID.allCases.prefix(10)).map(\.rawValue),
                        ["wallhaven", "openverse", "cma", "plasma", "pepper", "met", "wellcome", "inaturalist", "nasa", "portfolios"])
-        XCTAssertEqual(RemoteProviderID.allCases.last, .revoyFramasoft, "the new case only appends")
+        XCTAssertEqual(RemoteProviderID.allCases.firstIndex(of: .revoyFramasoft), RemoteProviderID.allCases.firstIndex(of: .blenderArchive).map { $0 + 1 },
+                       "the new case only appends")
         XCTAssertEqual(RemoteProviderID.revoyFramasoft.rawValue, "revoyFramasoft")
         XCTAssertEqual(RemoteProviderID.revoyFramasoft.displayName, "David Revoy · Framasoft")
         XCTAssertTrue(RemoteProviderID.revoyFramasoft.isCatalog)
