@@ -1434,9 +1434,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 try Task.checkCancellation()
                 guard searchGeneration == generation, state.currentSource == .discover, state.discoverProvider == query.provider else { return }
                 // A retry can return a different first page. Only extend the displayed card when
-                // it is still the verified first result of the same query.
+                // its metadata and media also match the verified first result of the same query.
                 let finishesPrefix = hasIncompleteMetPage && resultOptions == query
-                    && remoteResults.first?.identityKey == result.wallpapers.first?.identityKey
+                    && remoteResults.first == result.wallpapers.first
                 let appendsPage = appending && page > 1
                 resultOptions = query
                 hiddenResults = (appendsPage ? hiddenResults : 0) + result.hiddenCount
