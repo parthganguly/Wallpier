@@ -240,6 +240,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// Loaded creator results for this session, by provider and creator ID; Retry clears an entry.
     private var creatorCache: [String: CreatorSearchResult] = [:]
     private var creatorTask: Task<Void, Never>?
+    private var similarWorksTask: Task<Void, Never>?
     private var creatorGeneration = UUID()
     private var lastAppendFailure: Date?
     /// After a failed page, further pages wait this long; Next is re-enabled when it ends.
@@ -384,6 +385,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     let sourceNavigatorButton = NSButton()
     private let sourceNavigatorController = SourceNavigatorPopoverController()
     private(set) lazy var sourceNavigatorPopover = makeSourceNavigatorPopover()
+    private let similarWorksController = SimilarWorksViewController()
+    private lazy var similarWorksPopover: NSPopover = {
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentSize = NSSize(width: 500, height: 440)
+        popover.contentViewController = similarWorksController
+        popover.delegate = self
+        return popover
+    }()
     private weak var responderBeforeSourceNavigator: NSResponder?
     private var activatedSourceNavigatorDestination = false
     let rotationButton = NSButton()
@@ -506,6 +516,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         statusClearTask?.cancel()
         appendRetryTask?.cancel()
         creatorTask?.cancel()
+        similarWorksTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -3088,15 +3099,16 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// change registers its opposite with the window's Undo (⌘Z, ⇧⌘Z) for this session only, which
     /// also retires any obsolete Redo; a change that changes nothing registers nothing. Restoring
     /// the desktop is the separate, persistent Undo Wallpaper Change.
-    private func setMembership(_ ref: WallpaperReference, in list: MemberList, at index: Int, member: Bool, addition: Bool = false) {
+    @discardableResult
+    private func setMembership(_ ref: WallpaperReference, in list: MemberList, at index: Int, member: Bool, addition: Bool = false) -> Bool {
         var members: [WallpaperReference], name: String
         switch list {
         case .favorites: members = state.favorites; name = "Favorites"
         case .collection(let id):
-            guard let collection = state.collections.first(where: { $0.id == id }) else { return }
+            guard let collection = state.collections.first(where: { $0.id == id }) else { return false }
             members = collection.wallpapers; name = "“\(collection.name)”"
         }
-        guard members.contains(where: { $0.identityKey == ref.identityKey }) != member else { return }
+        guard members.contains(where: { $0.identityKey == ref.identityKey }) != member else { return true }
         // Removing the member rotation last used keeps rotation's place: it continues with the one that followed.
         if !member, case .collection(let id) = list, id == state.activeRotationCollectionID, state.rotationCursor == ref.identityKey,
            let position = members.firstIndex(where: { $0.identityKey == ref.identityKey }) {
@@ -3106,19 +3118,20 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         switch list {
         case .favorites: state.favorites = members
         case .collection(let id):
-            guard let position = state.collections.firstIndex(where: { $0.id == id }) else { return }
+            guard let position = state.collections.firstIndex(where: { $0.id == id }) else { return false }
             state.collections[position] = WallpaperCollection(id: id, name: state.collections[position].name, wallpapers: members)
         }
         // In the list being viewed, select the restored wallpaper, or keep the grid position after a removal.
         let viewing = currentList == list
         if viewing, !members.isEmpty { state.selectedRemoteIdentity = member ? ref.identityKey : members[min(index, members.count - 1)].identityKey }
-        saveState(); refreshCollectionControls()
+        let saved = saveState(); refreshCollectionControls()
         if viewing { reloadCurrentSource() } else { updateSelectionSummary() }
         if let undoManager = window?.undoManager {
             undoManager.registerUndo(withTarget: self) { $0.setMembership(ref, in: list, at: index, member: !member, addition: addition) }
             undoManager.setActionName(addition ? "Add to \(name)" : "Remove from \(name)")
         }
         showStatus(member ? "\(addition ? "Added" : "Restored") \(ref.displayTitle) to \(name)." : "Removed \(ref.displayTitle) from \(name).", isError: false)
+        return saved
     }
 
     /// Adds dropped wallpapers (by identity) to Favorites or a collection.
@@ -3404,6 +3417,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     func popoverDidClose(_ notification: Notification) {
+        if similarWorksTask != nil, (notification.object as? NSPopover) === similarWorksPopover {
+            similarWorksTask?.cancel()
+            similarWorksTask = nil
+            return
+        }
         guard (notification.object as? NSPopover) === sourceNavigatorPopover else { return }
         let priorResponder = responderBeforeSourceNavigator
         responderBeforeSourceNavigator = nil
@@ -4338,6 +4356,42 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     // MARK: - Menus
 
+    @objc func showSimilarWorks(_ sender: Any?) {
+        guard let window, window.attachedSheet == nil, let seed = selectedReference, SimilarWorks.supports(seed) else { return }
+        if similarWorksPopover.isShown { similarWorksPopover.performClose(sender); return }
+        sourceNavigatorPopover.performClose(nil)
+        rotationPopover.performClose(nil)
+        similarWorksController.begin(for: seed)
+        similarWorksController.openSource = { [weak self] reference in
+            guard let self, let url = browsableSourceURL(reference) else { return }
+            urlOpener(url)
+        }
+        similarWorksController.addToCollection = { [weak self] reference, collectionID in
+            self?.addSimilarWork(reference, to: collectionID) == true
+        }
+        let anchor: NSView = moreButton.window != nil && !moreButton.isHiddenOrHasHiddenAncestor
+            ? moreButton : window.contentView ?? moreButton
+        similarWorksPopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+
+        let scan = Task.detached(priority: .userInitiated) { try SimilarWorks.suggestions(for: seed) }
+        similarWorksTask = Task { [weak self] in
+            let suggestions = await withTaskCancellationHandler {
+                (try? await scan.value) ?? []
+            } onCancel: {
+                scan.cancel()
+            }
+            guard let self, !Task.isCancelled else { return }
+            similarWorksTask = nil
+            similarWorksController.show(suggestions, collections: state.collections, thumbnails: remoteThumbnailProvider)
+        }
+    }
+
+    func addSimilarWork(_ reference: WallpaperReference, to id: UUID) -> Bool {
+        guard canPersistChanges, SimilarWorks.supports(reference), CatalogLibrary.canUse(reference),
+              let collection = state.collections.first(where: { $0.id == id }) else { return false }
+        return setMembership(reference, in: .collection(id), at: collection.wallpapers.count, member: true, addition: true)
+    }
+
     /// The selected wallpaper's actions: the ⋯ button, a right-click, and Wallpaper ▸ share it.
     func itemMenu() -> NSMenu {
         let menu = NSMenu()
@@ -4357,6 +4411,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             menu.addItem(.separator())
         }
         if let ref = selectedReference {
+            if SimilarWorks.supports(ref) { add("More Like This", #selector(showSimilarWorks(_:))) }
             if let creator = pivotCreator { add("More by \(creator.name)", #selector(showCreator(_:))) }
             if let account = pivotAccount { add("More from \(account.name)", #selector(showCreator(_:))) }
             if creatorLevel != nil { add("Back to Gallery", #selector(closeCreator(_:))) }
@@ -4494,6 +4549,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             else if let account = pivotAccount { menuItem.title = "More from \(account.name)" }
             else { menuItem.title = "More by Creator" }
             return pivotCreator != nil || pivotAccount != nil
+        case #selector(showSimilarWorks(_:)):
+            return selectedReference.map(SimilarWorks.supports) == true && window?.attachedSheet == nil
         case #selector(closeCreator(_:)): return creatorLevel != nil
         case #selector(makeThumbnailsLarger(_:)): return thumbnailSizeIndex < GalleryLayout.thumbnailWidths.count - 1
         case #selector(makeThumbnailsSmaller(_:)): return thumbnailSizeIndex > 0

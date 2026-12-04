@@ -1317,6 +1317,70 @@ private final class SetAuditHarness {
 }
 
 extension WallpierTests {
+    func testSimilarWorksReadsTechniqueOnlyFromPublishedMedium() {
+        XCTAssertEqual(SimilarWorks.Technique.inMedium("Color woodcut and drypoint on paper"), [.woodcut, .drypoint])
+        XCTAssertEqual(SimilarWorks.Technique.inMedium("wood engraving"), [.woodEngraving])
+        XCTAssertEqual(SimilarWorks.Technique.inMedium("drawing for a woodcutter"), [])
+        XCTAssertEqual(SimilarWorks.Technique.inMedium(nil), [])
+        XCTAssertEqual(SimilarWorks.makerKeys(["Paul Gauguin", "Paul Gauguin, born Paris, France 1848", "Unidentified (Mexican)"]), ["paul gauguin"])
+    }
+
+    func testSimilarWorksUsesRealCrossMuseumWoodcutsAndKeepsTheirCredits() throws {
+        let seed = try XCTUnwrap(bundledGauguinWoodcut())
+        let suggestions = try SimilarWorks.suggestions(for: seed)
+        XCTAssertEqual(suggestions, try SimilarWorks.suggestions(for: seed))
+        XCTAssertEqual(suggestions.count, 6)
+        XCTAssertEqual(suggestions.first?.reference.provider, .saam)
+        XCTAssertEqual(Set(suggestions.map { $0.reference.identityKey }).count, suggestions.count)
+        XCTAssertEqual(Set(suggestions.compactMap { $0.reference.displayCreator }).count, suggestions.count)
+        XCTAssertTrue(suggestions.allSatisfy { $0.sharedTechniques.contains(.woodcut) && $0.reference.identityKey != seed.identityKey })
+        let museum = try XCTUnwrap(SAAMCatalogAdapter.bundledCatalogue)
+        for item in suggestions where item.reference.provider == .saam {
+            let ref = item.reference
+            let record = try XCTUnwrap(museum.records.first { String($0.artworkID) == ref.wallpaperID })
+            XCTAssertEqual(ref.catalog?.credit, record.credit)
+            XCTAssertEqual(ref.uploader, record.makers.first)
+            XCTAssertTrue(SimilarWorks.makerKeys(record.makers).isDisjoint(with: SimilarWorks.makerKeys([try XCTUnwrap(seed.displayCreator)])))
+        }
+        for item in suggestions {
+            let ref = item.reference
+            print("More Like This: \(ref.displayTitle) | \(ref.displayCreator ?? "") | \(ref.sourceDisplayName) | \(item.reason) | \(ref.sourcePageURL.absoluteString)")
+        }
+    }
+
+    @MainActor
+    func testSimilarWorkSavesEligibleSuggestionToExistingCollectionOnlyOnce() throws {
+        let seed = try XCTUnwrap(bundledGauguinWoodcut())
+        let suggested = try XCTUnwrap(SimilarWorks.suggestions(for: seed).first)
+        let ref = suggested.reference
+        let harness = try setAuditHarness(references: [seed])
+        let id = try XCTUnwrap(harness.controller.state.collections.first?.id)
+        let similar = SimilarWorksViewController()
+        similar.begin(for: seed)
+        similar.show([suggested], collections: harness.controller.state.collections, thumbnails: harness.thumbnails)
+        similar.view.layoutSubtreeIfNeeded()
+        func labels(_ view: NSView) -> [String] {
+            (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(labels)
+        }
+        let text = labels(similar.view)
+        XCTAssertTrue(text.contains(ref.displayTitle))
+        XCTAssertTrue(text.contains(suggested.reason))
+        XCTAssertTrue(text.contains { $0.contains(ref.sourceDisplayName) && $0.contains(ref.displayCreator ?? "") })
+        XCTAssertTrue(harness.controller.addSimilarWork(ref, to: id))
+        XCTAssertTrue(harness.controller.addSimilarWork(ref, to: id))
+        XCTAssertFalse(harness.controller.addSimilarWork(ref, to: UUID()))
+        var browseOnly = ref
+        browseOnly.catalog = CatalogRecord(credit: ref.catalog?.credit, browseOnly: true)
+        XCTAssertFalse(harness.controller.addSimilarWork(browseOnly, to: id))
+        let saved = try WallpaperStateStore(stateURL: harness.store.stateURL).loadForLaunch()
+        XCTAssertEqual(saved.collections.first?.wallpapers, [seed, ref])
+        XCTAssertEqual(saved.currentSource, .favorites)
+    }
+
+    private func bundledGauguinWoodcut() -> WallpaperReference? {
+        NGACatalogAdapter().corpus?.work(id: "001e9d84-491d-4026-91f8-43782c7a6ace").flatMap(NGACatalogAdapter.reference(for:))
+    }
+
     // MARK: Gallery, desktop preview, apply bar and sidebar (redesign)
     //
     // These replace the inspector-era layout tests (actions pinned below a scrolling inspector,
