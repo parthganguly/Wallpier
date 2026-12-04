@@ -6264,9 +6264,13 @@ extension WallpierTests {
         let restored = try XCTUnwrap(h.desktop.calls.last?.image)
         XCTAssertEqual(try Data(contentsOf: restored), firstBytes)
 
-        // Only what the saved assignments and history reference stays owned; nothing else accumulates.
+        // Keep owned files referenced by either the current state or a recovery snapshot.
         let rollback = h.root.appendingPathComponent("Rollback")
-        let referenced = h.store.load().protectedCachePaths.filter { $0.hasPrefix(rollback.path + "/") }
+        let current = h.store.load().protectedCachePaths
+        let recovery = h.store.recoveryProtectedPaths
+        XCTAssertFalse(current.contains(second.path))
+        XCTAssertTrue(recovery.contains(second.path), "The previous save can still restore the second original")
+        let referenced = current.union(recovery).filter { $0.hasPrefix(rollback.path + "/") }
         XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: rollback.path)),
                        Set(referenced.map { URL(fileURLWithPath: $0).lastPathComponent }))
     }
