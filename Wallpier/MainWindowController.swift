@@ -2017,7 +2017,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         try Task.checkCancellation()
         try requireWritableWallpaperState()
         let installed = try await originalCache.installDownloadedFile(found.file, for: current, protectedPaths: currentProtectedPaths(),
-                                                                      allowsEviction: stateStore.allowsCleanup,
+                                                                      stateStore: stateStore,
                                                                       accepting: Self.originalCheck(for: current))
         updateReference(current, cachedPath: installed.path)
         showOriginalIfSelected(current, at: installed)
@@ -3609,12 +3609,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func cleanupRollbackFiles() async {
-        guard canPersistChanges, stateStore.allowsCleanup else { return }
-        await historyStore.cleanup(protectedPaths: currentProtectedPaths())
+        guard canPersistChanges else { return }
+        await historyStore.cleanup(protectedPaths: currentProtectedPaths(), stateStore: stateStore)
     }
 
     private func currentProtectedPaths() -> Set<String> {
-        var protected = state.protectedCachePaths.union(stateStore.recoveryProtectedPaths)
+        var protected = state.protectedCachePaths
         // Also retain actual current desktops if persisted assignments were externally changed.
         protected.formUnion(screens.compactMap { wallpaperService.currentWallpaper(on: $0)?.imageURL.path })
         return protected

@@ -97,7 +97,7 @@ actor RemoteWallpaperCache {
         _ temporaryURL: URL,
         for reference: WallpaperReference,
         protectedPaths: Set<String>,
-        allowsEviction: Bool = true,
+        stateStore: WallpaperStateStore? = nil,
         accepting: ((URL) -> Bool)? = nil
     ) throws -> URL {
         defer { try? fileManager.removeItem(at: temporaryURL) }
@@ -128,8 +128,13 @@ actor RemoteWallpaperCache {
         }
         try fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
 
-        if allowsEviction {
-            _ = try evictIfNeeded(protectedPaths: protectedPaths.union([destination.path]))
+        let protected = protectedPaths.union([destination.path])
+        if let stateStore {
+            _ = try stateStore.withCleanupAuthorization { savedPaths in
+                try evictIfNeeded(protectedPaths: protected.union(savedPaths))
+            }
+        } else {
+            _ = try evictIfNeeded(protectedPaths: protected)
         }
         let remaining = try fileManager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .fileSizeKey])
         let total = try remaining.reduce(Int64(0)) { sum, url in

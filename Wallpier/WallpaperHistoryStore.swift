@@ -79,7 +79,17 @@ actor WallpaperHistoryStore {
     }
 
     /// Called only after a successful state save, never against an uncommitted history snapshot.
-    func cleanup(protectedPaths: Set<String>) {
+    func cleanup(protectedPaths: Set<String>, stateStore: WallpaperStateStore? = nil) {
+        if let stateStore {
+            _ = stateStore.withCleanupAuthorization { savedPaths in
+                removeUnprotectedFiles(protectedPaths: protectedPaths.union(savedPaths))
+            }
+        } else {
+            removeUnprotectedFiles(protectedPaths: protectedPaths)
+        }
+    }
+
+    private func removeUnprotectedFiles(protectedPaths: Set<String>) {
         let protected = Set(protectedPaths.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path })
         do {
             guard files.fileExists(atPath: root.path) else { return }

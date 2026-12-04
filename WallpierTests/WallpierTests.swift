@@ -809,10 +809,17 @@ final class WallpierTests: XCTestCase {
         try writeTestImage(to: old)
         try writeTestImage(to: incoming)
         let exactBytes = try Data(contentsOf: old)
+        let store = WallpaperStateStore(stateURL: root.appendingPathComponent("state.json"))
+        let state = WallpaperState()
+        XCTAssertTrue(store.save(state))
+        try Data("{broken".utf8).write(to: store.previousURL)
+        _ = try store.loadForLaunch()
+        _ = try store.recover(.repairBackup, using: store.inspectRecovery())
+        XCTAssertFalse(store.requiresRecovery)
         let cache = RemoteWallpaperCache(rootURL: originals, maximumSizeBytes: 1)
         do {
             _ = try await cache.installDownloadedFile(incoming, for: remoteReference(id: "new"),
-                                                      protectedPaths: [], allowsEviction: false)
+                                                      protectedPaths: [], stateStore: store)
             XCTFail("Expected capacity error")
         } catch RemoteWallpaperCacheError.capacityReached { }
         XCTAssertEqual(try Data(contentsOf: old), exactBytes)
