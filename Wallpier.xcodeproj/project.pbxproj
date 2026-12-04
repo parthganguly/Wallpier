@@ -45,6 +45,7 @@
 		B7721100FAAA000000000017 /* CatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000017 /* CatalogTests.swift */; };
 		B7721100FAAA0000000000AB /* OpenGameArtTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000AB /* OpenGameArtTests.swift */; };
 		B7721100FAAA000000000018 /* LOCCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7721100FAB0000000000018 /* LOCCatalogTests.swift */; };
+		824BBD7252CD4FD590D502C0 /* StateRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BF2C1CA058E43E499F1E3BD /* StateRecoveryTests.swift */; };
 		B2AE91633041EC41004BF2F2 /* WallpierTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91623041EC41004BF2F2 /* WallpierTests.swift */; };
 		B2AE916D3041EC41004BF2F2 /* WallpierUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE916C3041EC41004BF2F2 /* WallpierUITests.swift */; };
 		B2AE916F3041EC41004BF2F2 /* WallpierUITestsLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE916E3041EC41004BF2F2 /* WallpierUITestsLaunchTests.swift */; };
@@ -132,6 +133,7 @@
 		B7721100FAB0000000000012 /* LOCCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LOCCatalogAdapter.swift; sourceTree = "<group>"; };
 		B7721100FAB0000000000017 /* CatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogTests.swift; sourceTree = "<group>"; };
 		B7721100FAB0000000000018 /* LOCCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LOCCatalogTests.swift; sourceTree = "<group>"; };
+		0BF2C1CA058E43E499F1E3BD /* StateRecoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StateRecoveryTests.swift; sourceTree = "<group>"; };
 		B2AE91623041EC41004BF2F2 /* WallpierTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpierTests.swift; sourceTree = "<group>"; };
 		B2AE91683041EC41004BF2F2 /* WallpierUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WallpierUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B2AE916C3041EC41004BF2F2 /* WallpierUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpierUITests.swift; sourceTree = "<group>"; };
@@ -272,6 +274,7 @@
 				B7721100FAB0000000000017 /* CatalogTests.swift */,
 				B7721100FAB0000000000AB /* OpenGameArtTests.swift */,
 				B7721100FAB0000000000018 /* LOCCatalogTests.swift */,
+				0BF2C1CA058E43E499F1E3BD /* StateRecoveryTests.swift */,
 				B2AE91623041EC41004BF2F2 /* WallpierTests.swift */,
 				B2AE919C3041EC41004BF2F2 /* Fixtures */,
 			);
@@ -493,6 +496,7 @@
 				B7721100FAAA000000000017 /* CatalogTests.swift in Sources */,
 				B7721100FAAA0000000000AB /* OpenGameArtTests.swift in Sources */,
 				B7721100FAAA000000000018 /* LOCCatalogTests.swift in Sources */,
+				824BBD7252CD4FD590D502C0 /* StateRecoveryTests.swift in Sources */,
 				B2AE91633041EC41004BF2F2 /* WallpierTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
