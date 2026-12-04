@@ -9,7 +9,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         NSApp.setActivationPolicy(.regular)
 
-        let windowController = MainWindowController()
+        let store = WallpaperStateStore()
+        let initialState: WallpaperState
+        do { initialState = try store.loadForLaunch() }
+        catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Wallpier couldn’t open your saved state"
+            alert.informativeText = "\(error.localizedDescription) Your files have been kept in the Wallpier state folder. Review them before reopening the app."
+            alert.addButton(withTitle: "Quit Wallpier")
+            alert.addButton(withTitle: "Show State Folder and Quit")
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertSecondButtonReturn {
+                NSWorkspace.shared.open(store.stateURL.deletingLastPathComponent())
+            }
+            NSApp.terminate(nil)
+            return
+        }
+        let windowController = MainWindowController(stateStore: store, loadedState: initialState)
         mainWindowController = windowController
         configureMainMenu(for: windowController)
         windowController.showWindow(nil)

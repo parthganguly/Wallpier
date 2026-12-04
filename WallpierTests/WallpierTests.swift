@@ -102,16 +102,200 @@ final class WallpierTests: XCTestCase {
         XCTAssertFalse(SupportedWallpaperFiles.isSupported(URL(fileURLWithPath: "photo.gif")))
     }
 
-    func testCorruptStateFallsBackToDefaults() throws {
-        let folderURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("WallpierStateTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folderURL) }
-        let stateURL = folderURL.appendingPathComponent("state.json")
-        try Data("not json".utf8).write(to: stateURL)
+    func testMalformedAndUnsupportedStateCannotBeOverwritten() throws {
+        let folder = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("state.json")
+        let backup = Data(#"{"version":2,"folderPath":"/recover"}"#.utf8)
+        for input in ["not JSON", "[]", #"{"version":99,"future":"keep"}"#, #"{"version":null}"#,
+                      #"{"version":2,"history":"wrong shape"}"#, #"{"futureLocalLibrary":{"works":[1]}}"#,
+                      #"{"version":2,"discoverProvider":"future-provider"}"#, #"{"openverseSearch":{"license":42}}"#,
+                      #"{"version":2,"openverseSearch":{"query":"art","future":{"keep":true}}}"#] {
+            let data = Data(input.utf8)
+            try data.write(to: url)
+            let store = WallpaperStateStore(stateURL: url)
+            try backup.write(to: store.previousURL)
+            XCTAssertFalse(store.save(WallpaperState()), "A direct save must check existing files too")
+            XCTAssertThrowsError(try store.loadForLaunch())
+            XCTAssertEqual(store.load(), WallpaperState())
+            XCTAssertFalse(store.save(WallpaperState()))
+            XCTAssertEqual(try Data(contentsOf: url), data)
+            XCTAssertEqual(try Data(contentsOf: store.previousURL), backup)
+        }
+    }
 
-        let state = WallpaperStateStore(stateURL: stateURL).load()
-        XCTAssertEqual(state, WallpaperState())
+    func testStateUpgradeKeepsTheExactOriginalAcrossSubsequentSavesAndRestarts() throws {
+        let folder = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("state.json")
+        let original = Data(#"{ "version" : 1, "selectedImagePath":"/a.jpg", "folderPath":"/legacy" }"#.utf8)
+        try original.write(to: url)
+        let store = WallpaperStateStore(stateURL: url)
+        var state = try store.loadForLaunch()
+        XCTAssertEqual(state.selectedImagePath, "/a.jpg")
+        state.folderPath = "/new"
+        XCTAssertTrue(store.save(state))
+        let first = try Data(contentsOf: url)
+        XCTAssertEqual(try Data(contentsOf: store.previousURL), original)
+        XCTAssertEqual(try Data(contentsOf: store.migrationURL), original)
+        for recovery in [store.previousURL, store.migrationURL] {
+            XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: recovery.path)[.posixPermissions] as? Int, 0o600)
+        }
+        let restarted = WallpaperStateStore(stateURL: url)
+        var afterRestart = try restarted.loadForLaunch()
+        afterRestart.selectedImagePath = "/b.jpg"
+        XCTAssertTrue(restarted.save(afterRestart))
+        XCTAssertEqual(try Data(contentsOf: restarted.previousURL), first)
+        XCTAssertEqual(try Data(contentsOf: restarted.migrationURL), original)
+        XCTAssertTrue(restarted.save(afterRestart))
+        XCTAssertEqual(try Data(contentsOf: restarted.previousURL), first, "An identical save must not rotate the recovery copy")
+    }
+
+    func testStateRejectsCompetingWritersAndExternalRollback() throws {
+        let folder = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("state.json")
+        let first = WallpaperStateStore(stateURL: url), stale = WallpaperStateStore(stateURL: url)
+        var newer = try first.loadForLaunch()
+        var older = try stale.loadForLaunch()
+        newer.folderPath = "/first"
+        older.folderPath = "/stale"
+        XCTAssertTrue(first.save(newer))
+        XCTAssertFalse(stale.save(older))
+        let original = try Data(contentsOf: url)
+        _ = try stale.loadForLaunch()
+        XCTAssertTrue(stale.save(older))
+        let previous = try Data(contentsOf: stale.previousURL)
+        XCTAssertEqual(previous, original)
+        let external = Data(#"{"version":50,"preserve":"newer application"}"#.utf8)
+        try external.write(to: url, options: .atomic)
+        XCTAssertFalse(stale.save(older))
+        XCTAssertEqual(try Data(contentsOf: url), external)
+        XCTAssertEqual(try Data(contentsOf: stale.previousURL), previous)
+    }
+
+    func testStateWriteInterruptionKeepsPrimaryAndBackupAndCanRetry() throws {
+        let folder = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("state.json")
+        let original = Data(#"{ "version":1, "folderPath":"/before" }"#.utf8)
+        try original.write(to: url)
+        var interrupt = true
+        let store = WallpaperStateStore(stateURL: url, writePrimary: { data, dest in
+            if interrupt { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: dest, options: .atomic)
+        })
+        var state = try store.loadForLaunch()
+        state.folderPath = "/after"
+        XCTAssertFalse(store.save(state))
+        for path in [url, store.previousURL, store.migrationURL] { XCTAssertEqual(try Data(contentsOf: path), original) }
+        XCTAssertEqual(try WallpaperStateStore(stateURL: url).loadForLaunch().folderPath, "/before")
+        interrupt = false
+        XCTAssertTrue(store.save(state), "Retry may finish the interrupted transaction")
+        XCTAssertEqual(try WallpaperStateStore(stateURL: url).loadForLaunch().folderPath, "/after")
+        XCTAssertEqual(try Data(contentsOf: store.migrationURL), original)
+    }
+
+    func testMissingOrUnreadablePrimaryPreservesRecoveryFiles() throws {
+        let folder = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("state.json")
+        let store = WallpaperStateStore(stateURL: url)
+        let backup = Data(#"{"version":2,"folderPath":"/recover"}"#.utf8)
+        try backup.write(to: store.previousURL)
+        XCTAssertThrowsError(try store.loadForLaunch())
+        XCTAssertFalse(store.save(WallpaperState()))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+
+        let missing = folder.appendingPathComponent("missing")
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: missing)
+        XCTAssertThrowsError(try store.loadForLaunch())
+        XCTAssertFalse(store.save(WallpaperState()))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: url.path), missing.path)
+        XCTAssertEqual(try Data(contentsOf: store.previousURL), backup)
+    }
+
+    func testStateBackupRetainsOriginalsUntilTheyLeaveBothSnapshots() throws {
+        let folder = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = WallpaperStateStore(stateURL: folder.appendingPathComponent("state.json"))
+        var state = try store.loadForLaunch()
+        state.setAssignment(DisplayAssignment(displayID: "1", displayName: "Test", imagePath: "/old", scaling: .fit))
+        XCTAssertTrue(store.save(state))
+        state.displayAssignments = []
+        XCTAssertTrue(store.save(state))
+        XCTAssertTrue(store.recoveryProtectedPaths.contains("/old"))
+        let restarted = WallpaperStateStore(stateURL: store.stateURL)
+        var current = try restarted.loadForLaunch()
+        XCTAssertTrue(restarted.recoveryProtectedPaths.contains("/old"))
+        current.shuffleEnabled = true
+        XCTAssertTrue(restarted.save(current))
+        XCTAssertFalse(restarted.recoveryProtectedPaths.contains("/old"))
+    }
+
+    func testStateRecoveryConflictAndBusyWriterLeaveFilesIntact() throws {
+        let folder = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("state.json")
+        let store = WallpaperStateStore(stateURL: url)
+        let primary = Data(#"{"version":1,"folderPath":"/first"}"#.utf8)
+        let priorUpgrade = Data(#"{"version":1,"folderPath":"/other"}"#.utf8)
+        try primary.write(to: url)
+        try priorUpgrade.write(to: store.migrationURL)
+        var state = try store.loadForLaunch()
+        state.folderPath = "/changed"
+        XCTAssertFalse(store.save(state))
+        XCTAssertEqual(try Data(contentsOf: url), primary)
+        XCTAssertEqual(try Data(contentsOf: store.migrationURL), priorUpgrade)
+        try FileManager.default.removeItem(at: store.migrationURL)
+        _ = try store.loadForLaunch()
+
+        let fd = open(url.appendingPathExtension("lock").path, O_RDWR | O_CREAT, 0o600)
+        XCTAssertTrue(fd >= 0)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        XCTAssertFalse(store.save(state))
+        XCTAssertEqual(try Data(contentsOf: url), primary)
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+        XCTAssertTrue(store.save(state))
+    }
+
+    @MainActor
+    func testControllerUsesTheValidatedStateWithoutReopeningTheFile() throws {
+        let folder = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = WallpaperStateStore(stateURL: folder.appendingPathComponent("state.json"))
+        var original = WallpaperState()
+        original.folderPath = "/validated"
+        XCTAssertTrue(store.save(original))
+        let loaded = try store.loadForLaunch()
+        let newer = Data(#"{"version":2,"folderPath":"/external"}"#.utf8)
+        try newer.write(to: store.stateURL, options: .atomic)
+        let controller = MainWindowController(window: nil, wallpaperService: WallpaperService(),
+            stateStore: store, provider: WallhavenProvider(), originalCache: RemoteWallpaperCache(rootURL: folder),
+            historyStore: WallpaperHistoryStore(root: folder), remoteThumbnailProvider: RemoteThumbnailProvider(),
+            availableScreens: { [] }, loadedState: loaded)
+        XCTAssertEqual(controller.state.folderPath, "/validated")
+        XCTAssertFalse(store.save(controller.state))
+        XCTAssertEqual(try Data(contentsOf: store.stateURL), newer)
+    }
+
+    func testStateVersionIsValidatedBeforeReadingWallpaperFields() throws {
+        let decoder = JSONDecoder()
+        for header in ["{}", #"{"version":1}"#, #"{"version":2}"#] {
+            XCTAssertEqual(try decoder.decode(WallpaperState.self, from: Data(header.utf8)).version, WallpaperState.currentVersion)
+        }
+        for version in [-1, 0, WallpaperState.currentVersion + 1] {
+            let data = Data(#"{"version":\#(version),"history":"a future representation"}"#.utf8)
+            XCTAssertThrowsError(try decoder.decode(WallpaperState.self, from: data)) { error in
+                XCTAssertEqual((error as? WallpaperState.UnsupportedVersion)?.value, version)
+            }
+        }
+        for token in ["null", "true", #""2""#, "1.5", "{}"] {
+            let data = Data(#"{"version":\#(token)}"#.utf8)
+            XCTAssertThrowsError(try decoder.decode(WallpaperState.self, from: data))
+        }
     }
 
     func testVersionOneStateMigratesWithoutLosingLocalSelection() throws {

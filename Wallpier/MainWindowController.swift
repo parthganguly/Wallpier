@@ -182,7 +182,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private var validatedUndoEntry: HistoryEntry?
     private(set) var undoValidationTask: Task<Void, Never>?
     private let logger = Logger(subsystem: "com.parth.Wallpier", category: "MainWindow")
-    private(set) lazy var state = stateStore.load()
+    private(set) var state: WallpaperState
 
     private var localURLs: [URL] = []
     /// File > Choose Image…: the one file shown instead of the folder; never persisted.
@@ -423,10 +423,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
          cmaProvider: CMAProvider = CMAProvider(), catalogLibrary: CatalogLibrary = CatalogLibrary(),
          originalCache: RemoteWallpaperCache,
          historyStore: WallpaperHistoryStore, remoteThumbnailProvider: RemoteThumbnailProvider,
-         availableScreens: @escaping () -> [NSScreen], defaults: UserDefaults = .standard) {
+         availableScreens: @escaping () -> [NSScreen], defaults: UserDefaults = .standard, loadedState: WallpaperState? = nil) {
         self.defaults = defaults
         self.wallpaperService = wallpaperService
         self.stateStore = stateStore
+        self.state = loadedState ?? stateStore.load()
         self.provider = provider
         self.openverseProvider = openverseProvider
         self.cmaProvider = cmaProvider
@@ -465,14 +466,14 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     var rotationTimerFactoryForTesting: ((TimeInterval, @escaping () -> Void) -> Timer)?
 #endif
 
-    convenience init() {
+    convenience init(stateStore: WallpaperStateStore, loadedState: WallpaperState) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Wallpier"
-        self.init(window: window, wallpaperService: WallpaperService(), stateStore: WallpaperStateStore(),
+        self.init(window: window, wallpaperService: WallpaperService(), stateStore: stateStore,
                   provider: WallhavenProvider(), originalCache: RemoteWallpaperCache(),
                   historyStore: WallpaperHistoryStore(), remoteThumbnailProvider: RemoteThumbnailProvider(),
-                  availableScreens: { NSScreen.screens })
+                  availableScreens: { NSScreen.screens }, loadedState: loadedState)
         collectionView.dataSource = nil
         configureUI()
         setInitialSidebarWidth()
@@ -3567,7 +3568,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func currentProtectedPaths() -> Set<String> {
-        var protected = state.protectedCachePaths
+        var protected = state.protectedCachePaths.union(stateStore.recoveryProtectedPaths)
         // Also retain actual current desktops if persisted assignments were externally changed.
         protected.formUnion(screens.compactMap { wallpaperService.currentWallpaper(on: $0)?.imageURL.path })
         return protected
