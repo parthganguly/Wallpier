@@ -1953,6 +1953,115 @@ extension WallpierTests {
     }
 
     @MainActor
+    func testQuitWithUnsavedStateRetriesOnceThenAsksAndCancelKeepsTheSession() throws {
+        var failWrites = false
+        let h = try setAuditHarness { data, url in
+            if failWrites { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: .atomic)
+        }
+        var alerts: [NSAlert] = []
+        var answer = NSApplication.ModalResponse.alertFirstButtonReturn
+        h.controller.presentQuitAlert = { alerts.append($0); return answer }
+        XCTAssertTrue(h.controller.confirmQuit(), "No warning: quit without asking")
+
+        failWrites = true
+        h.controller.scalingPopUp.selectItem(at: try XCTUnwrap(ScalingMode.allCases.firstIndex(of: .center)))
+        h.controller.scalingSelectionChanged()
+        XCTAssertTrue(h.controller.statusLabel.stringValue.contains("Changes aren’t saved"))
+        // The one quit-time save succeeds: no alert, and the change is on disk.
+        failWrites = false
+        XCTAssertTrue(h.controller.confirmQuit())
+        XCTAssertTrue(alerts.isEmpty)
+        XCTAssertEqual(try WallpaperStateStore(stateURL: h.store.stateURL).loadForLaunch().scalingMode, .center)
+
+        // Still failing: Cancel is the default and leaves the warning and the window in place.
+        failWrites = true
+        h.controller.scalingPopUp.selectItem(at: try XCTUnwrap(ScalingMode.allCases.firstIndex(of: .fill)))
+        h.controller.scalingSelectionChanged()
+        XCTAssertFalse(h.controller.confirmQuit())
+        XCTAssertEqual(alerts.count, 1)
+        XCTAssertEqual(alerts[0].buttons.map(\.title), ["Cancel", "Quit Without Saving"])
+        XCTAssertEqual(alerts[0].buttons[0].keyEquivalent, "\r")
+        XCTAssertTrue(alerts[0].informativeText.contains("couldn’t save"))
+        XCTAssertTrue(h.controller.statusLabel.stringValue.contains("Changes aren’t saved"))
+        XCTAssertEqual(try WallpaperStateStore(stateURL: h.store.stateURL).loadForLaunch().scalingMode, .center)
+
+        // An explicit choice quits once; window close then terminate asks a single time.
+        answer = .alertSecondButtonReturn
+        XCTAssertTrue(h.controller.windowShouldClose(NSWindow()), "Last-window close uses the same path")
+        XCTAssertEqual(alerts.count, 2)
+        XCTAssertTrue(h.controller.confirmQuit())
+        XCTAssertEqual(alerts.count, 2)
+        // The approval is not remembered beyond that one quit.
+        XCTAssertTrue(h.controller.confirmQuit())
+        XCTAssertEqual(alerts.count, 3)
+    }
+
+    @MainActor
+    func testQuitInRecoveryModeDoesNotSaveAndDescribesRecovery() throws {
+        var failWrites = false
+        let h = try setAuditHarness { data, url in
+            if failWrites { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: .atomic)
+        }
+        var alerts: [NSAlert] = []
+        h.controller.presentQuitAlert = { alerts.append($0); return .alertFirstButtonReturn }
+        failWrites = true
+        h.controller.scalingPopUp.selectItem(at: try XCTUnwrap(ScalingMode.allCases.firstIndex(of: .center)))
+        h.controller.scalingSelectionChanged()
+        failWrites = false
+        let external = Data(#"{"version":2,"folderPath":"/external"}"#.utf8)
+        try external.write(to: h.store.stateURL, options: .atomic)
+        XCTAssertFalse(h.controller.confirmQuit())          // the single save attempt notices the change
+        XCTAssertTrue(h.store.requiresRecovery)
+        XCTAssertFalse(h.controller.confirmQuit())          // now structural: no further save attempt
+        XCTAssertEqual(alerts.count, 2)
+        XCTAssertTrue(alerts[0].informativeText.contains("paused for recovery"))
+        XCTAssertTrue(alerts[1].informativeText.contains("paused for recovery"))
+        XCTAssertEqual(try Data(contentsOf: h.store.stateURL), external)
+    }
+
+    func testCleanupPauseNamesTheUnreadableSetAsideFileAndIsLocalOnly() throws {
+        let directory = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = WallpaperStateStore(stateURL: directory.appendingPathComponent("state.json"))
+        XCTAssertTrue(store.save(WallpaperState()))
+        XCTAssertNil(store.cleanupPauseReason)
+        let name = "state.json.preserved-primary-\(UUID()).json"
+        let file = directory.appendingPathComponent(name)
+        try Data("not json".utf8).write(to: file)
+        let reason = try XCTUnwrap(store.cleanupPauseReason)
+        XCTAssertTrue(reason.contains(name))
+        XCTAssertTrue(reason.contains(directory.path))
+        XCTAssertTrue(reason.contains("Existing artwork was kept"))
+        XCTAssertNil(store.withCleanupAuthorization { _ in true })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        try FileManager.default.removeItem(at: file)
+        XCTAssertNil(store.cleanupPauseReason)
+        XCTAssertNotNil(store.withCleanupAuthorization { _ in true })
+    }
+
+    @MainActor
+    func testWallpaperCapacityExplainsPausedRecoveryCleanup() async throws {
+        let h = try setAuditHarness(historyLimit: 1)
+        let name = "state.json.preserved-primary-\(UUID()).json"
+        let archive = h.root.appendingPathComponent(name)
+        let exactBytes = Data("not json".utf8)
+        try exactBytes.write(to: archive)
+        h.controller.setWallpaper(nil)
+        await fulfillment(of: [h.network.downloadGate.started], timeout: 2)
+        h.network.downloadGate.release(.success(h.incoming))
+        try await finishAuditTask(h.controller.downloadTask)
+        let message = h.controller.statusLabel.stringValue
+        XCTAssertTrue(message.contains("artwork storage limit"))
+        XCTAssertTrue(message.contains("Artwork cleanup is paused"))
+        XCTAssertTrue(message.contains(name))
+        XCTAssertTrue(message.contains(h.root.path))
+        XCTAssertTrue(h.desktop.calls.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: archive), exactBytes)
+    }
+
+    @MainActor
     func testRotationDoesNotApplyWallpaperWhenCursorCannotBeSaved() throws {
         var failWrites = false
         let h = try setAuditHarness { data, url in

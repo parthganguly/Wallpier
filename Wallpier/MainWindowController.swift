@@ -121,7 +121,7 @@ private struct CreatorSearchResult {
 
 @MainActor
 final class MainWindowController: NSWindowController, NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout,
-    NSMenuItemValidation, NSSearchFieldDelegate, NSToolbarDelegate, NSMenuDelegate, NSPopoverDelegate {
+    NSMenuItemValidation, NSSearchFieldDelegate, NSToolbarDelegate, NSMenuDelegate, NSPopoverDelegate, NSWindowDelegate {
 
     private enum SetSource { case user, rotation }
     /// Favorites, or one collection: the lists whose removals can be undone.
@@ -440,6 +440,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         self.remoteThumbnailProvider = remoteThumbnailProvider
         self.availableScreens = availableScreens
         super.init(window: window)
+        window?.delegate = self
     }
 
     required init?(coder: NSCoder) { fatalError("Use programmatic initialization") }
@@ -487,6 +488,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         splitViewController?.splitView.autosaveName = "WallpierSidebar"
         restoreState()
         if stateStore.persistenceIssue != nil { recordPersistenceFailure() }
+        else if let pause = stateStore.cleanupPauseReason { showStatus(pause, isError: true) }
         NotificationCenter.default.addObserver(self, selector: #selector(screenParametersChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshUndoAvailability), name: NSWindow.didBecomeKeyNotification, object: window)
         refreshUndoAvailability()
@@ -3640,7 +3642,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         guard canPersistChanges else {
             recordPersistenceFailure()
             throw CocoaError(.fileWriteUnknown, userInfo: [
-                NSLocalizedDescriptionKey: "Wallpier couldn’t save its changes. Use Retry Save before changing the wallpaper."
+                NSLocalizedDescriptionKey: "Wallpier couldn’t save its changes. \(stateStore.requiresRecovery ? "Reopen Wallpier to review recovery" : "Use Retry Save") before changing the wallpaper."
             ])
         }
         do {
@@ -3667,23 +3669,64 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     @objc func retryStateSave(_ sender: Any?) {
         guard persistenceWarning != nil, !stateStore.requiresRecovery, downloadTask == nil, rotationTask == nil else { return }
+        attemptStateSave()
+    }
+
+    @discardableResult
+    private func attemptStateSave() -> Bool {
         guard stateStore.save(state) else {
             recordPersistenceFailure()
             showStatus("Couldn’t save. If the files changed, reopen Wallpier to review recovery.", isError: true,
                        offersUndo: unsavedWallpaperUndo != nil)
-            return
+            return false
         }
         unsavedWallpaperUndo = nil
         if stateStore.requiresRecovery {
             recordPersistenceFailure()
             showStatus("Changes saved.", isError: false)
-            return
+            return true
         }
         persistenceWarning = nil
         retryStateSaveButton.isHidden = true
         configureRotationTimer()
         updateControlAvailability()
         showStatus("Changes saved.", isError: false)
+        return true
+    }
+
+    // MARK: - Quit
+
+    /// Tests inject this so no modal ever appears.
+    var presentQuitAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+    private var quitWithoutSavingApproved = false
+
+    /// Command-Q and closing the last window both land here. A warning with nothing unsaved quits silently;
+    /// a retryable one tries one save first; either way unsaved work is only dropped after an explicit choice.
+    func confirmQuit() -> Bool {
+        let approvedWindowClose = quitWithoutSavingApproved && window?.isVisible != true
+        quitWithoutSavingApproved = false
+        return approvedWindowClose || confirmDiscardIfNeeded()
+    }
+
+    private func confirmDiscardIfNeeded() -> Bool {
+        guard persistenceWarning != nil, !(stateStore.isPersisted(state) && unsavedWallpaperUndo == nil) else { return true }
+        if !stateStore.requiresRecovery, attemptStateSave() { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Quit without saving?"
+        alert.informativeText = stateStore.requiresRecovery
+            ? "Wallpier is paused for recovery and can’t save. Changes made since it opened, including Undo, will be lost. Your saved files are kept."
+            : "Wallpier couldn’t save your latest changes. If you quit now they’ll be lost, along with Undo for the last wallpaper change. The current desktop wallpaper stays."
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        let quit = alert.addButton(withTitle: "Quit Without Saving")
+        quit.keyEquivalent = ""
+        quit.hasDestructiveAction = true
+        return presentQuitAlert(alert) == .alertSecondButtonReturn
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        quitWithoutSavingApproved = confirmDiscardIfNeeded()
+        return quitWithoutSavingApproved
     }
 
     // MARK: - Displays and scaling
@@ -4141,6 +4184,13 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             default: return "Could not reach \(source). \(urlError.localizedDescription)"
             }
         }
+        // A full cache or owned-history store is reported truthfully when a set-aside recovery file keeps cleanup paused.
+        let atCapacity: Bool
+        switch error {
+        case RemoteWallpaperCacheError.capacityReached, RetentionError.storageFull: atCapacity = true
+        default: atCapacity = false
+        }
+        if atCapacity, let pause = stateStore.cleanupPauseReason { return "Wallpier’s artwork storage limit was reached. \(pause)" }
         return error.localizedDescription
     }
 
