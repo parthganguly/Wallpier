@@ -37,19 +37,24 @@ final class StateRecoveryCoordinator {
             case .startFresh:
                 return ("Start with an empty library?", "Wallpier will open with default settings and an empty library. It keeps the current files for recovery.", "Start Fresh")
             case .repairBackup:
-                return ("Repair the recovery copies?", "Wallpier will keep your current library and settings, and set the existing recovery files aside before repairing their copies.", "Repair Recovery Copies")
+                return ("Repair the recovery copies?", "Wallpier will keep your current library and settings, set the existing recovery files aside, and save fresh recovery copies.", "Repair Recovery Copies")
             case .keepViewing, .showFolder, .quit: return nil
             }
         }
     }
 
-    private let present: (NSAlert) -> NSApplication.ModalResponse
-    private let showFolder: (URL) -> Void
+    private let present: @MainActor (NSAlert) -> NSApplication.ModalResponse
+    private let showFolder: @MainActor (URL) -> Void
 
-    init(present: @escaping (NSAlert) -> NSApplication.ModalResponse = { alert in
-        NSApp.activate(ignoringOtherApps: true)
-        return alert.runModal()
-    }, showFolder: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }) {
+    convenience init() {
+        self.init(present: { alert in
+            NSApp.activate(ignoringOtherApps: true)
+            return alert.runModal()
+        }, showFolder: { NSWorkspace.shared.open($0) })
+    }
+
+    init(present: @escaping @MainActor (NSAlert) -> NSApplication.ModalResponse,
+         showFolder: @escaping @MainActor (URL) -> Void) {
         self.present = present
         self.showFolder = showFolder
     }
@@ -73,13 +78,27 @@ final class StateRecoveryCoordinator {
             let alert = NSAlert()
             alert.alertStyle = .warning
             if readableState != nil {
-                alert.messageText = "Wallpier needs to check its recovery copies"
-                alert.informativeText = "You can open your saved library. Saving, wallpaper changes and automatic rotation are paused until the copy is repaired."
+                let canRepairBackup = plan?.canRepairBackup == true
+                alert.messageText = canRepairBackup
+                    ? "Wallpier’s recovery copies need repair"
+                    : "Wallpier couldn’t verify its recovery copies"
+                alert.informativeText = canRepairBackup
+                    ? "You can open your saved library without saving, or repair the recovery copies now. Saving, wallpaper changes, and automatic rotation stay paused until the recovery copies are repaired."
+                    : "You can open your saved library without saving. Saving, wallpaper changes, and automatic rotation stay paused until the saved files are checked."
             } else {
+                let hasRestore = plan?.sources.isEmpty == false
+                let hasStartFresh = plan?.canStartFresh == true
                 alert.messageText = "Wallpier couldn’t open your saved library"
-                alert.informativeText = choices.contains(where: { $0.change != nil })
-                    ? "Choose a verified recovery copy or start with an empty library. Wallpier will keep your current files for recovery."
-                    : "Wallpier kept your saved files. Try opening them with a newer version of Wallpier, or show the files to get help."
+                switch (hasRestore, hasStartFresh) {
+                case (true, true):
+                    alert.informativeText = "Choose a verified recovery copy or start with an empty library. Wallpier will keep your current files for recovery."
+                case (true, false):
+                    alert.informativeText = "Choose a verified recovery copy to reopen your library. Wallpier will keep your current files for recovery."
+                case (false, true):
+                    alert.informativeText = "No verified recovery copy is available. You can start with an empty library, and Wallpier will keep your current files for recovery."
+                case (false, false):
+                    alert.informativeText = "Wallpier kept your saved files. Try opening them with a newer version of Wallpier, or show the saved files in Finder."
+                }
             }
             for choice in choices { alert.addButton(withTitle: choice.title) }
             alert.buttons.first?.keyEquivalent = "\r"
@@ -102,16 +121,21 @@ final class StateRecoveryCoordinator {
                 confirm.messageText = text.title
                 confirm.informativeText = text.detail
                 confirm.addButton(withTitle: "Cancel").keyEquivalent = "\r"
-                confirm.addButton(withTitle: text.action).hasDestructiveAction = true
+                let actionButton = confirm.addButton(withTitle: text.action)
+                actionButton.keyEquivalent = ""
+                actionButton.hasDestructiveAction = true
                 guard present(confirm) == .alertSecondButtonReturn else { continue }
                 do { return .launch(try store.recover(action, using: plan)) }
                 catch {
                     let failure = NSAlert()
                     failure.alertStyle = .warning
                     failure.messageText = "Wallpier couldn’t complete recovery"
-                    failure.informativeText = "Close Wallpier and reopen it to check the saved files again."
-                    failure.addButton(withTitle: "Quit Wallpier")
-                    _ = present(failure)
+                    failure.informativeText = "Wallpier didn’t finish updating your library. Reopen Wallpier to check your saved files again, or show the saved files in Finder."
+                    failure.addButton(withTitle: "Quit Wallpier").keyEquivalent = "\r"
+                    failure.addButton(withTitle: "Show Saved Files and Quit").keyEquivalent = ""
+                    if present(failure) == .alertSecondButtonReturn {
+                        showFolder(store.stateURL.deletingLastPathComponent())
+                    }
                     return .quit
                 }
             }
