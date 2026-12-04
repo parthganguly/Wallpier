@@ -184,6 +184,8 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case blenderArchive
     /// David Revoy's Framasoft illustrations (126 of the gallery's 127 works), from his own Pepper&Carrot gallery.
     case revoyFramasoft
+    /// 0 A.D.'s official screenshot gallery (CC BY-SA 3.0, credit Wildfire Games), from its own public pages.
+    case zeroAD
 
     var isCatalog: Bool {
         switch self {
@@ -210,6 +212,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .artic: return "Art Institute of Chicago"
         case .blenderArchive: return "Blender Archive"
         case .revoyFramasoft: return "David Revoy · Framasoft"
+        case .zeroAD: return "0 A.D. Screenshots"
         case .portfolios: return "Artist Portfolios"
         case .opengameart: return "OpenGameArt"
         case .rijksmuseum: return "Rijksmuseum"
@@ -391,7 +394,11 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
         // Openverse thumbnails are resized, not cropped: the whole picture, at low resolution.
         // A CMA work that can't be set has no live desktop preview at all.
         if provider == .cma, cmaKind != .settable { return nil }
-        if provider != .wallhaven { return galleryThumbnailURL(large: true).map { ($0, .lowResolution) } }
+        // 0 A.D.'s published 640×360 previews disagree with some originals' proportions, so they never claim the framing.
+        if provider != .wallhaven {
+            let fidelity: PreviewFidelity = provider == .zeroAD ? .croppedThumbnail : .lowResolution
+            return galleryThumbnailURL(large: true).map { ($0, fidelity) }
+        }
         guard width > 0, height > 0 else { return (previewURL, .croppedThumbnail) }
         if abs(Double(height) * 432 / Double(width) - 243) <= 1 { return (previewURL, .lowResolution) }
         if let uncroppedPreviewURL { return (uncroppedPreviewURL, .lowResolution) }
@@ -440,7 +447,7 @@ enum PreviewFidelity: Int, Comparable {
                     "The framing follows the original's proportions, but this is a small thumbnail, so sharpness and fine detail can differ. Set Wallpaper downloads and uses the full original.")
         case .croppedThumbnail:
             return ("crop", "Cropped thumbnail; framing is approximate and detail may differ.",
-                    "Wallhaven's larger thumbnail is cut to 16:9, so parts of this wallpaper are missing here. Set Wallpaper downloads and uses the full original.")
+                    "This thumbnail may be cut to a fixed shape, so parts of the wallpaper can be missing here and its framing is not proof of the original’s. Set Wallpaper downloads and uses the full original.")
         }
     }
 }

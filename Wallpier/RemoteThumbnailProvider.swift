@@ -42,7 +42,7 @@ class RemoteThumbnailProvider {
         configuration.timeoutIntervalForRequest = 20
         // Openverse thumbnails must not be redirected off its API host; Wallhaven's keep URLSession's defaults.
         let redirects = RedirectPolicyDelegate { from, to in
-            Self.allowsThumbnailResponse(from: from, to: to)
+            !CatalogLibrary.allowsWebPPreview(from) && Self.allowsThumbnailResponse(from: from, to: to)
         }
         session = URLSession(configuration: configuration, delegate: redirects, delegateQueue: nil)
         cache.countLimit = 100
@@ -114,7 +114,8 @@ class RemoteThumbnailProvider {
             self.decodeQueue.addOperation { [weak self] in
                 guard let self else { return }
                 let result = autoreleasepool {
-                    Self.makeThumbnail(data: data, maximumPixelSize: maximumPixelSize, catalog: CatalogLibrary.isMediaHost(url))
+                    Self.makeThumbnail(data: data, maximumPixelSize: maximumPixelSize, catalog: CatalogLibrary.isMediaHost(url),
+                                       webPPreview: CatalogLibrary.allowsWebPPreview(url) ? url : nil)
                 }
                 if result == nil {
                     self.logger.error("Could not decode remote thumbnail at \(url.absoluteString, privacy: .public)")
@@ -208,14 +209,33 @@ class RemoteThumbnailProvider {
            !(response.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased().hasPrefix("image/") { return false }
         let mime = response.mimeType?.lowercased() ?? ""
         let datasetImage = requested.host == "data.labs.loc.gov" && mime == "binary/octet-stream"
+        // WebP is accepted for exactly one family of addresses (a pinned 0 A.D. preview), and only as image/webp there.
+        if let pin = ZeroADCatalogAdapter.previewPin(for: requested) {
+            return mime == ZeroADCatalogAdapter.previewMIME && byteCount == pin.bytes
+                && response.url?.absoluteString == requested.absoluteString
+        }
         if CatalogLibrary.isMediaHost(requested), !datasetImage,
            !["image/jpeg", "image/png", "application/octet-stream"].contains(mime) { return false }
         return response.url.map { allowsThumbnailResponse(from: requested, to: $0) } ?? false
     }
 
-    private static func makeThumbnail(data: Data, maximumPixelSize: Int, catalog: Bool) -> (image: NSImage, cost: Int)? {
+    /// A pinned 0 A.D. preview must be a RIFF/WEBP file that decodes as one
+    /// 640×360 WebP frame, and no other type; every other catalog image still must be a single JPEG or PNG.
+    static func makeThumbnail(data: Data, maximumPixelSize: Int, catalog: Bool, webPPreview: URL? = nil) -> (image: NSImage, cost: Int)? {
+        let webP = webPPreview != nil
+        if let webPPreview {
+            // Exact pinned length and SHA-256 first: ImageIO never opens bytes that are not the reviewed preview.
+            guard ZeroADCatalogAdapter.isPinnedPreviewData(data, for: webPPreview) else { return nil }
+            guard data.count >= 12, data.prefix(4) == Data("RIFF".utf8), data.dropFirst(8).prefix(4) == Data("WEBP".utf8) else { return nil }
+        }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        if catalog {
+        if webP {
+            guard CGImageSourceGetCount(source) == 1,
+                  CGImageSourceGetType(source) as String? == "org.webmproject.webp",
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  properties[kCGImagePropertyPixelWidth] as? Int == ZeroADCatalogAdapter.previewWidth,
+                  properties[kCGImagePropertyPixelHeight] as? Int == ZeroADCatalogAdapter.previewHeight else { return nil }
+        } else if catalog {
             guard CGImageSourceGetCount(source) == 1,
                   let type = CGImageSourceGetType(source) as String?, ["public.jpeg", "public.png"].contains(type),
                   let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

@@ -189,7 +189,7 @@ final class CatalogLibrary {
             OpenGameArtCatalogAdapter(), RijksCatalogAdapter(), LOCCatalogAdapter(), EndlessSkyCatalogAdapter(),
             NGACatalogAdapter(), WeasylCatalogAdapter(), FlickrFeedAdapter(), TysonTanCatalogAdapter(),
             SAAMCatalogAdapter(), ArticCatalogAdapter(), BlenderArchiveCatalogAdapter(),
-            RevoyFramasoftCatalogAdapter()
+            RevoyFramasoftCatalogAdapter(), ZeroADCatalogAdapter()
         ]
         return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
     }
@@ -340,6 +340,9 @@ final class CatalogLibrary {
               reference.license != nil else { return false }
         return adapter.allowsMedia(reference.originalURL, id: reference.wallpaperID, original: true)
     }
+
+    /// The only addresses whose WebP the thumbnail provider may decode: a pinned 0 A.D. screenshot's exact preview.
+    static func allowsWebPPreview(_ url: URL) -> Bool { ZeroADCatalogAdapter.isPublishedPreview(url) }
 
     static func isMediaHost(_ url: URL) -> Bool {
         guard let host = url.host?.lowercased() else { return false }

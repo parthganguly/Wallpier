@@ -1179,6 +1179,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             : state.discoverProvider == .artic ? "Search the Art Institute snapshot"
             : state.discoverProvider == .blenderArchive ? "Search the Blender snapshot"
             : state.discoverProvider == .revoyFramasoft ? "Search the Framasoft illustrations"
+            : state.discoverProvider == .zeroAD ? "Search the 0 A.D. screenshots"
             : state.discoverProvider == .flickr ? "Filter recent Flickr art"
             : state.discoverProvider == .locFreeToUse ? LOCCatalogAdapter.searchLabel()
             : state.discoverProvider.filtersPublishedCatalog
@@ -1196,6 +1197,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .artic: searchField.setAccessibilityHelp(ArticCatalogAdapter.snapshotDescription)
         case .blenderArchive: searchField.setAccessibilityHelp(BlenderArchiveCatalogAdapter.snapshotDescription)
         case .revoyFramasoft: searchField.setAccessibilityHelp(RevoyFramasoftCatalogAdapter.snapshotDescription)
+        case .zeroAD: searchField.setAccessibilityHelp(ZeroADCatalogAdapter.snapshotDescription)
         case .weasyl: searchField.setAccessibilityHelp("Searches titles, uploader accounts and tags in Weasyl’s public frontpage")
         case .flickr: searchField.setAccessibilityHelp("Filters Flickr’s own public tagged recent-upload feeds on this Mac; Flickr itself is never searched")
         case .saam:
