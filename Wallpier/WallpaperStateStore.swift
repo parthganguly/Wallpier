@@ -136,6 +136,26 @@ final class WallpaperStateStore {
 
     var allowsCleanup: Bool { withCleanupAuthorization { _ in true } ?? false }
 
+    /// Compares against the last loaded or successfully saved state.
+    func isPersisted(_ state: WallpaperState) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return persisted == state
+    }
+
+    /// Local-only explanation for cleanup staying closed because a set-aside recovery file can't be read.
+    /// Nil when no such file exists. Nothing is deleted or guessed from the unreadable bytes.
+    var cleanupPauseReason: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        _ = refreshArchiveProtection()
+        let names = archives.filter { $0.value.paths == nil }.keys.map(\.lastPathComponent).sorted()
+        guard let first = names.first else { return nil }
+        let more = names.count > 1 ? " and \(names.count - 1) more" : ""
+        let folder = stateURL.deletingLastPathComponent().path
+        return "Artwork cleanup is paused. Wallpier can’t check which images the set-aside recovery file “\(first)”\(more) in “\(folder)” still needs. Existing artwork was kept. Once you have backed up those files and the artwork you need, you can quit Wallpier, move the files to a safe folder, and reopen Wallpier to resume cleanup."
+    }
+
     /// Call from the actor performing retention, after any suspension. The callback is synchronous
     /// and must not reenter this store. A nil result means the files must be retained.
     func withCleanupAuthorization<T>(_ delete: (Set<String>) throws -> T) rethrows -> T? {

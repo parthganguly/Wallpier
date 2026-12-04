@@ -168,6 +168,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// Command-Q and closing the last window both end here; unsaved state asks first.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        mainWindowController?.confirmQuit() == false ? .terminateCancel : .terminateNow
+    }
+
     // Hosted tests open their own windows; only closing the real main window quits.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         mainWindowController != nil
