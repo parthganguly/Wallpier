@@ -25,6 +25,7 @@ private func labeled(_ caption: String, _ control: NSView) -> NSStackView {
 
 private extension NSToolbarItem.Identifier {
     static let viewMode = Self("com.parth.Wallpier.viewMode")
+    static let sourceNavigator = Self("com.parth.Wallpier.sourceNavigator")
     static let rotation = Self("com.parth.Wallpier.rotation")
     static let undoWallpaper = Self("com.parth.Wallpier.undo")
     static let search = Self("com.parth.Wallpier.search")
@@ -120,7 +121,7 @@ private struct CreatorSearchResult {
 
 @MainActor
 final class MainWindowController: NSWindowController, NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout,
-    NSMenuItemValidation, NSSearchFieldDelegate, NSToolbarDelegate, NSMenuDelegate {
+    NSMenuItemValidation, NSSearchFieldDelegate, NSToolbarDelegate, NSMenuDelegate, NSPopoverDelegate {
 
     private enum SetSource { case user, rotation }
     /// Favorites, or one collection: the lists whose removals can be undone.
@@ -375,8 +376,13 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     let scalingPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     let setWallpaperButton = PrimaryButton(title: "Set Wallpaper", target: nil, action: nil)
 
-    // Toolbar, rotation and undo
+    // Toolbar, source navigator, rotation and undo
     let viewModeControl = NSSegmentedControl()
+    let sourceNavigatorButton = NSButton()
+    private let sourceNavigatorController = SourceNavigatorPopoverController()
+    private(set) lazy var sourceNavigatorPopover = makeSourceNavigatorPopover()
+    private weak var responderBeforeSourceNavigator: NSResponder?
+    private var activatedSourceNavigatorDestination = false
     let rotationButton = NSButton()
     let undoButton = NSButton()
     private let rotationSourcePopUp = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -449,6 +455,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     var sidebarForTesting: SidebarController { sidebar }
+    var sourceNavigatorForTesting: SourceNavigatorPopoverController { sourceNavigatorController }
     var galleryScrollForTesting: NSScrollView { galleryScroll }
     var galleryLayoutForTesting: GalleryLayout { galleryLayout }
 
@@ -597,6 +604,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         viewModeControl.setAccessibilityLabel("View mode")
         viewModeControl.selectedSegment = 0
         viewModeControl.target = self; viewModeControl.action = #selector(viewModeChanged(_:))
+        configureToolbarButton(sourceNavigatorButton, symbol: "rectangle.3.group", label: "Go to Source", action: #selector(showSourceNavigator(_:)))
+        if sourceNavigatorButton.image == nil {
+            sourceNavigatorButton.image = NSImage(systemSymbolName: "list.bullet", accessibilityDescription: "Go to Source")
+        }
+        sourceNavigatorButton.toolTip = "Go to Source or Art Website… (⌘K)"
         configureToolbarButton(rotationButton, symbol: "arrow.triangle.2.circlepath", label: "Automatic Rotation", action: #selector(showRotationSettings(_:)))
         configureToolbarButton(undoButton, symbol: "arrow.uturn.backward", label: "Undo Wallpaper Change", action: #selector(undoWallpaperChange(_:)))
         undoButton.isEnabled = false
@@ -1036,6 +1048,22 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         dockShortcutWidth?.constant = max(0, nextX - spacing)
     }
 
+    private func makeSourceNavigatorPopover() -> NSPopover {
+        sourceNavigatorController.onActivate = { [weak self] destination in
+            self?.activateSourceNavigatorDestination(destination)
+        }
+        sourceNavigatorController.onDismiss = { [weak self] in
+            self?.sourceNavigatorPopover.performClose(nil)
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = false
+        popover.delegate = self
+        popover.contentViewController = sourceNavigatorController
+        popover.contentSize = SourceNavigatorPopoverController.popoverSize
+        return popover
+    }
+
     private func makeRotationPopover() -> NSPopover {
         let title = NSTextField(labelWithString: "Automatic Rotation")
         title.font = Theme.serif(17)
@@ -1244,13 +1272,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private var currentSidebarItem: SidebarItem? {
         switch state.currentSource {
-        case .discover:
-            switch state.discoverProvider {
-            case .wallhaven: return .discover
-            case .openverse: return .openverse
-            case .cma: return .cma
-            default: return .catalog(state.discoverProvider)
-            }
+        case .discover: return state.discoverProvider.sidebarItem
         case .local: return .local
         case .favorites: return .favorites
         case .collections: return selectedCollection.map { .collection($0.id) }
@@ -3284,9 +3306,91 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if state.rotationInterval == .off { showRotationSettings(nil) }
     }
 
+    private func makeSourceNavigatorSnapshot() -> SourceNavigatorSnapshot {
+        let rotating = state.rotationInterval != .off
+        let folderName = state.folderPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Folder"
+        let folderCount = state.folderPath == nil || isLoadingFolder ? nil : localURLs.count
+        let collections = state.collections.map {
+            SourceNavigatorCollectionSummary(
+                id: $0.id,
+                name: $0.name,
+                count: $0.wallpapers.count,
+                isRotating: rotating && state.activeRotationCollectionID == $0.id
+            )
+        }
+        return SourceNavigatorSnapshot(
+            favoritesCount: state.favorites.count,
+            folderTitle: folderName,
+            folderCount: folderCount,
+            isFolderRotating: rotating && state.activeRotationCollectionID == nil,
+            collections: collections,
+            currentSelection: currentSidebarItem
+        )
+    }
+
+    /// Unified Quick Source Navigator (⌘K): jumps to Library, Collections, native Discover sources, or external art websites.
+    @objc func showSourceNavigator(_ sender: Any?) {
+        guard let window, window.attachedSheet == nil else { return }
+        if sourceNavigatorPopover.isShown {
+            sourceNavigatorPopover.performClose(sender)
+            return
+        }
+        if rotationPopover.isShown { rotationPopover.performClose(sender) }
+        responderBeforeSourceNavigator = window.firstResponder
+        activatedSourceNavigatorDestination = false
+        sourceNavigatorController.prepare(snapshot: makeSourceNavigatorSnapshot(), resetQuery: true)
+        let anchor: NSView = sourceNavigatorButton.window != nil ? sourceNavigatorButton : (window.contentView ?? sourceNavigatorButton)
+        sourceNavigatorPopover.contentSize = SourceNavigatorPopoverController.popoverSize
+        sourceNavigatorPopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        sourceNavigatorController.focusSearchField()
+    }
+
+    private func activateSourceNavigatorDestination(_ destination: SourceNavigatorDestination) {
+        activatedSourceNavigatorDestination = true
+        let priorResponder = responderBeforeSourceNavigator
+        responderBeforeSourceNavigator = nil
+        if sourceNavigatorPopover.isShown {
+            sourceNavigatorPopover.performClose(nil)
+        }
+        switch destination {
+        case .sidebar(let item):
+            if item == currentSidebarItem, creatorLevel == nil, !isViewerVisible {
+                sidebar.select(item, reveal: true)
+            } else {
+                activate(item)
+            }
+            window?.makeFirstResponder(collectionView)
+        case .website(let name, let url):
+            urlOpener(url)
+            showStatus("Opened \(name) in your browser.", isError: false)
+            restoreResponderAfterSourceNavigator(priorResponder)
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard (notification.object as? NSPopover) === sourceNavigatorPopover else { return }
+        let priorResponder = responderBeforeSourceNavigator
+        responderBeforeSourceNavigator = nil
+        let wasActivated = activatedSourceNavigatorDestination
+        activatedSourceNavigatorDestination = false
+        if !wasActivated {
+            restoreResponderAfterSourceNavigator(priorResponder)
+        }
+    }
+
+    private func restoreResponderAfterSourceNavigator(_ responder: NSResponder?) {
+        guard let window else { return }
+        if let view = responder as? NSView, view.window === window, !view.isHiddenOrHasHiddenAncestor {
+            window.makeFirstResponder(view)
+        } else {
+            window.makeFirstResponder(isViewerVisible ? viewerView : collectionView)
+        }
+    }
+
     @objc func showRotationSettings(_ sender: Any?) {
         guard window != nil else { return }
         if rotationPopover.isShown { rotationPopover.performClose(sender); return }
+        if sourceNavigatorPopover.isShown { sourceNavigatorPopover.performClose(sender) }
         updateControlAvailability()
         let anchor: NSView = rotationButton.window != nil ? rotationButton : (window?.contentView ?? rotationButton)
         if let content = rotationPopover.contentViewController?.view { rotationPopover.contentSize = content.fittingSize }
@@ -3987,6 +4091,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         B — show cropped artwork outside the display frame (or hold ⌥ to peek)
         F — focus mode in the preview; Esc brings the details back
         Esc — leave the preview or an artist's works
+        ⌘K — Go to Source, collection, or art website
         ⌘F — search the current source
         ⌘+ and ⌘− — larger or smaller thumbnails
         ⌃⌘S — show or hide the sidebar
@@ -4260,6 +4365,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case #selector(toggleShuffle(_:)):
             menuItem.state = state.shuffleEnabled ? .on : .off
             return shuffleButton.isEnabled
+        case #selector(showSourceNavigator(_:)): return window != nil && window?.attachedSheet == nil
         case #selector(showRotationSettings(_:)): return window != nil
         case #selector(showDiscover(_:)): menuItem.state = state.currentSource == .discover ? .on : .off; return true
         case #selector(showWallhaven(_:)), #selector(showOpenverse(_:)), #selector(showCMA(_:)):
@@ -4389,7 +4495,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     // MARK: - Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarSeparator, .viewMode, .flexibleSpace, .rotation, .undoWallpaper, .search]
+        [.toggleSidebar, .sidebarSeparator, .viewMode, .flexibleSpace, .sourceNavigator, .rotation, .undoWallpaper, .search]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -4411,6 +4517,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             guard let splitView = splitViewController?.splitView else { return nil }
             return NSTrackingSeparatorToolbarItem(identifier: itemIdentifier, splitView: splitView, dividerIndex: 0)
         case .viewMode: return viewItem(viewModeControl, label: "View")
+        case .sourceNavigator: return viewItem(sourceNavigatorButton, label: "Sources")
         case .rotation: return viewItem(rotationButton, label: "Rotation")
         case .undoWallpaper: return viewItem(undoButton, label: "Undo")
         case .search:
