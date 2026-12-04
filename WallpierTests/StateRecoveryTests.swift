@@ -14,6 +14,41 @@ extension WallpierTests {
     private func response(_ index: Int) -> NSApplication.ModalResponse {
         NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + index)
     }
+
+    func testFreshLaunchSkipsRecoveryPresentation() throws {
+        try fixture { dir, store in
+            let coordinator = StateRecoveryCoordinator(present: { _ in
+                XCTFail("unexpected recovery prompt")
+                return .alertFirstButtonReturn
+            }, showFolder: { _ in XCTFail("unexpected Finder") })
+            guard case .launch(let state) = coordinator.resolveLaunchState(for: store) else { return XCTFail("fresh launch should open") }
+            XCTAssertEqual(state, WallpaperState())
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
+        }
+    }
+
+    func testInterruptedSaveBackupIsAnExplicitRecoveryChoice() throws {
+        try fixture { _, store in
+            try write("{", store.stateURL)
+            let checkpoint = #"{"version":2,"folderPath":"/interrupted-checkpoint"}"#
+            try write(checkpoint, store.stagedURL)
+            var dialogs = 0
+            let coordinator = StateRecoveryCoordinator(present: { alert in
+                dialogs += 1
+                if dialogs == 1 {
+                    XCTAssertEqual(alert.buttons[1].title, "Restore Interrupted Save’s Backup…")
+                    return .alertSecondButtonReturn
+                }
+                XCTAssertEqual(alert.buttons.map(\.title), ["Cancel", "Restore Backup"])
+                return .alertSecondButtonReturn
+            }, showFolder: { _ in XCTFail("unexpected Finder") })
+            guard case .launch(let state) = coordinator.resolveLaunchState(for: store) else { return XCTFail("verified checkpoint should open") }
+            XCTAssertEqual(dialogs, 2)
+            XCTAssertEqual(state.folderPath, "/interrupted-checkpoint")
+            XCTAssertFalse(store.requiresRecovery)
+        }
+    }
+
     func testCorruptCancelThenRestoreUsesActualAlertsAndPreservesInput() throws {
         try fixture { dir, store in
             let corrupt = Data("{".utf8), previous = #"{"version":1,"folderPath":"/previous"}"#
