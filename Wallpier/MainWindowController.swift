@@ -3330,7 +3330,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     /// Unified Quick Source Navigator (⌘K): jumps to Library, Collections, native Discover sources, or external art websites.
     @objc func showSourceNavigator(_ sender: Any?) {
-        guard let window else { return }
+        guard let window, window.attachedSheet == nil else { return }
         if sourceNavigatorPopover.isShown {
             sourceNavigatorPopover.performClose(sender)
             return
@@ -4365,7 +4365,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case #selector(toggleShuffle(_:)):
             menuItem.state = state.shuffleEnabled ? .on : .off
             return shuffleButton.isEnabled
-        case #selector(showSourceNavigator(_:)): return window != nil
+        case #selector(showSourceNavigator(_:)): return window != nil && window?.attachedSheet == nil
         case #selector(showRotationSettings(_:)): return window != nil
         case #selector(showDiscover(_:)): menuItem.state = state.currentSource == .discover ? .on : .off; return true
         case #selector(showWallhaven(_:)), #selector(showOpenverse(_:)), #selector(showCMA(_:)):
