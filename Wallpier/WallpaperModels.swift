@@ -509,7 +509,12 @@ struct WallpaperState: Codable, Equatable {
     static let currentVersion = 2
     static let historyLimit = 20
 
-    var version = Self.currentVersion
+    struct UnsupportedVersion: LocalizedError {
+        let value: Int
+        var errorDescription: String? { "This version of Wallpier cannot read state format \(value)." }
+    }
+
+    private(set) var version = Self.currentVersion
     /// A local rotation place belongs to this folder: another folder, or this one revisited later,
     /// starts from its first image. A collection's place is unaffected by the browsing folder.
     var folderPath: String? { didSet { if folderPath != oldValue, activeRotationCollectionID == nil { rotationCursor = nil } } }
@@ -607,6 +612,10 @@ struct WallpaperState: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let storedVersion = container.contains(.version) ? try container.decode(Int.self, forKey: .version) : 1
+        guard (1...Self.currentVersion).contains(storedVersion) else {
+            throw UnsupportedVersion(value: storedVersion)
+        }
         let decodedFolderPath = try container.decodeIfPresent(String.self, forKey: .folderPath)
 
         version = Self.currentVersion

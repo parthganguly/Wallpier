@@ -168,6 +168,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private let wallpaperService: WallpaperService
     private let stateStore: WallpaperStateStore
+    private var persistenceWarning: String?
+    private var unsavedWallpaperUndo: HistoryEntry?
     private let thumbnailProvider = ThumbnailProvider()
     private let remoteThumbnailProvider: RemoteThumbnailProvider
     private let provider: WallhavenProvider
@@ -182,7 +184,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private var validatedUndoEntry: HistoryEntry?
     private(set) var undoValidationTask: Task<Void, Never>?
     private let logger = Logger(subsystem: "com.parth.Wallpier", category: "MainWindow")
-    private(set) lazy var state = stateStore.load()
+    private(set) var state: WallpaperState
 
     private var localURLs: [URL] = []
     /// File > Choose Image…: the one file shown instead of the folder; never persisted.
@@ -369,6 +371,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private let busyIndicator = NSProgressIndicator()
     let selectionLabel = NSTextField(labelWithString: "")
     let statusLabel = NSTextField(labelWithString: "")
+    private let retryStateSaveButton = NSButton(title: "Retry Save", target: nil, action: nil)
     let favoriteButton = NSButton()
     private let collectionButton = NSButton()
     private let moreButton = NSButton()
@@ -423,10 +426,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
          cmaProvider: CMAProvider = CMAProvider(), catalogLibrary: CatalogLibrary = CatalogLibrary(),
          originalCache: RemoteWallpaperCache,
          historyStore: WallpaperHistoryStore, remoteThumbnailProvider: RemoteThumbnailProvider,
-         availableScreens: @escaping () -> [NSScreen], defaults: UserDefaults = .standard) {
+         availableScreens: @escaping () -> [NSScreen], defaults: UserDefaults = .standard, loadedState: WallpaperState? = nil) {
         self.defaults = defaults
         self.wallpaperService = wallpaperService
         self.stateStore = stateStore
+        self.state = loadedState ?? stateStore.load()
         self.provider = provider
         self.openverseProvider = openverseProvider
         self.cmaProvider = cmaProvider
@@ -465,14 +469,14 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     var rotationTimerFactoryForTesting: ((TimeInterval, @escaping () -> Void) -> Timer)?
 #endif
 
-    convenience init() {
+    convenience init(stateStore: WallpaperStateStore, loadedState: WallpaperState) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Wallpier"
-        self.init(window: window, wallpaperService: WallpaperService(), stateStore: WallpaperStateStore(),
+        self.init(window: window, wallpaperService: WallpaperService(), stateStore: stateStore,
                   provider: WallhavenProvider(), originalCache: RemoteWallpaperCache(),
                   historyStore: WallpaperHistoryStore(), remoteThumbnailProvider: RemoteThumbnailProvider(),
-                  availableScreens: { NSScreen.screens })
+                  availableScreens: { NSScreen.screens }, loadedState: loadedState)
         collectionView.dataSource = nil
         configureUI()
         setInitialSidebarWidth()
@@ -482,6 +486,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         window.setFrameAutosaveName("WallpierMainWindow")
         splitViewController?.splitView.autosaveName = "WallpierSidebar"
         restoreState()
+        if stateStore.persistenceIssue != nil { recordPersistenceFailure() }
         NotificationCenter.default.addObserver(self, selector: #selector(screenParametersChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshUndoAvailability), name: NSWindow.didBecomeKeyNotification, object: window)
         refreshUndoAvailability()
@@ -963,7 +968,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         // The dock is three explicitly bounded parts, left to right: metadata (flexible), optional shortcuts (they
         // detach, lowest priority first, when there isn't room) and the controls group, pinned to the trailing edge
         // with required sizes. Display, Scaling and Set are therefore always present and never overlap anything.
-        let leadingStack = NSStackView(views: [busyIndicator, text, statusUndoButton, exportStatusButton])
+        retryStateSaveButton.controlSize = .small
+        retryStateSaveButton.target = self
+        retryStateSaveButton.action = #selector(retryStateSave(_:))
+        retryStateSaveButton.toolTip = "Try saving your current settings and history again. If the state files changed, reopen Wallpier to review recovery."
+        retryStateSaveButton.isHidden = true
+        let leadingStack = NSStackView(views: [busyIndicator, text, statusUndoButton, exportStatusButton, retryStateSaveButton])
         leadingStack.spacing = 8
         leadingStack.distribution = .fill
         leadingStack.setClippingResistancePriority(NSLayoutConstraint.Priority(500), for: .horizontal)
@@ -1261,7 +1271,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         searchTask = nil
         isSearching = false
         state.currentSource = source
-        stateStore.save(state)
+        saveState()
         pendingAdvance = nil
         remoteThumbnailProvider.reset(); cancelDetails()
         isViewerVisible = false
@@ -1340,7 +1350,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if WallhavenCategory.allCases.indices.contains(categoryPopUp.indexOfSelectedItem) { state.wallhavenSearch.category = WallhavenCategory.allCases[categoryPopUp.indexOfSelectedItem] }
         if WallhavenAspectRatio.allCases.indices.contains(aspectPopUp.indexOfSelectedItem) { state.wallhavenSearch.aspectRatio = WallhavenAspectRatio.allCases[aspectPopUp.indexOfSelectedItem] }
         if WallhavenSorting.allCases.indices.contains(sortingPopUp.indexOfSelectedItem) { state.wallhavenSearch.sorting = WallhavenSorting.allCases[sortingPopUp.indexOfSelectedItem] }
-        applyResolutionSelection(); stateStore.save(state)
+        applyResolutionSelection(); saveState()
     }
 
     private func selectResolutionControl() {
@@ -1423,7 +1433,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 currentPage = result.currentPage; lastPage = result.lastPage; totalResults = result.total
                 isSearching = false
                 if query.provider == .locFreeToUse { configureSearchField() }   // The dataset date is known once it loads.
-                updateEmptyAndPagination(); updateControlAvailability(); stateStore.save(state)
+                updateEmptyAndPagination(); updateControlAvailability(); saveState()
                 if appending, statusLabel.stringValue == loadingMoreStatus { showStatus("", isError: false) }
                 if let remaining = result.rateLimit.remaining, remaining < 10 {
                     showStatus("\(query.provider.displayName) allows \(remaining) more requests this minute.", isError: false)
@@ -1927,7 +1937,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                     self.localURLs = urls
                     self.state.folderPath = standardizedURL.path
                     if persistSelection || !urls.contains(where: { $0.path == self.state.selectedImagePath }) { self.state.selectedImagePath = urls.first?.path }
-                    self.stateStore.save(self.state)
+                    self.saveState()
                     self.refreshSidebar()
                     if self.state.currentSource == .local {
                         self.updateSourceUI()
@@ -1946,6 +1956,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     @objc func setWallpaper(_ sender: Any?) {
         guard rotationTask == nil, downloadTask == nil else { showStatus("Wait for the current download to finish.", isError: false); return }
+        guard canPersistChanges else { recordPersistenceFailure(); return }
         guard let item = selectedItem else { showStatus("Select a wallpaper first.", isError: true); NSSound.beep(); return }
         guard let screen = selectedScreen else { showStatus("No display is available.", isError: true); NSSound.beep(); return }
         switch item {
@@ -2004,7 +2015,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
         defer { try? FileManager.default.removeItem(at: found.file) }
         try Task.checkCancellation()
+        try requireWritableWallpaperState()
         let installed = try await originalCache.installDownloadedFile(found.file, for: current, protectedPaths: currentProtectedPaths(),
+                                                                      stateStore: stateStore,
                                                                       accepting: Self.originalCheck(for: current))
         updateReference(current, cachedPath: installed.path)
         showOriginalIfSelected(current, at: installed)
@@ -2471,7 +2484,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             let mapped = collection.wallpapers.map { $0.identityKey == updated.identityKey ? updated : $0 }
             return WallpaperCollection(id: collection.id, name: collection.name, wallpapers: mapped)
         }
-        stateStore.save(state)
+        saveState()
     }
 
     private func applyWallpaper(_ imageURL: URL, to screen: NSScreen, scaling: ScalingMode, source: SetSource, confirmation: String? = nil) async {
@@ -2484,6 +2497,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         else { entry = nil }
         do {
             try Task.checkCancellation()
+            try requireWritableWallpaperState()
             let result = try wallpaperService.setWallpaper(imageURL: imageURL, on: try availableScreen(matching: screen), scaling: scaling)
             if let entry { state.appendHistory(entry) }
             // With no known prior assignment, older entries cannot undo this new change.
@@ -2491,9 +2505,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             // The assignment and history record what this change captured; the display and scaling
             // choices stay whatever the user has selected since, so state keeps agreeing with the controls.
             state.setAssignment(replacement)
-            let saved = stateStore.save(state)
+            let saved = saveState()
             let undoNote = prior == nil || entry?.undoUnavailableReason != nil ? " Undo unavailable for this change." : ""
-            if let confirmation {
+            if !saved {
+                unsavedWallpaperUndo = undoNote.isEmpty ? entry : nil
+                let message = unsavedWallpaperUndo == nil
+                    ? "Wallpaper applied. Its history could not be saved."
+                    : "Wallpaper applied. Undo is available while Wallpier stays open."
+                showStatus(message, isError: true, offersUndo: unsavedWallpaperUndo != nil)
+            } else if let confirmation {
                 // A museum work says what was set, with Undo beside it while the change can be undone.
                 showStatus(confirmation + undoNote, isError: false, offersUndo: undoNote.isEmpty)
             } else {
@@ -2509,7 +2529,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 if source == .user { presentError(title: "Could Not Set Wallpaper", message: error.localizedDescription) }
                 else { showStatus("Automatic rotation failed: \(error.localizedDescription)", isError: true) }
             }
-            if stateStore.save(state) { await cleanupRollbackFiles() }
+            if saveState() { await cleanupRollbackFiles() }
         }
     }
 
@@ -2626,7 +2646,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             state.selectedRemoteIdentity = ref.identityKey
             if creatorLevel != nil { creatorLevel?.selectedIdentity = ref.identityKey }
         }
-        stateStore.save(state)
+        saveState()
     }
 
     private func restoreSelection() {
@@ -3090,7 +3110,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         // In the list being viewed, select the restored wallpaper, or keep the grid position after a removal.
         let viewing = currentList == list
         if viewing, !members.isEmpty { state.selectedRemoteIdentity = member ? ref.identityKey : members[min(index, members.count - 1)].identityKey }
-        stateStore.save(state); refreshCollectionControls()
+        saveState(); refreshCollectionControls()
         if viewing { reloadCurrentSource() } else { updateSelectionSummary() }
         if let undoManager = window?.undoManager {
             undoManager.registerUndo(withTarget: self) { $0.setMembership(ref, in: list, at: index, member: !member, addition: addition) }
@@ -3179,7 +3199,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         promptForCollectionName(title: "New Collection", initialValue: "") { [weak self] name in
             guard let self, !name.isEmpty else { return }
             let collection = WallpaperCollection(name: name)
-            state.collections.append(collection); stateStore.save(state)
+            state.collections.append(collection); saveState()
             if let adding { setMembership(adding, in: .collection(collection.id), at: 0, member: true, addition: true) }
             else { state.selectedCollectionID = collection.id; refreshCollectionControls(); selectSource(.collections) }
         }
@@ -3189,7 +3209,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         guard let id = targetCollectionID(sender), let index = state.collections.firstIndex(where: { $0.id == id }) else { return }
         promptForCollectionName(title: "Rename Collection", initialValue: state.collections[index].name) { [weak self] name in
             guard let self, !name.isEmpty, let current = state.collections.firstIndex(where: { $0.id == id }) else { return }
-            state.collections[current].rename(to: name); stateStore.save(state); refreshCollectionControls(); updateWindowTitle()
+            state.collections[current].rename(to: name); saveState(); refreshCollectionControls(); updateWindowTitle()
         }
     }
 
@@ -3212,7 +3232,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 configureRotationTimer()
             }
             if state.selectedCollectionID == id { state.selectedCollectionID = state.collections.first?.id }
-            stateStore.save(state)
+            saveState()
             refreshCollectionControls(); updateSourceUI(revealSidebar: state.currentSource == .collections); reloadCurrentSource()
         }
     }
@@ -3236,7 +3256,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func refreshCollectionControls() {
         if state.selectedCollectionID == nil || !state.collections.contains(where: { $0.id == state.selectedCollectionID }) { state.selectedCollectionID = state.collections.first?.id }
-        refreshRotationSources(); refreshSidebar(); stateStore.save(state); updateControlAvailability()
+        refreshRotationSources(); refreshSidebar(); saveState(); updateControlAvailability()
     }
 
     private func refreshSidebar() {
@@ -3287,17 +3307,20 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         rotationTask?.cancel()
         let index = rotationSourcePopUp.indexOfSelectedItem - 1
         state.activeRotationCollectionID = state.collections.indices.contains(index) ? state.collections[index].id : nil
-        stateStore.save(state); refreshSidebar(); updateControlAvailability()
+        saveState(); refreshSidebar(); updateControlAvailability()
     }
 
     @objc func rotationSelectionChanged() {
         rotationTask?.cancel()
-        state.rotationInterval = selectedRotationInterval; stateStore.save(state); configureRotationTimer()
-        showStatus(selectedRotationInterval == .off ? "Automatic rotation is off." : "Automatic rotation: \(selectedRotationInterval.displayName).", isError: false)
+        state.rotationInterval = selectedRotationInterval
+        if saveState() {
+            configureRotationTimer()
+            showStatus(selectedRotationInterval == .off ? "Automatic rotation is off." : "Automatic rotation: \(selectedRotationInterval.displayName).", isError: false)
+        }
         refreshSidebar(); updateControlAvailability()
     }
 
-    @objc private func shuffleChanged() { state.shuffleEnabled = shuffleButton.state == .on; stateStore.save(state); updateControlAvailability() }
+    @objc private func shuffleChanged() { state.shuffleEnabled = shuffleButton.state == .on; saveState(); updateControlAvailability() }
 
     @objc func setRotationInterval(_ sender: NSMenuItem) {
         guard RotationInterval.allCases.indices.contains(sender.tag) else { return }
@@ -3410,7 +3433,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func configureRotationTimer() {
         rotationTimer?.invalidate(); rotationTimer = nil
-        guard let seconds = state.rotationInterval.seconds else { return }
+        guard canPersistChanges, let seconds = state.rotationInterval.seconds else { return }
         #if DEBUG
         if let rotationTimerFactoryForTesting {
             rotationTimer = rotationTimerFactoryForTesting(seconds) { [weak self] in self?.rotateWallpaper() }
@@ -3432,13 +3455,18 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     func rotateWallpaper() {
         guard rotationTask == nil, downloadTask == nil, let screen = selectedScreen else { return }
+        guard canPersistChanges else { recordPersistenceFailure(); return }
+        let previousCursor = state.rotationCursor
         if let id = state.activeRotationCollectionID {
             guard let collection = state.collections.first(where: { $0.id == id }), !collection.wallpapers.isEmpty else { return }
             let refs = collection.wallpapers
             // Rotation follows its own cursor, never the browsing selection. An attempt moves the
             // cursor even if it fails, so one unavailable wallpaper isn't retried on every tick.
             let index = rotationIndex(current: refs.firstIndex { $0.identityKey == state.rotationCursor }, count: refs.count)
-            let ref = refs[index]; state.rotationCursor = ref.identityKey; stateStore.save(state)
+            let ref = refs[index]
+            state.rotationCursor = ref.identityKey
+            guard saveState() else { state.rotationCursor = previousCursor; return }
+            guard canPersistChanges else { return }
             setWallpaperButton.isEnabled = false
             let scaling = selectedScalingMode
             rotationTask = Task { [weak self] in
@@ -3457,7 +3485,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         } else {
             guard !localURLs.isEmpty else { return }
             let index = rotationIndex(current: localURLs.firstIndex { $0.path == state.rotationCursor }, count: localURLs.count)
-            state.rotationCursor = localURLs[index].path; stateStore.save(state)
+            state.rotationCursor = localURLs[index].path
+            guard saveState() else { state.rotationCursor = previousCursor; return }
+            guard canPersistChanges else { return }
             let url = localURLs[index]; let scaling = selectedScalingMode
             rotationTask = Task { [weak self] in
                 guard let self else { return }
@@ -3505,6 +3535,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     @objc func undoWallpaperChange(_ sender: Any?) {
         guard downloadTask == nil, rotationTask == nil else { return }
         guard let entry = state.history.last else { showStatus("There is no Wallpier wallpaper change to undo.", isError: false); NSSound.beep(); return }
+        guard canPersistChanges || unsavedWallpaperUndo == entry else { recordPersistenceFailure(); return }
         guard let screen = screens.first(where: { identifier(for: $0) == entry.previous.displayID }) else {
             presentError(title: "Cannot Undo Wallpaper Change", message: "The display used by the previous assignment is not currently available."); return
         }
@@ -3519,13 +3550,27 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             let url = URL(fileURLWithPath: assignment.imagePath)
             do {
                 try Task.checkCancellation()
+                if !canPersistChanges, unsavedWallpaperUndo == entry {
+                    guard systemAssignment(for: screen, displayID: entry.replacement.displayID,
+                                           displayName: entry.replacement.displayName) == entry.replacement else {
+                        showStatus("The desktop has changed since this wallpaper was applied. Undo was stopped.", isError: true)
+                        return
+                    }
+                } else {
+                    try requireWritableWallpaperState()
+                }
                 let result = try wallpaperService.setWallpaper(imageURL: url, on: try availableScreen(matching: screen), scaling: assignment.scaling)
                 _ = state.popHistory(); state.setAssignment(assignment); state.selectedDisplayID = assignment.displayID; state.scalingMode = assignment.scaling
-                let saved = stateStore.save(state)
+                unsavedWallpaperUndo = nil
+                let saved = saveState()
                 refreshDisplays(); scalingPopUp.selectItem(at: ScalingMode.allCases.firstIndex(of: assignment.scaling) ?? 0)
                 stageView.scaling = assignment.scaling
                 updateCropProofing()
-                showStatus(String(format: "Restored %@ in %.1f ms.", url.lastPathComponent, result.elapsedTime * 1_000), isError: false)
+                if saved {
+                    showStatus(String(format: "Restored %@ in %.1f ms.", url.lastPathComponent, result.elapsedTime * 1_000), isError: false)
+                } else {
+                    showStatus("Wallpaper restored. The history change could not be saved.", isError: true)
+                }
                 refreshUndoAvailability()
                 if saved { await cleanupRollbackFiles() }
             } catch { presentError(title: "Could Not Restore Wallpaper", message: error.localizedDescription) }
@@ -3535,6 +3580,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private var canUndoWallpaper: Bool {
         guard let entry = state.history.last, entry == validatedUndoEntry,
+              canPersistChanges || unsavedWallpaperUndo == entry,
               screens.contains(where: { identifier(for: $0) == entry.previous.displayID }) else { return false }
         return FileManager.default.isReadableFile(atPath: entry.rollbackPath ?? entry.previous.imagePath)
     }
@@ -3557,13 +3603,14 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         guard state.history.last == entry else { return }
         validatedUndoEntry = nil
         state.history[state.history.count - 1].undoUnavailableReason = entry.undoUnavailableReason ?? .restoreFileUnavailable
-        stateStore.save(state)
+        saveState()
         logger.notice("Undo unavailable for \(entry.rollbackPath ?? entry.previous.imagePath, privacy: .public)")
         updateControlAvailability()
     }
 
     private func cleanupRollbackFiles() async {
-        await historyStore.cleanup(protectedPaths: currentProtectedPaths())
+        guard canPersistChanges else { return }
+        await historyStore.cleanup(protectedPaths: currentProtectedPaths(), stateStore: stateStore)
     }
 
     private func currentProtectedPaths() -> Set<String> {
@@ -3573,16 +3620,82 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         return protected
     }
 
+    // MARK: - Persistence
+
+    private var canPersistChanges: Bool {
+        persistenceWarning == nil && stateStore.persistenceIssue == nil
+    }
+
+    @discardableResult
+    private func saveState() -> Bool {
+        guard canPersistChanges, stateStore.save(state) else {
+            recordPersistenceFailure()
+            return false
+        }
+        if stateStore.requiresRecovery { recordPersistenceFailure() }
+        return true
+    }
+
+    private func requireWritableWallpaperState() throws {
+        guard canPersistChanges else {
+            recordPersistenceFailure()
+            throw CocoaError(.fileWriteUnknown, userInfo: [
+                NSLocalizedDescriptionKey: "Wallpier couldn’t save its changes. Use Retry Save before changing the wallpaper."
+            ])
+        }
+        do {
+            try stateStore.verifyWritable()
+        } catch {
+            recordPersistenceFailure()
+            throw error
+        }
+    }
+
+    private func recordPersistenceFailure() {
+        let needsRecovery = stateStore.requiresRecovery
+        let warning = needsRecovery
+            ? "Saving and rotation are paused. Reopen Wallpier to review recovery."
+            : "Changes aren’t saved. Automatic rotation is paused."
+        guard persistenceWarning != warning else { return }
+        persistenceWarning = warning
+        rotationTimer?.invalidate()
+        rotationTimer = nil
+        retryStateSaveButton.isHidden = needsRecovery
+        updateControlAvailability()
+        showStatus("", isError: true)
+    }
+
+    @objc func retryStateSave(_ sender: Any?) {
+        guard persistenceWarning != nil, !stateStore.requiresRecovery, downloadTask == nil, rotationTask == nil else { return }
+        guard stateStore.save(state) else {
+            recordPersistenceFailure()
+            showStatus("Couldn’t save. If the files changed, reopen Wallpier to review recovery.", isError: true,
+                       offersUndo: unsavedWallpaperUndo != nil)
+            return
+        }
+        unsavedWallpaperUndo = nil
+        if stateStore.requiresRecovery {
+            recordPersistenceFailure()
+            showStatus("Changes saved.", isError: false)
+            return
+        }
+        persistenceWarning = nil
+        retryStateSaveButton.isHidden = true
+        configureRotationTimer()
+        updateControlAvailability()
+        showStatus("Changes saved.", isError: false)
+    }
+
     // MARK: - Displays and scaling
 
     @objc func displaySelectionChanged() {
         guard let screen = selectedScreen else { return }
-        state.selectedDisplayID = identifier(for: screen); updateDisplayMinimum(); stateStore.save(state)
+        state.selectedDisplayID = identifier(for: screen); updateDisplayMinimum(); saveState()
         invalidateSearch()
         updateStageDisplay(screen)
     }
     @objc func scalingSelectionChanged() {
-        state.scalingMode = selectedScalingMode; stateStore.save(state)
+        state.scalingMode = selectedScalingMode; saveState()
         stageView.scaling = selectedScalingMode
         updateCropProofing()
         updateControlAvailability()
@@ -3697,7 +3810,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             stageView.reportedDesktopFillColor = nil
             updateStageMatGuidance()
         }
-        stateStore.save(state); updateControlAvailability(); updatePendingSearch()
+        saveState(); updateControlAvailability(); updatePendingSearch()
     }
 
     private func updateStageDisplay(_ screen: NSScreen) {
@@ -3964,7 +4077,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let canMutate = downloadTask == nil && rotationTask == nil
         let hasSelection = selectedItem != nil
         let blocked = selectedReference?.blocksUse == true
-        setWallpaperButton.isEnabled = hasSelection && selectedScreen != nil && canMutate && !blocked
+        setWallpaperButton.isEnabled = hasSelection && selectedScreen != nil && canMutate && !blocked && canPersistChanges
+        retryStateSaveButton.isEnabled = canMutate
         setWallpaperButton.toolTip = selectedReference?.useRestriction?.errorDescription
         reviewSourceButton.isHidden = !(selectedReference.map { $0.provider == .openverse && $0.blocksUse } ?? false)
         reviewSourceButton.toolTip = selectedReference?.useRestriction?.errorDescription
@@ -4033,7 +4147,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// Informational messages fade after a few seconds; errors and in-progress work stay.
     private func showStatus(_ text: String, isError: Bool, offersUndo: Bool = false, action: ExportStatusAction? = nil) {
         statusClearTask?.cancel()
-        if !isError, !text.isEmpty {
+        let status = persistenceWarning.map { text.isEmpty ? $0 : "\(text) \($0)" } ?? text
+        let presentingError = isError || persistenceWarning != nil
+        if !presentingError, !text.isEmpty {
             statusClearTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
                 guard let self, !Task.isCancelled, statusLabel.stringValue == text, downloadTask == nil, rotationTask == nil, exportTask == nil else { return }
@@ -4053,12 +4169,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             exportStatusButton.setAccessibilityLabel("Show \((exportCollisionURL ?? lastExportURL)?.lastPathComponent ?? "copy") in Finder")
         case nil: break
         }
-        statusLabel.stringValue = text
-        statusLabel.textColor = isError ? Theme.statusError : .secondaryText
-        statusLabel.toolTip = text
-        statusLabel.isHidden = text.isEmpty
-        statusLabel.setAccessibilityLabel(text)
-        if !text.isEmpty { NSAccessibility.post(element: statusLabel, notification: .announcementRequested, userInfo: [.announcement: text]) }
+        statusLabel.stringValue = status
+        statusLabel.textColor = presentingError ? Theme.statusError : .secondaryText
+        statusLabel.toolTip = status
+        statusLabel.isHidden = status.isEmpty
+        statusLabel.setAccessibilityLabel(status)
+        if !status.isEmpty { NSAccessibility.post(element: statusLabel, notification: .announcementRequested, userInfo: [.announcement: status]) }
     }
     private func presentError(title: String, message: String) {
         showStatus("\(title): \(message)", isError: true)
@@ -4331,7 +4447,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case #selector(closeCreator(_:)): return creatorLevel != nil
         case #selector(makeThumbnailsLarger(_:)): return thumbnailSizeIndex < GalleryLayout.thumbnailWidths.count - 1
         case #selector(makeThumbnailsSmaller(_:)): return thumbnailSizeIndex > 0
-        case #selector(setWallpaper(_:)): return selectedItem != nil && selectedScreen != nil && canMutate && selectedReference?.blocksUse != true
+        case #selector(setWallpaper(_:)): return selectedItem != nil && selectedScreen != nil && canMutate && canPersistChanges && selectedReference?.blocksUse != true
         case #selector(previousWallpaper(_:)): return canNavigate(-1)
         case #selector(nextWallpaper(_:)): return canNavigate(1)
         case #selector(undoWallpaperChange(_:)): return canUndoWallpaper && canMutate
