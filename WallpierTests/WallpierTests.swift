@@ -513,6 +513,30 @@ final class WallpierTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: store.previousURL), legacy)
     }
 
+    func testStateRecoveryCleanupChecksAndDeletionHoldOneWriterLock() throws {
+        let directory = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = WallpaperStateStore(stateURL: directory.appendingPathComponent("state.json"))
+        var initial = WallpaperState()
+        initial.setAssignment(DisplayAssignment(displayID: "1", displayName: "Fixture", imagePath: "/retained", scaling: .fit))
+        XCTAssertTrue(store.save(initial))
+        let competing = WallpaperStateStore(stateURL: store.stateURL)
+        var changed = try competing.loadForLaunch()
+        changed.folderPath = "/new"
+        let receipt = store.withCleanupAuthorization { paths -> Int in
+            XCTAssertTrue(paths.contains("/retained"))
+            XCTAssertFalse(competing.save(changed), "Another instance must not commit between authorization and unlink")
+            return 7
+        }
+        XCTAssertEqual(receipt, 7)
+        XCTAssertTrue(competing.save(changed), "The writer lock is released after the synchronous operation")
+        let stale = store.withCleanupAuthorization { _ -> Bool in
+            XCTFail("A stale store cannot enter the deletion closure")
+            return true
+        }
+        XCTAssertTrue(stale == nil)
+    }
+
     @MainActor
     func testControllerUsesTheValidatedStateWithoutReopeningTheFile() throws {
         let folder = try historyTestFolder()

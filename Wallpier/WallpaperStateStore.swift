@@ -105,6 +105,10 @@ final class WallpaperStateStore {
         lock.lock()
         defer { lock.unlock() }
         _ = refreshArchiveProtection()
+        return protectedPaths()
+    }
+
+    private func protectedPaths() -> Set<String> {
         var paths = primaryPaths.union(previousPaths).union(migrationPaths).union(stagedPaths)
         for archive in archives.values { if let retained = archive.paths { paths.formUnion(retained) } }
         return paths
@@ -130,12 +134,20 @@ final class WallpaperStateStore {
         catch { lastSaveIssue = error.localizedDescription; throw error }
     }
 
-    var allowsCleanup: Bool {
+    var allowsCleanup: Bool { withCleanupAuthorization { _ in true } ?? false }
+
+    /// Call from the actor performing retention, after any suspension. The callback is synchronous
+    /// and must not reenter this store. A nil result means the files must be retained.
+    func withCleanupAuthorization<T>(_ delete: (Set<String>) throws -> T) rethrows -> T? {
         lock.lock()
         defer { lock.unlock() }
-        guard expected != nil, loadIssue == nil, lastSaveIssue == nil else { return false }
-        do { return try withWriterLock { try verify(readFiles()); return refreshArchiveProtection() } }
-        catch { lastSaveIssue = error.localizedDescription; return false }
+        guard expected != nil, loadIssue == nil, lastSaveIssue == nil,
+              let fd = try? acquireWriterLock() else { return nil }
+        defer { close(fd) }
+        do { try verify(readFiles()) }
+        catch { lastSaveIssue = error.localizedDescription; return nil }
+        guard refreshArchiveProtection() else { return nil }
+        return try delete(protectedPaths())
     }
 
     private func verify(_ files: Files) throws {
@@ -419,12 +431,20 @@ final class WallpaperStateStore {
         }
     }
 
-    private func withWriterLock<T>(_ operation: () throws -> T) throws -> T {
+    private func acquireWriterLock() throws -> Int32 {
         try fileManager.createDirectory(at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let fd = try openFile(stateURL.appendingPathExtension("lock"), flags: O_RDWR | O_CREAT)
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            let error = posixError()
+            close(fd)
+            throw error
+        }
+        return fd
+    }
+
+    private func withWriterLock<T>(_ operation: () throws -> T) throws -> T {
+        let fd = try acquireWriterLock()
         defer { close(fd) }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw posixError() }
-        defer { flock(fd, LOCK_UN) }
         return try operation()
     }
 
