@@ -494,7 +494,7 @@ final class SourceNavigatorPopoverController: NSViewController, NSTableViewDataS
 
         let shortcutHint = NSTextField(labelWithString: "⌘K")
         shortcutHint.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        shortcutHint.textColor = Theme.inkTertiary
+        shortcutHint.textColor = Theme.sidebarHeading
         shortcutHint.setAccessibilityElement(false)
 
         let headerSpacer = NSView()
@@ -580,7 +580,7 @@ final class SourceNavigatorPopoverController: NSViewController, NSTableViewDataS
         bottomSeparator.translatesAutoresizingMaskIntoConstraints = false
 
         footerLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        footerLabel.textColor = Theme.inkSecondary
+        footerLabel.textColor = Theme.sidebarHeading
         footerLabel.lineBreakMode = .byTruncatingTail
         footerLabel.allowsExpansionToolTips = true
         footerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -749,6 +749,16 @@ final class SourceNavigatorPopoverController: NSViewController, NSTableViewDataS
         return rows[row].entry == nil ? 24 : 30
     }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let id = NSUserInterfaceItemIdentifier("SourceNavigatorRowView")
+        if let rowView = tableView.makeView(withIdentifier: id, owner: nil) as? SourceNavigatorRowView {
+            return rowView
+        }
+        let rowView = SourceNavigatorRowView()
+        rowView.identifier = id
+        return rowView
+    }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard rows.indices.contains(row) else { return nil }
         switch rows[row] {
@@ -772,6 +782,43 @@ final class SourceNavigatorPopoverController: NSViewController, NSTableViewDataS
     }
 }
 
+private final class SourceNavigatorRowView: NSTableRowView {
+    override func drawSelection(in dirtyRect: NSRect) {
+        guard selectionHighlightStyle != .none else { return }
+
+        let match = effectiveAppearance.bestMatch(from: [
+            .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua
+        ])
+        let isDark = match == .darkAqua || match == .accessibilityHighContrastDarkAqua
+        guard !isEmphasized, isDark else {
+            super.drawSelection(in: dirtyRect)
+            return
+        }
+
+        let pillRect = bounds.insetBy(dx: 6, dy: 1)
+        guard pillRect.width > 0, pillRect.height > 0 else { return }
+
+        // While the search field keeps keyboard focus, AppKit draws an unemphasized selection
+        // that blends into the translucent dark popover. Use a warm-ink tint and clear edge,
+        // strengthened under Increase Contrast.
+        let isHighContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            || match == .accessibilityHighContrastDarkAqua
+
+        let path = NSBezierPath(roundedRect: pillRect, xRadius: Theme.cornerRadius, yRadius: Theme.cornerRadius)
+        Theme.inkPrimary.withAlphaComponent(isHighContrast ? 0.20 : 0.12).setFill()
+        path.fill()
+
+        let strokeWidth: CGFloat = isHighContrast ? 1.5 : 1
+        let borderInset = strokeWidth / 2
+        let borderRect = pillRect.insetBy(dx: borderInset, dy: borderInset)
+        let borderRadius = max(0, Theme.cornerRadius - borderInset)
+        let borderPath = NSBezierPath(roundedRect: borderRect, xRadius: borderRadius, yRadius: borderRadius)
+        borderPath.lineWidth = strokeWidth
+        Theme.inkPrimary.withAlphaComponent(isHighContrast ? 0.72 : 0.30).setStroke()
+        borderPath.stroke()
+    }
+}
+
 private final class SourceNavigatorGroupCell: NSTableCellView {
     private let heading = NSTextField(labelWithString: "")
 
@@ -779,7 +826,7 @@ private final class SourceNavigatorGroupCell: NSTableCellView {
         super.init(frame: .zero)
         self.identifier = identifier
         heading.font = .systemFont(ofSize: 11, weight: .semibold)
-        heading.textColor = Theme.inkSecondary
+        heading.textColor = Theme.sidebarHeading
         heading.lineBreakMode = .byTruncatingTail
         heading.setAccessibilityElement(false)
         heading.translatesAutoresizingMaskIntoConstraints = false
@@ -829,7 +876,7 @@ private final class SourceNavigatorRowCell: NSTableCellView {
         rotationBadge.setContentHuggingPriority(.required, for: .horizontal)
 
         detailLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        detailLabel.textColor = Theme.inkSecondary
+        detailLabel.textColor = Theme.sidebarHeading
         detailLabel.lineBreakMode = .byTruncatingTail
         detailLabel.setContentHuggingPriority(.required, for: .horizontal)
         detailLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
@@ -871,7 +918,7 @@ private final class SourceNavigatorRowCell: NSTableCellView {
         let emphasized = backgroundStyle == .emphasized
         iconView.contentTintColor = emphasized ? .alternateSelectedControlTextColor : (isActiveEntry ? Theme.accentText : Theme.inkSecondary)
         titleLabel.textColor = emphasized ? .alternateSelectedControlTextColor : Theme.inkPrimary
-        detailLabel.textColor = emphasized ? .alternateSelectedControlTextColor : Theme.inkSecondary
+        detailLabel.textColor = emphasized ? .alternateSelectedControlTextColor : Theme.sidebarHeading
         rotationBadge.contentTintColor = emphasized ? .alternateSelectedControlTextColor : Theme.accentText
         activeBadge.contentTintColor = emphasized ? .alternateSelectedControlTextColor : Theme.accentText
     }
