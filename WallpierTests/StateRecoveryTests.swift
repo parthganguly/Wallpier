@@ -116,7 +116,11 @@ extension WallpierTests {
             let coordinator = StateRecoveryCoordinator(present: { alert in
                 stage += 1
                 if stage == 1 { return self.response(1) }
-                if stage == 2 { XCTAssertNoThrow(try self.write(replacement, store.stateURL)); return .alertSecondButtonReturn }
+                if stage == 2 {
+                    do { try self.write(replacement, store.stateURL) }
+                    catch { XCTFail("Could not write external fixture: \(error)"); return .alertFirstButtonReturn }
+                    return .alertSecondButtonReturn
+                }
                 XCTAssertEqual(alert.messageText, "Wallpier couldn’t complete recovery")
                 XCTAssertEqual(alert.buttons.map(\.title), ["Quit Wallpier", "Show Saved Files and Quit"])
                 return .alertFirstButtonReturn

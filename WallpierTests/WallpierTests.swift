@@ -252,7 +252,7 @@ final class WallpierTests: XCTestCase {
         try FileManager.default.removeItem(at: store.migrationURL)
         _ = try store.loadForLaunch()
 
-        let fd = open(url.appendingPathExtension("lock").path, O_RDWR | O_CREAT, 0o600)
+        let fd = Darwin.open(url.appendingPathExtension("lock").path, O_RDWR | O_CREAT, 0o600)
         XCTAssertTrue(fd >= 0)
         guard fd >= 0 else { return }
         defer { close(fd) }
@@ -1254,7 +1254,7 @@ private final class SetAuditHarness {
     let y = SetAuditScreen(202)
 
     init(root: URL, references: [WallpaperReference], historyLimit: Int64 = WallpaperHistoryStore.maximumSizeBytes,
-         writePrimary: @escaping (Data, URL) throws -> Void) {
+         writePrimary: @escaping (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }) {
         self.root = root
         incoming = root.appendingPathComponent("incoming.png")
         prior = root.appendingPathComponent("prior.png")
