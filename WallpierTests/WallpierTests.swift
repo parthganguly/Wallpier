@@ -836,6 +836,52 @@ extension WallpierTests {
     // apply bar, which must keep Display, Scaling and Set visible in both gallery and preview.
 
     @MainActor
+    func testGallerySaveButtonUpdatesItsActionAndAccessibilityWhenReused() throws {
+        let item = WallpaperCollectionViewItem()
+        let button = item.downloadButton
+        item.isSelected = true
+        var pressed = ""
+
+        func show(_ identity: String, available: Bool = true, busy: Bool = false, help: String = "Save this file") {
+            item.configureDownload(available: available, busy: busy, label: "Save copy", toolTip: "Save…", help: help) {
+                pressed = identity
+            }
+        }
+
+        show("first")
+        XCTAssertFalse(button.isHidden)
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertNotNil(button.image)
+        XCTAssertEqual(button.toolTip, "Save…")
+        XCTAssertEqual(button.accessibilityLabel(), "Save copy")
+        XCTAssertEqual(button.accessibilityHelp(), "Save this file")
+
+        // Reused cells can have identical button wording and a different action target.
+        show("second")
+        let action = try XCTUnwrap(button.action)
+        XCTAssertTrue(button.sendAction(action, to: button.target))
+        XCTAssertEqual(pressed, "second")
+
+        item.isSelected = false
+        XCTAssertTrue(button.isHidden)
+        show("second", busy: true)
+        XCTAssertFalse(button.isHidden)
+        XCTAssertNil(button.image)
+        XCTAssertEqual(button.toolTip, "Cancel Download")
+        XCTAssertEqual(button.accessibilityLabel(), "Cancel download")
+
+        show("third", available: false, help: "No downloadable image")
+        item.isSelected = true
+        XCTAssertFalse(button.isHidden)
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertNotNil(button.image)
+        XCTAssertEqual(button.alphaValue, 0.45, accuracy: 0.001)
+        XCTAssertEqual(button.toolTip, "Save…")
+        XCTAssertEqual(button.accessibilityLabel(), "Save copy")
+        XCTAssertEqual(button.accessibilityHelp(), "No downloadable image")
+    }
+
+    @MainActor
     func testThumbnailCellFillsWithAnyAspectAndRingsSelection() {
         let item = WallpaperCollectionViewItem()
         let cellSize = GalleryLayout.itemSize(availableWidth: 240, targetWidth: 240, spacing: 8)

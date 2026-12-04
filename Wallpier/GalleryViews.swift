@@ -398,10 +398,11 @@ final class DownloadPillButton: NSButton {
     private var tracking: NSTrackingArea?
     private(set) var isHovered = false
     /// What the button does while idle, for the tooltip and VoiceOver; the busy state always says Cancel Download.
-    var idleLabel = "Download original" { didSet { refresh() } }
-    var idleToolTip = "Download Original… (⇧⌘S)" { didSet { refresh() } }
-    var idleHelp = "Saves the full-resolution original to a folder you choose." { didSet { refresh() } }
-    var isBusy = false { didSet { if isBusy != oldValue { refresh() } } }
+    private var idleLabel = "Download original"
+    private var idleToolTip = "Download Original… (⇧⌘S)"
+    private var idleHelp = "Saves the full-resolution original to a folder you choose."
+    private(set) var isBusy = false
+    private var renderedIncreasedContrast = false
     override var isHighlighted: Bool { didSet { refresh() } }
     override var isEnabled: Bool { didSet { alphaValue = isEnabled ? 1 : 0.45 } }
     override var intrinsicContentSize: NSSize { NSSize(width: Self.diameter, height: Self.diameter) }
@@ -447,9 +448,20 @@ final class DownloadPillButton: NSButton {
         refresh()
     }
 
+    func configure(label: String, toolTip: String, help: String, busy: Bool) {
+        guard label != idleLabel || toolTip != idleToolTip || help != idleHelp || busy != isBusy ||
+                renderedIncreasedContrast != NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast else { return }
+        idleLabel = label
+        idleToolTip = toolTip
+        idleHelp = help
+        isBusy = busy
+        refresh()
+    }
+
     /// Shown at once, never faded: the pointer, selection or a running save decides, not a timer.
-    func refresh() {
+    private func refresh() {
         let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        renderedIncreasedContrast = contrast
         let alpha: CGFloat = isHighlighted ? 0.94 : isHovered ? 0.86 : contrast ? 0.90 : 0.72
         CATransaction.begin(); CATransaction.setDisableActions(true)
         layer?.backgroundColor = NSColor(white: contrast ? 0.05 : 0.08, alpha: alpha).cgColor
