@@ -59,10 +59,7 @@ final class WallpaperCollectionViewItem: NSCollectionViewItem {
     var downloadButton: DownloadPillButton { cell.downloadButton }
     func configureDownload(available: Bool, busy: Bool, label: String, toolTip: String, help: String, action: (() -> Void)?) {
         cell.onDownload = action
-        cell.downloadButton.idleLabel = label
-        cell.downloadButton.idleToolTip = toolTip
-        cell.downloadButton.idleHelp = help
-        cell.downloadButton.isBusy = busy
+        cell.downloadButton.configure(label: label, toolTip: toolTip, help: help, busy: busy)
         cell.downloadButton.isEnabled = available
         cell.updateDownloadVisibility()
     }

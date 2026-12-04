@@ -2439,11 +2439,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         downloadButton.setAccessibilityHelp(busy ? nil : reason ?? wording.help)
         stageDownloadButton.isHidden = item == nil || stageView.image == nil
         stageDownloadButton.isEnabled = enabled
-        stageDownloadButton.idleLabel = wording.label
-        stageDownloadButton.idleToolTip = idle
-        stageDownloadButton.idleHelp = reason ?? wording.help
-        stageDownloadButton.isBusy = busy
-        stageDownloadButton.refresh()
+        stageDownloadButton.configure(label: wording.label, toolTip: idle, help: reason ?? wording.help, busy: busy)
         let items = currentItems
         for case let cell as WallpaperCollectionViewItem in collectionView.visibleItems() {
             guard let path = collectionView.indexPath(for: cell), items.indices.contains(path.item) else { continue }
