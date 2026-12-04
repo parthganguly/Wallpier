@@ -2745,6 +2745,19 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             if isViewerVisible, selectedItem?.identifier == ref.identityKey, stageFidelity == .none { stageView.placeholder = .unavailable }
             return
         }
+        if !remoteThumbnailProvider.canLoad(url) {
+            // This Mac cannot decode the publisher's preview. Explicit Set and Save can still use the original.
+            guard isViewerVisible, selectedItem?.identifier == ref.identityKey, stageFidelity == .none else { return }
+            stageView.placeholder = .unavailable
+            previewNoticeIcon.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
+            previewNoticeLabel.stringValue = "Preview unavailable on this Mac."
+            let help = "This Mac cannot decode the publisher’s WebP preview. The verified original JPEG or PNG remains available for Set Wallpaper and saving a copy."
+            approximatePreviewNotice.toolTip = help
+            approximatePreviewNotice.setAccessibilityLabel(previewNoticeLabel.stringValue)
+            approximatePreviewNotice.setAccessibilityHelp(help)
+            approximatePreviewNotice.isHidden = false
+            return
+        }
         remoteThumbnailProvider.requestThumbnail(for: url, maximumPixelSize: 1000) { [weak self] image in
             guard let self else { return }
             guard let image else {

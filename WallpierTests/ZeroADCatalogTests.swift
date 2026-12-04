@@ -185,6 +185,27 @@ extension WallpierTests {
         XCTAssertFalse(adapter.allowsPage(try url(Self.zeroADGallery), id: "unlisted"))
     }
 
+    func testUnsupportedZeroADDecoderSkipsPinnedPreviewsWithoutSubstitutingOriginals() throws {
+        let unsupported = RemoteThumbnailProvider(memoryOnly: true, decodesWebP: false)
+        let normal = RemoteThumbnailProvider(memoryOnly: true, decodesWebP: true)
+        // Every pinned preview is refused up front; completion runs synchronously with nil, so no task was ever created.
+        // An original's address is not a WebP preview, so the gate never applies to it (and the gallery never asks for one).
+        for shot in ZeroADCatalogAdapter.shots {
+            let reference = ZeroADCatalogAdapter.reference(for: shot, pins: ZeroADCatalogAdapter.verified)
+            let preview = try XCTUnwrap(reference.galleryThumbnailURL(large: false), shot.id)
+            XCTAssertEqual(preview, shot.previewURL, shot.id)
+            XCTAssertNotEqual(preview, shot.originalURL, shot.id)
+            XCTAssertFalse(unsupported.canLoad(preview), shot.id)
+            XCTAssertTrue(normal.canLoad(preview), shot.id)
+            var called = false
+            unsupported.requestThumbnail(for: preview) { image in XCTAssertNil(image); called = true }
+            XCTAssertTrue(called, "an unsupported decoder answers immediately without a network request: \(shot.id)")
+            XCTAssertTrue(unsupported.canLoad(shot.originalURL), "JPEG/PNG addresses are unaffected: \(shot.id)")
+        }
+        // Other providers' thumbnails are unaffected by the WebP gate.
+        XCTAssertTrue(unsupported.canLoad(try Self.zeroADURL("https://example.org/a.jpg")))
+    }
+
     func testZeroADWebPIsDecodedOnlyForExactPinnedPreviews() throws {
         // The scope: exactly the 68 pinned preview addresses, nothing else on the host or anywhere.
         for shot in ZeroADCatalogAdapter.shots {

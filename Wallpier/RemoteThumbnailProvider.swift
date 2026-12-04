@@ -29,9 +29,27 @@ class RemoteThumbnailProvider {
     private static let cmaPreviewPixelSize = 1000
     private var pendingCMATasks: [PendingCMATask] = []
     private var activeCMACount = 0
+    private let webPDecodeOverride: Bool?
+
+    /// Whether ImageIO on this Mac really decodes WebP: one cheap decode of a tiny embedded lossless 1×1 file, run once
+    /// on first use (static lets are lazy). No OS-version guess and no look at the type list.
+    static let systemDecodesWebP: Bool = {
+        guard let data = Data(base64Encoded: "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA=="),
+              let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) == 1,
+              CGImageSourceGetType(source) as String? == "org.webmproject.webp",
+              let image = decodeThumbnail(from: source, maximumPixelSize: 1) else { return false }
+        return image.width == 1 && image.height == 1
+    }()
+
+    /// False for a pinned 0 A.D. WebP preview this Mac cannot decode: no request is made and the caller keeps its placeholder.
+    func canLoad(_ url: URL) -> Bool {
+        guard CatalogLibrary.allowsWebPPreview(url) else { return true }
+        return webPDecodeOverride ?? Self.systemDecodesWebP
+    }
 
     /// `memoryOnly` keeps every cached thumbnail in memory (no disk cache at all), for isolated runs.
-    init(memoryOnly: Bool = false) {
+    init(memoryOnly: Bool = false, decodesWebP: Bool? = nil) {
+        webPDecodeOverride = decodesWebP
         let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .returnCacheDataElseLoad
         configuration.urlCache = URLCache(
@@ -74,6 +92,7 @@ class RemoteThumbnailProvider {
     ) {
         // A CMA address that isn't a valid media URL (including a saved one) is never requested.
         if CMAURLPolicy.isCMAHost(url), !CMAURLPolicy.isImageHostURL(url) { completion(nil); return }
+        if !canLoad(url) { completion(nil); return }
         let key = "\(url.absoluteString)#\(maximumPixelSize)" as NSString
         if let cached = cache.object(forKey: key) {
             completion(cached)
@@ -243,18 +262,17 @@ class RemoteThumbnailProvider {
                   let height = properties[kCGImagePropertyPixelHeight] as? Int,
                   (1...8192).contains(width), (1...8192).contains(height), width * height <= 20_000_000 else { return nil }
         }
+        guard let cgImage = decodeThumbnail(from: source, maximumPixelSize: maximumPixelSize) else { return nil }
+        return (NSImage(cgImage: cgImage, size: .zero), cgImage.width * cgImage.height * 4)
+    }
+
+    private static func decodeThumbnail(from source: CGImageSource, maximumPixelSize: Int) -> CGImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize,
             kCGImageSourceShouldCacheImmediately: true
         ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return nil
-        }
-        return (
-            NSImage(cgImage: cgImage, size: .zero),
-            cgImage.width * cgImage.height * 4
-        )
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }
