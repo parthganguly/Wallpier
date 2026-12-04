@@ -3060,7 +3060,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     @objc func toggleFavorite(_ sender: Any?) {
         guard let ref = selectedReference else { return }
         if let index = state.favorites.firstIndex(where: { $0.identityKey == ref.identityKey }) {
-            return setMembership(ref, in: .favorites, at: index, member: false)
+            setMembership(ref, in: .favorites, at: index, member: false)
+            return
         }
         guard !ref.isBrowseOnly else { return }
         setMembership(ref, in: .favorites, at: state.favorites.count, member: true, addition: true)
