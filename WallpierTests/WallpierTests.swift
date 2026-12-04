@@ -974,11 +974,12 @@ private final class SetAuditHarness {
     let x = SetAuditScreen(101)
     let y = SetAuditScreen(202)
 
-    init(root: URL, references: [WallpaperReference], historyLimit: Int64 = WallpaperHistoryStore.maximumSizeBytes) {
+    init(root: URL, references: [WallpaperReference], historyLimit: Int64 = WallpaperHistoryStore.maximumSizeBytes,
+         writePrimary: @escaping (Data, URL) throws -> Void) {
         self.root = root
         incoming = root.appendingPathComponent("incoming.png")
         prior = root.appendingPathComponent("prior.png")
-        store = WallpaperStateStore(stateURL: root.appendingPathComponent("state.json"))
+        store = WallpaperStateStore(stateURL: root.appendingPathComponent("state.json"), writePrimary: writePrimary)
         var state = WallpaperState()
         state.currentSource = .favorites
         state.favorites = references
@@ -1439,10 +1440,11 @@ extension WallpierTests {
     }
 
     @MainActor
-    private func setAuditHarness(historyLimit: Int64 = WallpaperHistoryStore.maximumSizeBytes) throws -> SetAuditHarness {
+    private func setAuditHarness(historyLimit: Int64 = WallpaperHistoryStore.maximumSizeBytes,
+                                 writePrimary: @escaping (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }) throws -> SetAuditHarness {
         let root = try historyTestFolder()
         let harness = SetAuditHarness(root: root, references: [remoteReference(id: "aaaaaa"), remoteReference(id: "bbbbbb")],
-                                      historyLimit: historyLimit)
+                                      historyLimit: historyLimit, writePrimary: writePrimary)
         try writeTestImage(to: harness.incoming)
         try writeTestImage(to: harness.prior, width: 3)
         addTeardownBlock {
@@ -1601,6 +1603,67 @@ extension WallpierTests {
         XCTAssertTrue(h.store.load().history.isEmpty)
         XCTAssertEqual(h.store.load().assignment(for: "101")?.imagePath, entry.rollbackPath)
         XCTAssertTrue(h.controller.statusLabel.stringValue.hasPrefix("Restored "))
+    }
+
+    @MainActor
+    func testWallpaperRemainsUndoableWhenItsHistoryCannotBeSaved() async throws {
+        var failWrites = false
+        let h = try setAuditHarness { data, url in
+            if failWrites { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: .atomic)
+        }
+        h.controller.scalingPopUp.selectItem(at: try XCTUnwrap(ScalingMode.allCases.firstIndex(of: .center)))
+        var beforeApply: Data?
+        h.desktop.afterApply = {
+            beforeApply = try? Data(contentsOf: h.store.stateURL)
+            failWrites = true
+        }
+        h.controller.setWallpaper(nil)
+        await fulfillment(of: [h.network.downloadGate.started], timeout: 2)
+        h.network.downloadGate.release(.success(h.incoming))
+        try await finishAuditTask(h.controller.downloadTask)
+        h.desktop.afterApply = nil
+
+        XCTAssertEqual(h.desktop.calls.count, 1)
+        XCTAssertEqual(h.controller.state.history.count, 1)
+        XCTAssertEqual(try Data(contentsOf: h.store.stateURL), try XCTUnwrap(beforeApply))
+        XCTAssertTrue(h.controller.statusLabel.stringValue.contains("Wallpaper applied"))
+        XCTAssertTrue(h.controller.statusLabel.stringValue.contains("Changes aren’t saved"))
+        h.controller.rotateWallpaper()
+        XCTAssertNil(h.controller.rotationTask)
+
+        h.controller.undoWallpaperChange(nil)
+        try await finishAuditTask(h.controller.downloadTask)
+        XCTAssertEqual(h.desktop.calls.count, 2)
+        XCTAssertTrue(h.controller.state.history.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: h.store.stateURL), try XCTUnwrap(beforeApply))
+        XCTAssertTrue(h.controller.statusLabel.stringValue.contains("Wallpaper restored"))
+
+        failWrites = false
+        h.controller.retryStateSave(nil)
+        let saved = try WallpaperStateStore(stateURL: h.store.stateURL).loadForLaunch()
+        XCTAssertEqual(saved.assignment(for: "101")?.imagePath, h.desktop.calls.last?.image.path)
+        XCTAssertTrue(saved.history.isEmpty)
+        XCTAssertEqual(h.controller.statusLabel.stringValue, "Changes saved.")
+    }
+
+    @MainActor
+    func testRotationDoesNotApplyWallpaperWhenCursorCannotBeSaved() throws {
+        var failWrites = false
+        let h = try setAuditHarness { data, url in
+            if failWrites { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: .atomic)
+        }
+        failWrites = true
+        let cursor = h.controller.state.rotationCursor
+        let original = try Data(contentsOf: h.store.stateURL)
+        h.controller.rotateWallpaper()
+        XCTAssertEqual(h.controller.state.rotationCursor, cursor)
+        XCTAssertEqual(try Data(contentsOf: h.store.stateURL), original)
+        XCTAssertNil(h.controller.rotationTask)
+        XCTAssertTrue(h.desktop.calls.isEmpty)
+        XCTAssertTrue(h.network.downloads.isEmpty)
+        XCTAssertTrue(h.controller.statusLabel.stringValue.contains("Automatic rotation is paused"))
     }
 
     @MainActor
