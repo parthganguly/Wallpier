@@ -42,23 +42,23 @@ All names below are methods in `WallpierTests` and execute the production contro
 
 The first full run found a test setup omission (no selected collection in the injected initial state). Correcting that fixture made the navigation check pass; no navigation production fix was required.
 
-Pre-fix artifacts: [test log](/tmp/wallpier-inflight-prefix.log), [failure details](/tmp/wallpier-inflight-prefix-result.json). The targeted pre-fix run executed two tests: one passed, one failed with three assertions.
+Pre-fix artifacts: test log (local evidence), failure details (local evidence). The targeted pre-fix run executed two tests: one passed, one failed with three assertions.
 
 ## Changes
 
-- [MainWindowController.swift](/Users/parth/Projects/Wallpier/Wallpier/MainWindowController.swift): one shared availability helper used immediately before Set and Undo; dependency initialization before startup; limited internal control/action access and read-only task/state access for actual-controller tests.
-- [WallpaperService.swift](/Users/parth/Projects/Wallpier/Wallpier/WallpaperService.swift): remove `final` so the test boundary can override both desktop reads and writes. Live API implementation unchanged.
-- [RemoteThumbnailProvider.swift](/Users/parth/Projects/Wallpier/Wallpier/RemoteThumbnailProvider.swift): remove `final` to inject captured preview callbacks without networking. Live thumbnail implementation unchanged.
-- [WallpierTests.swift](/Users/parth/Projects/Wallpier/WallpierTests/WallpierTests.swift): ten focused tests, generated fixtures, synthetic screens, recording wallpaper boundary and explicitly released async dependencies. No parallel Set implementation or added dependency.
+- [MainWindowController.swift](Wallpier/MainWindowController.swift): one shared availability helper used immediately before Set and Undo; dependency initialization before startup; limited internal control/action access and read-only task/state access for actual-controller tests.
+- [WallpaperService.swift](Wallpier/WallpaperService.swift): remove `final` so the test boundary can override both desktop reads and writes. Live API implementation unchanged.
+- [RemoteThumbnailProvider.swift](Wallpier/RemoteThumbnailProvider.swift): remove `final` to inject captured preview callbacks without networking. Live thumbnail implementation unchanged.
+- [WallpierTests.swift](WallpierTests/WallpierTests.swift): ten focused tests, generated fixtures, synthetic screens, recording wallpaper boundary and explicitly released async dependencies. No parallel Set implementation or added dependency.
 - This report: baseline, execution trace, reproducer and verification evidence.
 
 ## Verification
 
-**41/41 focused tests passed** (31 existing + 10 new), zero failures and zero compiler warnings. [Log](/tmp/wallpier-inflight-tests.log), [result metrics](/tmp/wallpier-inflight-final-result.json), [xcresult](/tmp/wallpier-inflight-audit-dd/Logs/Test/Test-Wallpier-2026.09.05_19-20-00-+0530.xcresult).
+**41/41 focused tests passed** (31 existing + 10 new), zero failures and zero compiler warnings. Log (local evidence), result metrics (local evidence), xcresult (local evidence).
 
-Clean Debug build: **PASS**. [Log](/tmp/wallpier-inflight-debug-build.log).
+Clean Debug build: **PASS**. Log (local evidence).
 
-Universal build: **PASS**, `lipo -archs` confirms `x86_64 arm64`. [Log](/tmp/wallpier-inflight-universal-build.log). Both builds have zero compiler warnings. Xcode 15.2 (15C500b); deployment target remains macOS 12.0. `git diff --check` passed; final changes are confined to the four files above and this report.
+Universal build: **PASS**, `lipo -archs` confirms `x86_64 arm64`. Log (local evidence). Both builds have zero compiler warnings. Xcode 15.2 (15C500b); deployment target remains macOS 12.0. `git diff --check` passed; final changes are confined to the four files above and this report.
 
 Exact final commands:
 

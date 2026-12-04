@@ -1,54 +1,44 @@
 # Wallpier
 
-Wallpier is a native macOS wallpaper browser built with Swift and AppKit. Browse a local image folder or discover wallpapers through Wallhaven, organize favorites and collections, preview images on a desktop-shaped canvas, and set or rotate wallpapers with Undo history.
+Wallpier is a native macOS wallpaper browser and setter built with Swift and AppKit. Browse local files and artwork sources in Print Room, save selections to favorites or collections, preview the composition for a display, and set or rotate wallpapers with Undo.
 
-## Development status
+## What you can do
 
-This is an open-source development project, not a production-ready release. `main` contains the accepted Batch 3 source baseline and public project documentation. The draft `codex/opus/rc1-import` branch adds visual polish, improved previews and Fit defaults, remote-wallpaper retention groundwork, the app icon, packaging metadata, and repository CI.
+- Browse local images, search artwork sources, explore an artist’s works, or jump to a source or collection with Command-K. Some catalogues provide official links for browsing.
+- Preview the selected display’s shape with Fit, Fill or Center. Crop proofing uses a verified original when available.
+- Apply a wallpaper per display, rotate from a local folder or collection, and undo supported changes. Eligible downloaded originals are retained while needed for active wallpaper or history.
+- Export eligible original images and, optionally, save a companion file with portable credit.
 
-The RC1 import has two known release blockers tracked in [GitHub Issues](https://github.com/parthganguly/Wallpier/issues):
+## Requirements
 
-- **P1:** failed durable retention can still allow manual Set or rotation to use a purgeable cache file.
-- **P2:** the existing ad-hoc Release package contains a debugging entitlement and LLVM coverage instrumentation.
-
-The import requires independent review at an exact commit SHA before acceptance. No downloadable public release, Developer ID signing, or notarization is provided.
-
-## Features
-
-- Local wallpaper browsing and Wallhaven discovery with provider-native search filters.
-- Favorites and named collections without downloading every remote original.
-- Gallery selection, an inspector, and desktop composition previews.
-- Per-display wallpaper application, timed rotation, and Undo history.
-- Native macOS menus, keyboard interaction, and window behavior.
-
-The RC1 branch improves preview navigation and full-image composition, makes Fit the default for new state, and starts retaining active remote originals outside purgeable caches. The P1 failure path remains unresolved. Preview rendering is an approximation; physical desktop behavior needs its own acceptance checks.
-
-## Requirements and compatibility
-
-The project targets **macOS 12.0 or later** and Swift 5 language mode. The existing local validation baseline is an **Intel Mac running macOS Ventura 13.7.8 with Xcode 15.2**. That evidence does not establish every feature as accepted.
-
-Runtime support on **macOS 12** and **Apple Silicon** remains unverified. Building an arm64 executable, or running deterministic hosted tests, does not establish physical Apple Silicon desktop acceptance. Multi-display behavior, Spaces, sleep/wake, accessibility, and actual Fit/Fill/Center rendering require suitable physical Macs.
+The deployment target is **macOS 12 Monterey** with Swift 5 language mode. The app builds for Intel and Apple silicon. Local development evidence covers Intel macOS Ventura 13.7.8 with Xcode 15.2. The reviewed CI list contains 242 deterministic tests, including state recovery, provider rules, artwork retention and mocked wallpaper changes. It runs on Intel and Apple silicon macOS 15 with Xcode 16.4. See [CONTRIBUTING.md](CONTRIBUTING.md) for physical desktop and operating-system qualification.
 
 ## Build from source
 
-1. Clone this repository and open `Wallpier.xcodeproj` in Xcode 15.2 or a compatible newer Xcode.
-2. Select the **Wallpier** scheme and **My Mac** destination.
-3. For a local development build, select an appropriate signing configuration if Xcode requests it, then build and run.
+1. Open `Wallpier.xcodeproj` in Xcode 15.2 or a compatible newer version.
+2. Select the shared **Wallpier** scheme and **My Mac**.
+3. Build and run. Choose a local signing configuration if Xcode requests one.
 
-To compile without a signing identity:
+To compile a Debug build without a signing identity:
 
-```sh
+~~~sh
 xcodebuild -project Wallpier.xcodeproj -scheme Wallpier \
   -configuration Debug -destination 'platform=macOS' \
   CODE_SIGNING_ALLOWED=NO build
-```
+~~~
 
-To inspect the pending RC1 work, check out `codex/opus/rc1-import`. That branch includes a shared Xcode scheme, `Scripts/ci-core-tests.txt`, and a CI workflow for a reviewed deterministic subset. See [CONTRIBUTING.md](https://github.com/parthganguly/Wallpier/blob/codex/opus/rc1-import/CONTRIBUTING.md) for test scope and the SHA-bound review process. The complete interactive suite is broader than hosted CI and may require an active desktop session.
+The three offline catalogue snapshots are checked in. A normal build does not need to fetch or regenerate them. Maintainers can use `Scripts/package-test-build.sh` to produce a universal ad-hoc test archive and `Scripts/audit-release-app.sh` to inspect the extracted app. Public executable distribution has a separate Developer ID, notarization and Gatekeeper workflow.
 
-`Scripts/package-test-build.sh` on the RC1 branch produces an ad-hoc test package. Its current P2 defect blocks distribution; do not treat that package as a finished public release.
+## Recovery, upgrades and rollback
 
-## Artwork and license
+Wallpier stores settings, favorites, collections, history and retained artwork in your user Library. If its recovery copies need attention, you may be able to open a readable library with saving, wallpaper changes and rotation paused. The recovery dialog shows the choices available for those files. Restore, Repair Recovery Copies and Start Fresh require confirmation. Wallpier keeps the original bytes and offers access to saved files in Finder when a file cannot safely be replaced.
 
-Repository source and original project artwork are available under the [MIT License](LICENSE), copyright 2026 Parth Ganguly.
+If a wallpaper change succeeds and its history cannot be saved, the wallpaper stays applied. Use **Retry Save** when available. Undo for an unsaved wallpaper change may still be available in the current session. Quitting gives an eligible save one more try and asks before discarding unsaved changes. Wallpier pauses automatic rotation while saving is blocked.
 
-Wallhaven artwork belongs to its respective creators and is not relicensed by this repository. Respect each creator's rights and the service's terms when downloading or using wallpapers. Personal wallpaper files, runtime state, credentials, and local recovery evidence are excluded from the published source.
+Artwork cleanup can pause when Wallpier cannot read a set-aside recovery file. Wallpier identifies the file and folder. Back up that file and any artwork you want to keep before moving it to a safe folder. Quit Wallpier before moving files and reopen it when you are ready.
+
+Before downgrading, quit Wallpier and back up your saved state, recovery copies and retained artwork. Use a matching app and state backup to restore an older installation. Run only one Wallpier version against a library at a time. Older copies can discard newer provider and attribution fields and may delete artwork referenced only by recovery copies. Wallpier’s current writer checks apply to builds that use its locking protocol.
+
+## Code, artwork and data
+
+Wallpier’s original code and app icon are available under the [MIT License](LICENSE). The [third-party notices](THIRD_PARTY_NOTICES.md) identify the bundled catalogue snapshots and their terms. Remote artwork keeps its own attribution and licence. Wallpier shows the provider and available rights on the artwork record.

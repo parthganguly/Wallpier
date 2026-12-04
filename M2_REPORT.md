@@ -1,6 +1,6 @@
 # M2 RESULT
 
-Closure update: [M2_CLOSURE_REPORT.md](/Users/parth/Projects/Wallpier/M2_CLOSURE_REPORT.md) supersedes this historical product-pass report's Undo policy and test/build counts. The physical macOS unknowns remain explicit.
+Closure update: [M2_CLOSURE_REPORT.md](M2_CLOSURE_REPORT.md) supersedes this historical product-pass report's Undo policy and test/build counts. The physical macOS unknowns remain explicit.
 
 CONDITIONAL PASS — implemented, clean-built, universal-built, and 20 focused tests passed. The live search → preview → download → set path works. Elapsed collection rotation, assistive-technology coverage, and physical macOS behavior still need acceptance testing. No commit was made.
 
@@ -59,7 +59,7 @@ Live Wallhaven requests intermittently returned HTTP 502 during verification; su
 
 # Cache
 
-Originals: `/Users/parth/Library/Caches/Wallpier/Originals`, default internal limit 500 MiB (524,288,000 bytes). This is the original-file budget, not a whole-process/thumbnail budget.
+Originals: `~/Library/Caches/Wallpier/Originals`, default internal limit 500 MiB (524,288,000 bytes). This is the original-file budget, not a whole-process/thumbnail budget.
 
 Filenames combine sanitized provider and ID, SHA-256 of the original URL, and extension. Existing valid originals are reused. Corrupt originals recover at a new UUID-suffixed path; bytes are never overwritten at the old path. ImageIO validates with a tiny decode, not a full-resolution NSImage.
 
@@ -77,7 +77,7 @@ The existing Timer supports choosing a collection and downloading its next item 
 
 # Persistence
 
-Existing Codable JSON at `/Users/parth/Library/Application Support/Wallpier/state.json`; version 2 adds references, favorites, collections and source/filter choices. M1 JSON with missing new fields migrates while retaining local selection, rotation, display assignments and history. Existing corrupt-state fallback remains. No SQLite or package extraction.
+Existing Codable JSON at `~/Library/Application Support/Wallpier/state.json`; version 2 adds references, favorites, collections and source/filter choices. M1 JSON with missing new fields migrates while retaining local selection, rotation, display assignments and history. Existing corrupt-state fallback remains. No SQLite or package extraction.
 
 # Build
 
@@ -93,9 +93,9 @@ xcodebuild -project Wallpier.xcodeproj -scheme Wallpier -configuration Debug -de
 
 `lipo -archs` confirmed `x86_64 arm64`. No compiler warnings/errors in these final logs:
 
-- `/tmp/wallpier-m2-final-clean-build.log`
-- `/tmp/wallpier-m2-final-focused-tests.log`
-- `/tmp/wallpier-m2-final-universal-build.log`
+- a temporary QA copy
+- a temporary QA copy
+- a temporary QA copy
 
 Apple Silicon was cross-built, not runtime-tested. macOS 12 was deployment-target checked, not physically tested. The separate development-only computer-use helper reported npm audit findings during setup; it is not linked or shipped with Wallpier.
 
