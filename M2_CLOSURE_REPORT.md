@@ -8,20 +8,20 @@ The final failed history entry used the persisted `DisplayAssignment.imagePath` 
 
 Evidence and attribution:
 
-- **Previously set by Wallpier: yes.** The August 30 M0 QA record contains the command copying a user Pictures JPEG to `/tmp/wallpier_test_a.jpg`, selecting it in Wallpier, and the application's successful Set response (3.8 ms). The same log reports that path as the desktop image.
+- **Previously set by Wallpier: yes.** The August 30 M0 QA record contains the command copying a user Pictures JPEG to a temporary QA copy, selecting it in Wallpier, and the application's successful Set response (3.8 ms). The same log reports that path as the desktop image.
 - **Captured from NSWorkspace?** The path was observed as the OS desktop assignment during M0 QA. The final September 5 failing entry, however, was created from an already-populated persisted assignment, not a fresh NSWorkspace capture. The retained records do not establish the exact first transition into persisted M1/M2 state; it would be inaccurate to invent that provenance.
 - **Deleted by Wallpier?** No evidence supports that. Its deletion code was confined to downloaded temporary files and app-owned cache eviction; local Set did not delete external sources.
 - **Deleted by QA?** Not established. Reviewed QA records show creation of this fixture, successful earlier restoration, and later absence. The recorded cleanup removed a different remote cached original and an empty coverage artifact, not this JPEG. There is no retained deletion event identifying the actor. Temporary-directory cleanup is plausible, not proven.
 - **Inside Wallpier's cache?** No. `/tmp` aliases `/private/tmp` here; this was an external QA fixture, not a remote original under `Library/Caches/Wallpier/Originals`.
 - **Ordinary-user analogue?** Yes: a wallpaper in Downloads, a temporary directory, a moved/deleted folder, a disconnected volume, or an unavailable cloud file can disappear after Set. The QA origin explains this incident without making it a macOS wallpaper-API defect.
 
-Forensic records inspected: the Wallpier-specific Verdent session `df470417-e797-486d-9ff0-6ff07590ffa3` and this Codex task's retained execution log. The original copy recipe points to `/Users/parth/Pictures/illustrative walls/d6gexce-cc08696e-1abb-4429-ac86-69804c87e23e.jpg`, which still exists. That provenance is not proof that the vanished fixture's final bytes remained identical. Neither that user file nor the old `/tmp` path was modified or reapplied.
+Evidence included the project’s earlier development and execution records.
 
 # Policy chosen
 
 Before a genuine replacement, read the current wallpaper through WallpaperService, falling back to persisted assignment only when the public system read yields none.
 
-For a readable, valid external previous image, WallpaperHistoryStore makes a byte-preserving rollback snapshot under `/Users/parth/Library/Application Support/Wallpier/Rollback`. This is application-support storage rather than purgeable remote-cache storage. File work runs on its actor, off the UI actor. SHA-256 content-addressed filenames reuse identical snapshots; changed content uses a new path, and damaged existing snapshots recover at a UUID-suffixed path. Copy verification detects a source changing during the copy. Symlinks to external files are copied as target bytes, not fragile links.
+For a readable, valid external previous image, WallpaperHistoryStore makes a byte-preserving rollback snapshot under `~/Library/Application Support/Wallpier/Rollback`. This is application-support storage rather than purgeable remote-cache storage. File work runs on its actor, off the UI actor. SHA-256 content-addressed filenames reuse identical snapshots; changed content uses a new path, and damaged existing snapshots recover at a UUID-suffixed path. Copy verification detects a source changing during the copy. Symlinks to external files are copied as target bytes, not fragile links.
 
 Already-owned remote originals and rollback files are referenced directly, without another copy. Undo stores an optional restore-path override while retaining the original `previous` assignment for historical provenance. Remote-cache protection includes history paths and actual current desktop paths, not only potentially stale persisted assignments.
 
@@ -75,7 +75,7 @@ xcodebuild -project Wallpier.xcodeproj -scheme Wallpier -configuration Debug \
   -destination 'platform=macOS,arch=x86_64' -only-testing:WallpierTests test
 ```
 
-Log: `/tmp/wallpier-m2-closure-tests.log`.
+Log: a temporary QA copy.
 
 # Build
 
@@ -92,7 +92,7 @@ Universal: PASS — build succeeded; `lipo -archs` confirmed `x86_64 arm64`.
 Warnings: zero compiler warnings in final focused tests, clean Debug build, and universal build.
 Deployment target: macOS 12.0; sandbox remains disabled; native Apple frameworks only.
 
-Logs: `/tmp/wallpier-m2-closure-debug-build.log`, `/tmp/wallpier-m2-closure-universal-build.log`.
+Logs: a temporary QA copy, a temporary QA copy.
 
 # Regression audit
 
