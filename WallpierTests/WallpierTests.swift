@@ -1317,6 +1317,116 @@ private final class SetAuditHarness {
 }
 
 extension WallpierTests {
+    func testSimilarWorksReadsTechniqueOnlyFromPublishedMedium() {
+        XCTAssertEqual(SimilarWorks.Technique.inMedium("Color woodcut and drypoint on paper"), [.woodcut, .drypoint])
+        XCTAssertEqual(SimilarWorks.Technique.inMedium("wood engraving"), [.woodEngraving])
+        XCTAssertEqual(SimilarWorks.Technique.inMedium("drawing for a woodcutter"), [])
+        XCTAssertEqual(SimilarWorks.Technique.inMedium(nil), [])
+        XCTAssertEqual(SimilarWorks.makerKeys(["Paul Gauguin", "Paul Gauguin, born Paris, France 1848", "Unidentified (Mexican)"]), ["paul gauguin"])
+    }
+
+    func testSimilarWorksUsesRealCrossMuseumWoodcutsAndKeepsTheirCredits() throws {
+        let seed = try XCTUnwrap(bundledGauguinWoodcut())
+        let suggestions = try SimilarWorks.suggestions(for: seed)
+        XCTAssertEqual(suggestions, try SimilarWorks.suggestions(for: seed))
+        XCTAssertEqual(suggestions.count, 6)
+        XCTAssertEqual(suggestions.first?.reference.provider, .saam)
+        XCTAssertEqual(Set(suggestions.map { $0.reference.identityKey }).count, suggestions.count)
+        XCTAssertEqual(Set(suggestions.compactMap { $0.reference.displayCreator }).count, suggestions.count)
+        XCTAssertTrue(suggestions.allSatisfy { $0.sharedTechniques.contains(.woodcut) && $0.reference.identityKey != seed.identityKey })
+        let museum = try XCTUnwrap(SAAMCatalogAdapter.bundledCatalogue)
+        for item in suggestions where item.reference.provider == .saam {
+            let ref = item.reference
+            let record = try XCTUnwrap(museum.records.first { String($0.artworkID) == ref.wallpaperID })
+            XCTAssertEqual(ref.catalog?.credit, record.credit)
+            XCTAssertEqual(ref.uploader, record.makers.first)
+            XCTAssertTrue(SimilarWorks.makerKeys(record.makers).isDisjoint(with: SimilarWorks.makerKeys([try XCTUnwrap(seed.displayCreator)])))
+        }
+        for item in suggestions {
+            let ref = item.reference
+            print("More Like This: \(ref.displayTitle) | \(ref.displayCreator ?? "") | \(ref.sourceDisplayName) | \(item.reason) | \(ref.sourcePageURL.absoluteString)")
+        }
+    }
+
+    @MainActor
+    func testSimilarWorkSavesEligibleSuggestionToExistingCollectionOnlyOnce() throws {
+        let seed = try XCTUnwrap(bundledGauguinWoodcut())
+        let suggested = try XCTUnwrap(SimilarWorks.suggestions(for: seed).first)
+        let ref = suggested.reference
+        let harness = try setAuditHarness(references: [seed])
+        let id = try XCTUnwrap(harness.controller.state.collections.first?.id)
+        let similar = SimilarWorksViewController()
+        similar.begin(for: seed)
+        similar.show([suggested], collections: harness.controller.state.collections, thumbnails: harness.thumbnails)
+        similar.view.layoutSubtreeIfNeeded()
+        func labels(_ view: NSView) -> [String] {
+            (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(labels)
+        }
+        let text = labels(similar.view)
+        XCTAssertTrue(text.contains(ref.displayTitle))
+        XCTAssertTrue(text.contains(suggested.reason))
+        XCTAssertTrue(text.contains { $0.contains(ref.sourceDisplayName) && $0.contains(ref.displayCreator ?? "") })
+        XCTAssertTrue(text.contains("Matches printmaking techniques in museum records."))
+        XCTAssertEqual(harness.controller.addSimilarWork(ref, to: id), .added)
+        XCTAssertEqual(harness.controller.addSimilarWork(ref, to: id), .alreadyInCollection)
+        XCTAssertEqual(harness.controller.addSimilarWork(ref, to: UUID()), .unavailable)
+        var browseOnly = ref
+        browseOnly.catalog = CatalogRecord(credit: ref.catalog?.credit, browseOnly: true)
+        XCTAssertEqual(harness.controller.addSimilarWork(browseOnly, to: id), .unavailable)
+        let saved = try WallpaperStateStore(stateURL: harness.store.stateURL).loadForLaunch()
+        XCTAssertEqual(saved.collections.first?.wallpapers, [seed, ref])
+        XCTAssertEqual(saved.currentSource, .favorites)
+    }
+
+    @MainActor
+    func testSimilarWorkFailedWriteDoesNotReportSuccess() throws {
+        let seed = try XCTUnwrap(bundledGauguinWoodcut())
+        let suggestion = try XCTUnwrap(SimilarWorks.suggestions(for: seed).first)
+        var failWrites = false
+        let harness = try setAuditHarness(references: [seed]) { data, url in
+            if failWrites { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: .atomic)
+        }
+        let controller = harness.controller
+        let similar = SimilarWorksViewController()
+        similar.addToCollection = { controller.addSimilarWork($0, to: $1) }
+        similar.begin(for: seed)
+        similar.show([suggestion], collections: controller.state.collections, thumbnails: harness.thumbnails)
+        func descendants(_ view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(descendants)
+        }
+        let views = descendants(similar.view)
+        let popup = try XCTUnwrap(views.compactMap { $0 as? NSPopUpButton }.first)
+        let action = try XCTUnwrap(popup.item(at: 1))
+        let selector = try XCTUnwrap(action.action)
+        let previous = try Data(contentsOf: harness.store.stateURL)
+        failWrites = true
+        XCTAssertTrue(NSApp.sendAction(selector, to: action.target, from: action))
+        XCTAssertTrue(views.compactMap { $0 as? NSTextField }.contains {
+            $0.stringValue.hasPrefix("Couldn’t save the change.")
+        })
+        XCTAssertEqual(action.state, .off)
+        XCTAssertTrue(action.isEnabled)
+        XCTAssertFalse(controller.statusLabel.stringValue.contains("Added"))
+        XCTAssertTrue(controller.statusLabel.stringValue.contains("Changes aren’t saved"))
+        XCTAssertEqual(try Data(contentsOf: harness.store.stateURL), previous)
+
+        failWrites = false
+        controller.retryStateSave(nil)
+        XCTAssertTrue(NSApp.sendAction(selector, to: action.target, from: action))
+        XCTAssertTrue(views.compactMap { $0 as? NSTextField }.contains {
+            $0.stringValue == "Already in " + action.title + "."
+        })
+        XCTAssertFalse(action.isEnabled)
+        XCTAssertEqual(action.state, .on)
+        let reopened = try WallpaperStateStore(stateURL: harness.store.stateURL).loadForLaunch()
+        XCTAssertEqual(reopened.collections.first?.wallpapers, [seed, suggestion.reference])
+    }
+
+    private func bundledGauguinWoodcut() -> WallpaperReference? {
+        NGACatalogAdapter().corpus?.work(id: "001e9d84-491d-4026-91f8-43782c7a6ace").flatMap(NGACatalogAdapter.reference(for:))
+    }
+
     // MARK: Gallery, desktop preview, apply bar and sidebar (redesign)
     //
     // These replace the inspector-era layout tests (actions pinned below a scrolling inspector,
