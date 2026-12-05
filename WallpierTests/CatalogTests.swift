@@ -1024,7 +1024,7 @@ extension WallpierTests {
             withUnsafeBytes(of: UInt32(n).littleEndian) { Data($0) }
         }
         var strings = [Data()], records = Data()
-        for row in rows.sorted(by: { $0["i"] as! Int < $1["i"] as! Int }) {
+        for row in rows.sorted(by: { ($0["i"] as! Int) < ($1["i"] as! Int) }) {
             records.append(word(row["i"] as! Int))
             records.append(word(row["v"] as? Int ?? 0))
             for key in ["t", "d", "a", "n", "m", "y", "o", "r"] {
