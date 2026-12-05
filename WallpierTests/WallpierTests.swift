@@ -2376,7 +2376,7 @@ extension WallpierTests {
     @MainActor
     func makeCaptureController(root: URL, size: NSSize, appearance: NSAppearance.Name, network: NetworkClient = OfflineNetwork(),
                                openverse: NetworkClient = OfflineNetwork(), cma: NetworkClient = OfflineNetwork(),
-                               windowClass: NSWindow.Type = NSWindow.self, desktop: WallpaperService? = nil,
+                               catalogLibrary: CatalogLibrary = CatalogLibrary(), windowClass: NSWindow.Type = NSWindow.self, desktop: WallpaperService? = nil,
                                thumbnails: RemoteThumbnailProvider? = nil, page: RemoteSearchPage? = nil, screens: [NSScreen]? = nil,
                                defaults: UserDefaults = .standard, configure: (inout WallpaperState) -> Void) -> (MainWindowController, NSWindow) {
         let references = CaptureFixtures.references()
@@ -2401,7 +2401,7 @@ extension WallpierTests {
         let originals = root.appendingPathComponent("Originals")
         let controller = MainWindowController(window: window, wallpaperService: desktop ?? SetAuditWallpaperService(), stateStore: store,
             provider: WallhavenProvider(client: network), openverseProvider: OpenverseProvider(client: openverse),
-            cmaProvider: CMAProvider(client: cma), originalCache: RemoteWallpaperCache(rootURL: originals),
+            cmaProvider: CMAProvider(client: cma), catalogLibrary: catalogLibrary, originalCache: RemoteWallpaperCache(rootURL: originals),
             historyStore: WallpaperHistoryStore(root: root.appendingPathComponent("Rollback")),
             remoteThumbnailProvider: thumbnails ?? CaptureThumbnails(), availableScreens: { screens ?? [CaptureScreen()] }, defaults: defaults)
         let page = page ?? RemoteSearchPage(wallpapers: references, currentPage: 1, lastPage: 54, total: 1_284,
