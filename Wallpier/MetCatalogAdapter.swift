@@ -51,7 +51,14 @@ struct MetCatalogAdapter: CatalogAdapter {
 
     // MARK: Search
 
+    typealias FirstResult = @MainActor (WallpaperReference, Int?) -> Void
+
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
+        try await search(options, page: page, transport: transport, onFirstResult: nil)
+    }
+
+    func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport,
+                onFirstResult: FirstResult?) async throws -> RemoteSearchPage {
         let requested = max(1, min(page, Self.maximumPages))
         let creator = options.creator
         let text = creator?.name ?? (options.trimmedQuery.isEmpty ? Self.defaultQuery : options.trimmedQuery)
@@ -64,15 +71,31 @@ struct MetCatalogAdapter: CatalogAdapter {
         // Never trust a server to honor `limit`: at most one page of IDs, unique, positive.
         var seenIDs = Set<Int>()
         let ids = (response.objectIDs ?? []).filter { $0 > 0 && seenIDs.insert($0).inserted }.prefix(Self.pageSize)
-        let objects = try await Self.objects(Array(ids), transport: transport, revalidate: false)
-
         var wallpapers: [WallpaperReference] = []
         var hidden = 0
-        for object in objects {
-            guard let object, let reference = Self.reference(from: object) else { hidden += 1; continue }
-            if let creator, reference.catalog?.creator?.id != creator.id { hidden += 1; continue }
+        func accept(_ object: MetObject?) async throws {
+            try Task.checkCancellation()
+            guard let object, let reference = Self.reference(from: object),
+                  creator == nil || reference.catalog?.creator?.id == creator?.id else { hidden += 1; return }
             wallpapers.append(reference)
+            if wallpapers.count == 1, let onFirstResult { await onFirstResult(reference, response.total) }
         }
+
+        // Resolve at most two records at once. An eligible earlier ID can paint while its sibling
+        // is in flight, but a later response can never overtake an unverified earlier ID.
+        var remaining = ids.makeIterator()
+        while let firstID = remaining.next() {
+            try Task.checkCancellation()
+            async let first = Self.detail(firstID, transport: transport)
+            if let secondID = remaining.next() {
+                async let second = Self.detail(secondID, transport: transport)
+                try await accept(first)
+                try await accept(second)
+            } else {
+                try await accept(first)
+            }
+        }
+        try Task.checkCancellation()
         let total = max(response.total ?? wallpapers.count, 0)
         let computedLast = total == 0 ? 0 : min((total - 1) / Self.pageSize + 1, Self.maximumPages)
         let last = ids.isEmpty ? min(requested, computedLast) : computedLast
@@ -153,31 +176,11 @@ struct MetCatalogAdapter: CatalogAdapter {
 
     // MARK: Detail fetching (two-wide, small cache)
 
-    private static func objects(_ ids: [Int], transport: CatalogTransport, revalidate: Bool) async throws -> [MetObject?] {
-        var results: [MetObject?] = []
-        var index = 0
-        while index < ids.count {
-            if index + 1 < ids.count {
-                let firstID = ids[index]
-                let secondID = ids[index + 1]
-                async let first = detail(firstID, transport: transport, revalidate: revalidate)
-                async let second = detail(secondID, transport: transport, revalidate: revalidate)
-                let pair = try await (first, second)
-                results += [pair.0, pair.1]
-                index += 2
-            } else {
-                results.append(try await detail(ids[index], transport: transport, revalidate: revalidate))
-                index += 1
-            }
-        }
-        return results
-    }
-
     /// nil for an object the museum can't serve (gone or malformed); throttling and cancellation still propagate.
-    private static func detail(_ id: Int, transport: CatalogTransport, revalidate: Bool) async throws -> MetObject? {
-        if !revalidate, let cached = MetObjectCache.shared.object(id) { return cached }
+    private static func detail(_ id: Int, transport: CatalogTransport) async throws -> MetObject? {
+        if let cached = MetObjectCache.shared.object(id) { return cached }
         do {
-            let object = try await transport.json(MetObject.self, from: objectURL(id), revalidate: revalidate)
+            let object = try await transport.json(MetObject.self, from: objectURL(id))
             guard object.objectID == id else { return nil }
             MetObjectCache.shared.store(object)
             return object
