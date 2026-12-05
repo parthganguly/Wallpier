@@ -51,14 +51,14 @@ struct MetCatalogAdapter: CatalogAdapter {
 
     // MARK: Search
 
-    typealias FirstResult = @MainActor (WallpaperReference, Int?) -> Void
+    typealias OrderedProgress = @MainActor ([WallpaperReference], Int?) -> Void
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
-        try await search(options, page: page, transport: transport, onFirstResult: nil)
+        try await search(options, page: page, transport: transport, onOrderedProgress: nil)
     }
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport,
-                onFirstResult: FirstResult?) async throws -> RemoteSearchPage {
+                onOrderedProgress: OrderedProgress?) async throws -> RemoteSearchPage {
         let requested = max(1, min(page, Self.maximumPages))
         let creator = options.creator
         let text = creator?.name ?? (options.trimmedQuery.isEmpty ? Self.defaultQuery : options.trimmedQuery)
@@ -73,12 +73,16 @@ struct MetCatalogAdapter: CatalogAdapter {
         let ids = (response.objectIDs ?? []).filter { $0 > 0 && seenIDs.insert($0).inserted }.prefix(Self.pageSize)
         var wallpapers: [WallpaperReference] = []
         var hidden = 0
+        var publishedCount = 0
         func accept(_ object: MetObject?) async throws {
             try Task.checkCancellation()
             guard let object, let reference = Self.reference(from: object),
                   creator == nil || reference.catalog?.creator?.id == creator?.id else { hidden += 1; return }
             wallpapers.append(reference)
-            if wallpapers.count == 1, let onFirstResult { await onFirstResult(reference, response.total) }
+            if let onOrderedProgress, publishedCount == 0 || wallpapers.count - publishedCount >= 2 {
+                publishedCount = wallpapers.count
+                await onOrderedProgress(wallpapers, response.total)
+            }
         }
 
         // Resolve at most two records at once. An eligible earlier ID can paint while its sibling

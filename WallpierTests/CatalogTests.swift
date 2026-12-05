@@ -97,8 +97,8 @@ extension WallpierTests {
         server.delay = 10_000_000
         let library = CatalogLibrary(client: server)
         var early: [String] = []
-        let page = try await library.search(.met, query: CatalogSearchOptions(query: ""), page: 1) { first, total in
-            early.append(first.wallpaperID)
+        let page = try await library.search(.met, query: CatalogSearchOptions(query: ""), page: 1) { prefix, total in
+            early.append(contentsOf: prefix.map(\.wallpaperID))
             XCTAssertEqual(total, 45)
             XCTAssertFalse(server.requests.contains { $0.lastPathComponent == String(base + 2) })
         }

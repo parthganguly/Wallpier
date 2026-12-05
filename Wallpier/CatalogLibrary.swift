@@ -210,12 +210,12 @@ final class CatalogLibrary {
     static func endpoint(for provider: RemoteProviderID) -> URL? { adapters[provider]?.endpoint }
 
     func search(_ provider: RemoteProviderID, query: CatalogSearchOptions, page: Int,
-                onFirstResult: MetCatalogAdapter.FirstResult? = nil) async throws -> RemoteSearchPage {
+                onOrderedProgress: MetCatalogAdapter.OrderedProgress? = nil) async throws -> RemoteSearchPage {
         guard page >= 1, let adapter = live[provider], let transport = transports[provider] else {
             throw RemoteProviderError.unsupportedProvider
         }
-        if let met = adapter as? MetCatalogAdapter, let onFirstResult {
-            return try await met.search(query, page: page, transport: transport, onFirstResult: onFirstResult)
+        if let met = adapter as? MetCatalogAdapter, let onOrderedProgress {
+            return try await met.search(query, page: page, transport: transport, onOrderedProgress: onOrderedProgress)
         }
         return try await adapter.search(query, page: page, transport: transport)
     }

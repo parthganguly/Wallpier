@@ -1432,16 +1432,25 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 case .cma(let options): result = try await cmaProvider.search(options: options, page: page)
                 case .catalog(let source, let options):
                     if source == .met, page == 1, remoteResults.isEmpty {
-                        result = try await catalogLibrary.search(source, query: options, page: page) { first, total in
+                        result = try await catalogLibrary.search(source, query: options, page: page) { prefix, total in
                             guard !Task.isCancelled, self.searchGeneration == generation,
-                                  self.state.currentSource == .discover, self.state.discoverProvider == .met else { return }
-                            self.remoteThumbnailProvider.reset()
-                            self.remoteResults = [first]
-                            self.resultOptions = query
-                            // Page one remains available to finish if navigation interrupts this request.
-                            self.currentPage = 0; self.lastPage = 1; self.totalResults = max(1, total ?? 1); self.hiddenResults = 0
-                            self.state.selectedRemoteIdentity = first.identityKey
-                            self.reloadCurrentSource()
+                                  self.state.currentSource == .discover, self.state.discoverProvider == .met,
+                                  let first = prefix.first else { return }
+                            let start = self.remoteResults.count
+                            if start == 0 {
+                                self.remoteThumbnailProvider.reset()
+                                self.remoteResults = prefix
+                                self.resultOptions = query
+                                self.currentPage = 0; self.lastPage = 1; self.hiddenResults = 0
+                                self.state.selectedRemoteIdentity = first.identityKey
+                                self.totalResults = max(prefix.count, total ?? prefix.count)
+                                self.reloadCurrentSource()
+                            } else {
+                                self.remoteResults = prefix
+                                self.totalResults = max(prefix.count, total ?? prefix.count)
+                                self.collectionView.insertItems(at: Set((start..<prefix.count).map { IndexPath(item: $0, section: 0) }))
+                                self.updateEmptyAndPagination()
+                            }
                         }
                     } else {
                         result = try await catalogLibrary.search(source, query: options, page: page)
@@ -1449,10 +1458,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 }
                 try Task.checkCancellation()
                 guard searchGeneration == generation, state.currentSource == .discover, state.discoverProvider == query.provider else { return }
-                // A retry can return a different first page. Only extend the displayed card when
-                // its metadata and media also match the verified first result of the same query.
+                // A retry can return a different first page. Keep displayed cards only when
+                // their metadata and media match the ordered verified prefix for the same query.
                 let finishesPrefix = hasIncompleteMetPage && resultOptions == query
-                    && remoteResults.first == result.wallpapers.first
+                    && result.wallpapers.starts(with: remoteResults)
                 let appendsPage = appending && page > 1
                 resultOptions = query
                 hiddenResults = (appendsPage ? hiddenResults : 0) + result.hiddenCount
