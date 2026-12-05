@@ -3131,7 +3131,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             undoManager.registerUndo(withTarget: self) { $0.setMembership(ref, in: list, at: index, member: !member, addition: addition) }
             undoManager.setActionName(addition ? "Add to \(name)" : "Remove from \(name)")
         }
-        showStatus(member ? "\(addition ? "Added" : "Restored") \(ref.displayTitle) to \(name)." : "Removed \(ref.displayTitle) from \(name).", isError: false)
+        if saved {
+            showStatus(member ? "\(addition ? "Added" : "Restored") \(ref.displayTitle) to \(name)." : "Removed \(ref.displayTitle) from \(name).", isError: false)
+        } else {
+            showStatus("", isError: true)
+        }
         return saved
     }
 
@@ -4368,7 +4372,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             urlOpener(url)
         }
         similarWorksController.addToCollection = { [weak self] reference, collectionID in
-            self?.addSimilarWork(reference, to: collectionID) == true
+            self?.addSimilarWork(reference, to: collectionID) ?? .unavailable
         }
         let anchor: NSView = moreButton.window != nil && !moreButton.isHiddenOrHasHiddenAncestor
             ? moreButton : window.contentView ?? moreButton
@@ -4387,10 +4391,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
     }
 
-    func addSimilarWork(_ reference: WallpaperReference, to id: UUID) -> Bool {
+    func addSimilarWork(_ reference: WallpaperReference, to id: UUID) -> SimilarWorkSaveResult {
         guard canPersistChanges, SimilarWorks.supports(reference), CatalogLibrary.canUse(reference),
-              let collection = state.collections.first(where: { $0.id == id }) else { return false }
+              let collection = state.collections.first(where: { $0.id == id }) else { return .unavailable }
+        guard !collection.wallpapers.contains(where: { $0.identityKey == reference.identityKey }) else { return .alreadyInCollection }
         return setMembership(reference, in: .collection(id), at: collection.wallpapers.count, member: true, addition: true)
+            ? .added : .unsaved
     }
 
     /// The selected wallpaper's actions: the ⋯ button, a right-click, and Wallpaper ▸ share it.

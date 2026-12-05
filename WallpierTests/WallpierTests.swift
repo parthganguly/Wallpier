@@ -1366,15 +1366,61 @@ extension WallpierTests {
         XCTAssertTrue(text.contains(ref.displayTitle))
         XCTAssertTrue(text.contains(suggested.reason))
         XCTAssertTrue(text.contains { $0.contains(ref.sourceDisplayName) && $0.contains(ref.displayCreator ?? "") })
-        XCTAssertTrue(harness.controller.addSimilarWork(ref, to: id))
-        XCTAssertTrue(harness.controller.addSimilarWork(ref, to: id))
-        XCTAssertFalse(harness.controller.addSimilarWork(ref, to: UUID()))
+        XCTAssertTrue(text.contains("Matches printmaking techniques in museum records."))
+        XCTAssertEqual(harness.controller.addSimilarWork(ref, to: id), .added)
+        XCTAssertEqual(harness.controller.addSimilarWork(ref, to: id), .alreadyInCollection)
+        XCTAssertEqual(harness.controller.addSimilarWork(ref, to: UUID()), .unavailable)
         var browseOnly = ref
         browseOnly.catalog = CatalogRecord(credit: ref.catalog?.credit, browseOnly: true)
-        XCTAssertFalse(harness.controller.addSimilarWork(browseOnly, to: id))
+        XCTAssertEqual(harness.controller.addSimilarWork(browseOnly, to: id), .unavailable)
         let saved = try WallpaperStateStore(stateURL: harness.store.stateURL).loadForLaunch()
         XCTAssertEqual(saved.collections.first?.wallpapers, [seed, ref])
         XCTAssertEqual(saved.currentSource, .favorites)
+    }
+
+    @MainActor
+    func testSimilarWorkFailedWriteDoesNotReportSuccess() throws {
+        let seed = try XCTUnwrap(bundledGauguinWoodcut())
+        let suggestion = try XCTUnwrap(SimilarWorks.suggestions(for: seed).first)
+        var failWrites = false
+        let harness = try setAuditHarness(references: [seed]) { data, url in
+            if failWrites { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: .atomic)
+        }
+        let controller = harness.controller
+        let similar = SimilarWorksViewController()
+        similar.addToCollection = { controller.addSimilarWork($0, to: $1) }
+        similar.begin(for: seed)
+        similar.show([suggestion], collections: controller.state.collections, thumbnails: harness.thumbnails)
+        func descendants(_ view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(descendants)
+        }
+        let views = descendants(similar.view)
+        let popup = try XCTUnwrap(views.compactMap { $0 as? NSPopUpButton }.first)
+        let action = try XCTUnwrap(popup.item(at: 1))
+        let selector = try XCTUnwrap(action.action)
+        let previous = try Data(contentsOf: harness.store.stateURL)
+        failWrites = true
+        XCTAssertTrue(NSApp.sendAction(selector, to: action.target, from: action))
+        XCTAssertTrue(views.compactMap { $0 as? NSTextField }.contains {
+            $0.stringValue.hasPrefix("Couldn’t save the change.")
+        })
+        XCTAssertEqual(action.state, .off)
+        XCTAssertTrue(action.isEnabled)
+        XCTAssertFalse(controller.statusLabel.stringValue.contains("Added"))
+        XCTAssertTrue(controller.statusLabel.stringValue.contains("Changes aren’t saved"))
+        XCTAssertEqual(try Data(contentsOf: harness.store.stateURL), previous)
+
+        failWrites = false
+        controller.retryStateSave(nil)
+        XCTAssertTrue(NSApp.sendAction(selector, to: action.target, from: action))
+        XCTAssertTrue(views.compactMap { $0 as? NSTextField }.contains {
+            $0.stringValue == "Already in " + action.title + "."
+        })
+        XCTAssertFalse(action.isEnabled)
+        XCTAssertEqual(action.state, .on)
+        let reopened = try WallpaperStateStore(stateURL: harness.store.stateURL).loadForLaunch()
+        XCTAssertEqual(reopened.collections.first?.wallpapers, [seed, suggestion.reference])
     }
 
     private func bundledGauguinWoodcut() -> WallpaperReference? {

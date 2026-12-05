@@ -170,6 +170,10 @@ enum SimilarWorks {
     }
 }
 
+enum SimilarWorkSaveResult: Equatable {
+    case added, alreadyInCollection, unsaved, unavailable
+}
+
 @MainActor
 final class SimilarWorksViewController: NSViewController {
     private struct CollectionChoice {
@@ -179,9 +183,10 @@ final class SimilarWorksViewController: NSViewController {
 
     private let header = NSTextField(labelWithString: "More Like This")
     private let subtitle = NSTextField(wrappingLabelWithString: "")
+    private let method = NSTextField(wrappingLabelWithString: "Matches printmaking techniques in museum records.")
     private let status = NSTextField(wrappingLabelWithString: "")
     private let rows = NSStackView()
-    var addToCollection: ((WallpaperReference, UUID) -> Bool)?
+    var addToCollection: ((WallpaperReference, UUID) -> SimilarWorkSaveResult)?
     var openSource: ((WallpaperReference) -> Void)?
 
     override func loadView() {
@@ -189,6 +194,7 @@ final class SimilarWorksViewController: NSViewController {
         header.font = .systemFont(ofSize: 17, weight: .semibold)
         header.setAccessibilityLabel("More Like This")
         subtitle.textColor = .secondaryLabelColor
+        method.textColor = .secondaryLabelColor
         status.textColor = .secondaryLabelColor
         rows.orientation = .vertical
         rows.alignment = .leading
@@ -198,7 +204,7 @@ final class SimilarWorksViewController: NSViewController {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.documentView = document
-        let content = NSStackView(views: [header, subtitle, status, scroll])
+        let content = NSStackView(views: [header, subtitle, method, status, scroll])
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 8
@@ -221,6 +227,7 @@ final class SimilarWorksViewController: NSViewController {
             rows.leadingAnchor.constraint(equalTo: document.leadingAnchor),
             rows.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -8),
             subtitle.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor),
+            method.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor),
             status.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor)
         ])
     }
@@ -305,12 +312,19 @@ final class SimilarWorksViewController: NSViewController {
 
     @objc private func add(_ sender: NSMenuItem) {
         guard let choice = sender.representedObject as? CollectionChoice else { return }
-        if addToCollection?(choice.reference, choice.collectionID) == true {
+        switch addToCollection?(choice.reference, choice.collectionID) ?? .unavailable {
+        case .added:
             sender.state = .on
             sender.isEnabled = false
             updateStatus("Added to \(sender.title).")
-        } else {
-            updateStatus("Couldn’t save to that collection. Check Wallpier’s save status.")
+        case .alreadyInCollection:
+            sender.state = .on
+            sender.isEnabled = false
+            updateStatus("Already in \(sender.title).")
+        case .unsaved:
+            updateStatus("Couldn’t save the change. See the save message in the main window.")
+        case .unavailable:
+            updateStatus("This work can’t be added to that collection. Check the main window for any save warnings.")
         }
         NSAccessibility.post(element: status, notification: .announcementRequested, userInfo: [.announcement: status.stringValue])
     }
