@@ -141,7 +141,7 @@ struct ArticCorpus: Equatable {
 
     let header: Header
     let works: [Work]
-    private let searchText: [String]
+    private let searchText: [NSString]
     private let locale: Locale
 
     /// The generated rows are strictly increasing by artwork ID, checked when the bundle is opened.
@@ -157,11 +157,17 @@ struct ArticCorpus: Equatable {
     func matching(_ query: String, creator: CatalogCreator?) -> [Work] {
         if query.isEmpty, creator == nil { return works }
         let needle = Self.fold(query, locale: locale)
+        let pattern = needle as CFString
         let artistID = creator.flatMap { Int($0.id) }
         return works.indices.compactMap { offset in
             let work = works[offset]
             if creator != nil, work.artistID != artistID || work.creator == nil { return nil }
-            return needle.isEmpty || searchText[offset].contains(needle) ? work : nil
+            if needle.isEmpty { return work }
+            // Both sides are already folded. Keep the corpus strings and the pattern in Foundation
+            // form so a scan does not bridge the same data for each of the 139,751 records.
+            let text = searchText[offset] as CFString
+            let range = CFRange(location: 0, length: CFStringGetLength(text))
+            return CFStringFindWithOptions(text, pattern, range, [], nil) ? work : nil
         }
     }
 
@@ -236,7 +242,7 @@ struct ArticCorpus: Equatable {
         }
 
         guard bytes.count - reader.offset == recordBytes else { throw CocoaError(.coderReadCorrupt) }
-        var decoded: [Work] = [], keys: [String] = []
+        var decoded: [Work] = [], keys: [NSString] = []
         decoded.reserveCapacity(rowCount); keys.reserveCapacity(rowCount)
         var previousID = 0
         for _ in 0..<rowCount {
@@ -260,7 +266,7 @@ struct ArticCorpus: Equatable {
             decoded.append(Work(id: id, title: strings[word(2)], date: text(3), artistDisplay: text(4),
                                 artistTitle: text(5), artistID: artist == 0 ? nil : artist,
                                 medium: text(6), type: text(7), origin: text(8), referenceNumber: text(9)))
-            keys.append(key)
+            keys.append(key as NSString)
         }
         works = decoded
         searchText = keys
