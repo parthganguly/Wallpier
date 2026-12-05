@@ -150,6 +150,42 @@ extension WallpierTests {
         XCTAssertTrue(controller.loadMoreButton.isEnabled)
     }
 
+    @MainActor
+    func testMetFirstPageRetryClearsRecoveredErrorAndKeepsSelection() async throws {
+        let base = 93000001
+        let server = metServer(base: base)
+        server.beforeReply = { url in
+            if url.lastPathComponent == String(base + 2) { throw URLError(.networkConnectionLost) }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WallpierTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 900, height: 600),
+                                                        appearance: .aqua, catalogLibrary: CatalogLibrary(client: server),
+                                                        thumbnails: RecordingThumbnails(memoryOnly: true),
+                                                        defaults: defaults) { _ in }
+        defer { controller.searchTask?.cancel(); window.close() }
+        controller.showDiscover(provider: .met)
+        await controller.searchTask?.value
+        XCTAssertEqual(controller.remoteResults.map(\.wallpaperID), [String(base + 1)])
+        let identity = try XCTUnwrap(controller.state.selectedRemoteIdentity)
+        let failure = controller.statusLabel.stringValue
+        XCTAssertFalse(failure.isEmpty)
+        XCTAssertTrue(controller.loadMoreButton.isEnabled)
+
+        server.beforeReply = nil
+        controller.loadMoreResults(nil)
+        await controller.searchTask?.value
+        XCTAssertEqual(controller.remoteResults.map(\.wallpaperID), [String(base + 1), String(base + 2)])
+        XCTAssertEqual(controller.state.selectedRemoteIdentity, identity)
+        XCTAssertNotEqual(controller.statusLabel.stringValue, failure)
+        XCTAssertTrue(controller.loadMoreButton.isEnabled)
+        XCTAssertLessThanOrEqual(server.peak, 2)
+    }
+
     func testCatalogWellcomeUsesImageRightsAndExactContributorRole() throws {
         func record(license: String, status: String, role: String) throws -> WellcomeCatalogAdapter.ImageRecord {
             let fields: [String: Any] = [

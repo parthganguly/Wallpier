@@ -250,6 +250,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private var pendingAdvance: PendingAdvance?
     /// Bumped by every selection change, so a pending move can tell the user went elsewhere and came back.
     private var selectionRevision = 0
+    private let appendErrorPrefix = "Couldn’t load more results. "
     private var loadingMoreStatus: String { "Loading more results from \(discoverName)…" }
     private var discoverName: String { state.discoverProvider.displayName }
     private var draftQuery: DiscoverQuery {
@@ -1389,9 +1390,13 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         searchTask?.cancel()
         let generation = UUID()
         searchGeneration = generation
+        let retryingVisibleFailure = statusLabel.stringValue == searchErrorText
+            || statusLabel.stringValue.hasPrefix(appendErrorPrefix)
         searchErrorText = nil
         if !appending, statusLabel.textColor == Theme.statusError {
             showStatus("", isError: false)
+        } else if appending, retryingVisibleFailure {
+            showStatus(loadingMoreStatus, isError: false)
         }
         if !appending { pendingAdvance = nil }
         if !appending && !state.discoverProvider.isCatalog {
@@ -1487,7 +1492,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                         guard let self, !Task.isCancelled, lastAppendFailure == failure else { return }
                         updateControlAvailability()
                     }
-                    showStatus("Couldn’t load more results. \(friendlyMessage(for: error, source: query.provider.displayName))", isError: true)
+                    showStatus(appendErrorPrefix + friendlyMessage(for: error, source: query.provider.displayName), isError: true)
                 } else {
                     let message = friendlyMessage(for: error, source: query.provider.displayName)
                     searchErrorText = message
