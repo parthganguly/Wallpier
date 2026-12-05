@@ -262,7 +262,8 @@ struct ArticCorpus: Equatable {
             decoded.append(Work(id: id, title: strings[word(2)], date: text(3), artistDisplay: text(4),
                                 artistTitle: text(5), artistID: artist == 0 ? nil : artist,
                                 medium: text(6), type: text(7), origin: text(8), referenceNumber: text(9)))
-            keys.append(key as NSString)
+            // Materialize the Foundation string once. A bridged Swift string is slower to search.
+            keys.append(NSString(string: key))
         }
         works = decoded
         searchText = keys
