@@ -157,17 +157,13 @@ struct ArticCorpus: Equatable {
     func matching(_ query: String, creator: CatalogCreator?) -> [Work] {
         if query.isEmpty, creator == nil { return works }
         let needle = Self.fold(query, locale: locale)
-        let pattern = needle as CFString
         let artistID = creator.flatMap { Int($0.id) }
         return works.indices.compactMap { offset in
             let work = works[offset]
             if creator != nil, work.artistID != artistID || work.creator == nil { return nil }
-            if needle.isEmpty { return work }
-            // Both sides are already folded. Keep the corpus strings and the pattern in Foundation
-            // form so a scan does not bridge the same data for each of the 139,751 records.
-            let text = searchText[offset] as CFString
-            let range = CFRange(location: 0, length: CFStringGetLength(text))
-            return CFStringFindWithOptions(text, pattern, range, [], nil) ? work : nil
+            // Keep the folded haystack in Foundation form. NSString.contains preserves canonical
+            // substring matches (including decomposed Hangul) without bridging each row again.
+            return needle.isEmpty || searchText[offset].contains(needle) ? work : nil
         }
     }
 

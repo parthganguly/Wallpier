@@ -1055,12 +1055,13 @@ extension WallpierTests {
     }
 
     func testCatalogArticCompactResourceBoundsAndLocaleFolding() throws {
-        let rows = [articRow(9, title: "IŞIK", medium: "Ｃａｆｅ\u{301}"), articRow(12, title: "A\u{0}B")]
+        let rows = [articRow(9, title: "IŞIK", medium: "Ｃａｆｅ\u{301}"), articRow(12, title: "A\u{0}B"),
+                    articRow(21, title: "a가")]
         let valid = try articFixture(rows: rows)
         for identifier in ["en_US", "tr_TR", "lt_LT"] {
             let locale = Locale(identifier: identifier)
             let corpus = try ArticCorpus.decode(valid, locale: locale)
-            for query in ["ışık", "isik", "cafe", "K\u{0}café", "a\u{0}b"] {
+            for query in ["ışık", "isik", "cafe", "K\u{0}café", "a\u{0}b", "가"] {
                 let fold: (String) -> String = {
                     $0.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: locale)
                 }
