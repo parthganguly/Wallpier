@@ -136,13 +136,20 @@ struct PepperCatalogAdapter: CatalogAdapter {
         )
     }
 
+    typealias Progress = @MainActor ([WallpaperReference]) -> Void
+
+    /// A cold fixture seam for evaluating ordered previews without changing shared-cache consumers.
+    func replayColdCatalogue(transport: CatalogTransport, progress: Progress? = nil) async throws -> [WallpaperReference] {
+        try await Catalogue.load(using: transport, progress: progress).wallpapers
+    }
+
     private struct Catalogue {
         let wallpapers: [WallpaperReference]
         let hidden: Int
 
-        static func load(using transport: CatalogTransport) async throws -> Catalogue {
+        static func load(using transport: CatalogTransport, progress: Progress? = nil) async throws -> Catalogue {
             let live = try await liveIDs(using: transport, revalidate: false)
-            let ids = reviewedFiles.filter(live.contains)
+            let ids = reviewedFiles.filter(live.contains).sorted(by: >)
             var wallpapers: [WallpaperReference] = []
             for index in stride(from: 0, to: ids.count, by: 4) {
                 let batch = try await withThrowingTaskGroup(of: WallpaperReference?.self) { group in
@@ -153,9 +160,11 @@ struct PepperCatalogAdapter: CatalogAdapter {
                         if let item { items.append(item) }
                     }
                 }
-                wallpapers.append(contentsOf: batch)
+                try Task.checkCancellation()
+                guard !batch.isEmpty else { continue }
+                wallpapers.append(contentsOf: batch.sorted { $0.wallpaperID > $1.wallpaperID })
+                if let progress { await progress(wallpapers) }
             }
-            wallpapers.sort { $0.wallpaperID > $1.wallpaperID }
             return Catalogue(wallpapers: wallpapers, hidden: reviewedFiles.count - wallpapers.count)
         }
     }

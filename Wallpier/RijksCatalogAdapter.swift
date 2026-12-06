@@ -150,7 +150,14 @@ struct RijksCatalogAdapter: CatalogAdapter {
 
     // MARK: Search
 
+    typealias Progress = @MainActor ([WallpaperReference]) -> Void
+
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
+        try await search(options, page: page, transport: transport, progress: nil)
+    }
+
+    func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport,
+                progress: Progress?) async throws -> RemoteSearchPage {
         let parameters = Self.parameters(for: options)
         let key = parameters.map { "\($0.0)=\($0.1)" }.joined(separator: "&")
         let first = try await searchPage(0, key: key, parameters: parameters, transport: transport)
@@ -173,20 +180,34 @@ struct RijksCatalogAdapter: CatalogAdapter {
                 index += take
             }
         }
+        var published = 0
+        let resolved = try await resolve(numbers.filter { !$0.isEmpty }, key: key, transport: transport) { results, completed in
+            guard let progress, !Task.isCancelled else { return }
+            let prefix = Array(numbers.prefix { $0.isEmpty || completed.contains($0) })
+            let items = Self.orderedReferences(prefix, resolved: results, creatorID: options.creator?.id).wallpapers
+            guard items.count > published else { return }
+            published = items.count
+            await progress(items)
+        }
+        let (wallpapers, hidden) = Self.orderedReferences(numbers, resolved: resolved, creatorID: options.creator?.id)
+        var more = false
+        if end < total { more = await chain.canServe(key, page: end / size) }
+        return RemoteSearchPage(wallpapers: wallpapers, currentPage: page, lastPage: more ? page + 1 : page, total: total,
+                                rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil), hiddenCount: hidden)
+    }
+
+    private static func orderedReferences(_ numbers: [String], resolved: [String: Resolved], creatorID: String?)
+        -> (wallpapers: [WallpaperReference], hidden: Int) {
         var hidden = numbers.filter(\.isEmpty).count
-        let resolved = try await resolve(numbers.filter { !$0.isEmpty }, key: key, transport: transport)
         var wallpapers: [WallpaperReference] = []
         var seen = Set<String>()
         for number in numbers where !number.isEmpty {
             guard let work = resolved[number], let reference = work.reference, seen.insert(number).inserted else { hidden += 1; continue }
             // The provider's name filter is only a lead: the credited creator URI must match exactly.
-            if let creator = options.creator, !work.creators.contains(creator.id) { hidden += 1; continue }
+            if let creatorID, !work.creators.contains(creatorID) { hidden += 1; continue }
             wallpapers.append(reference)
         }
-        var more = false
-        if end < total { more = await chain.canServe(key, page: end / size) }
-        return RemoteSearchPage(wallpapers: wallpapers, currentPage: page, lastPage: more ? page + 1 : page, total: total,
-                                rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil), hiddenCount: hidden)
+        return (wallpapers, hidden)
     }
 
     static func parameters(for options: CatalogSearchOptions) -> [(String, String)] {
@@ -264,12 +285,15 @@ struct RijksCatalogAdapter: CatalogAdapter {
     }
 
     /// Resolves each number from its own record, four at a time, caching the outcome for this query.
-    private func resolve(_ numbers: [String], key: String, transport: CatalogTransport) async throws -> [String: Resolved] {
+    private func resolve(_ numbers: [String], key: String, transport: CatalogTransport,
+                         progress: ([String: Resolved], Set<String>) async -> Void) async throws -> [String: Resolved] {
         var results: [String: Resolved] = [:]
         var pending: [String] = []
         for number in numbers where results[number] == nil && !pending.contains(number) {
             if let cached = await chain.resolved(key, number) { results[number] = cached } else { pending.append(number) }
         }
+        var completed = Set(results.keys)
+        if !completed.isEmpty { await progress(results, completed) }
         try await withThrowingTaskGroup(of: (String, Resolved?).self) { group in
             var iterator = pending.makeIterator()
             func launch() {
@@ -278,8 +302,11 @@ struct RijksCatalogAdapter: CatalogAdapter {
             }
             for _ in 0..<Self.concurrentRecords { launch() }
             while let (number, work) = try await group.next() {
+                try Task.checkCancellation()
                 if let work { results[number] = work; await chain.remember(key, number, work) }
+                completed.insert(number)
                 launch()
+                await progress(results, completed)
             }
         }
         try Task.checkCancellation()
