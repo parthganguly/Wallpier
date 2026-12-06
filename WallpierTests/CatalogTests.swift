@@ -1,6 +1,7 @@
 import Foundation
 import ImageIO
 import XCTest
+import zlib
 @testable import Wallpier
 
 extension WallpierTests {
@@ -71,6 +72,119 @@ extension WallpierTests {
         let other = try XCTUnwrap(MetCatalogAdapter.reference(from: record(original: original, creatorID: 100)))
         XCTAssertEqual(other.displayCreator, accepted.displayCreator)
         XCTAssertNotEqual(other.catalog?.creator?.id, accepted.catalog?.creator?.id)
+    }
+
+    // An ineligible object, a repeated ID, two eligible objects and a vanished record.
+    private func metServer(base: Int) -> CatalogRouteClient {
+        CatalogRouteClient { url in
+            let body: [String: Any]
+            if url.lastPathComponent == "search" {
+                body = ["total": 45, "objectIDs": [base, base + 1, base + 1, base + 2, base + 3]]
+            } else if let id = Int(url.lastPathComponent), id < base + 3 {
+                body = ["objectID": id, "isPublicDomain": id != base, "title": "Title \(id)",
+                        "primaryImage": "https://images.metmuseum.org/CRDImages/ep/original/\(id).jpg",
+                        "primaryImageSmall": "https://images.metmuseum.org/CRDImages/ep/web-large/\(id).jpg",
+                        "objectURL": "https://www.metmuseum.org/art/collection/search/\(id)"]
+            } else { return (404, Data(), "application/json") }
+            return (200, try! JSONSerialization.data(withJSONObject: body), "application/json")
+        }
+    }
+
+    @MainActor
+    func testMetPublishesOnlyTheFirstOrderedEligibleWorkBeforePageCompletion() async throws {
+        let base = 91000001
+        let server = metServer(base: base)
+        server.delay = 10_000_000
+        let library = CatalogLibrary(client: server)
+        var early: [String] = []
+        let page = try await library.search(.met, query: CatalogSearchOptions(query: ""), page: 1) { first, total in
+            early.append(first.wallpaperID)
+            XCTAssertEqual(total, 45)
+            XCTAssertFalse(server.requests.contains { $0.lastPathComponent == String(base + 2) })
+        }
+        XCTAssertEqual(early, [String(base + 1)])
+        XCTAssertEqual(page.wallpapers.map(\.wallpaperID), [String(base + 1), String(base + 2)])
+        XCTAssertEqual(page.currentPage, 1)
+        XCTAssertEqual(page.lastPage, 3)
+        XCTAssertEqual(page.hiddenCount, 2)
+        XCTAssertEqual(server.requests.count, 5)
+        XCTAssertEqual(server.peak, 2)
+    }
+
+    @MainActor
+    func testMetInterruptedFirstPageResumesWithoutLosingOrDuplicatingSelection() async throws {
+        let base = 92000001
+        let server = metServer(base: base)
+        // Hold the second pair until navigation cancels this attempt.
+        server.beforeReply = { url in
+            if url.lastPathComponent == String(base + 2) { try await Task.sleep(nanoseconds: 30_000_000_000) }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WallpierTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let thumbnails = RecordingThumbnails(memoryOnly: true)
+        let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 900, height: 600),
+                                                        appearance: .aqua, catalogLibrary: CatalogLibrary(client: server),
+                                                        thumbnails: thumbnails, defaults: defaults) { _ in }
+        defer { controller.searchTask?.cancel(); window.close() }
+        controller.showDiscover(provider: .met)
+        let task = try XCTUnwrap(controller.searchTask)
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        while controller.remoteResults.isEmpty, ProcessInfo.processInfo.systemUptime < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(controller.remoteResults.map(\.wallpaperID), [String(base + 1)])
+        XCTAssertEqual(controller.previewTitleLabel.stringValue, "Title \(base + 1)")
+        controller.showDiscover(provider: .wallhaven)
+        await task.value
+        XCTAssertTrue(controller.remoteResults.allSatisfy { $0.provider == .wallhaven })
+
+        server.beforeReply = nil
+        controller.showDiscover(provider: .met)
+        await controller.searchTask?.value
+        XCTAssertEqual(controller.remoteResults.map(\.wallpaperID), [String(base + 1), String(base + 2)])
+        XCTAssertEqual(controller.state.selectedRemoteIdentity, controller.remoteResults.first?.identityKey)
+        XCTAssertEqual(server.requests.filter { $0.lastPathComponent == "search" }.count, 2)
+        XCTAssertTrue(controller.loadMoreButton.isEnabled)
+    }
+
+    @MainActor
+    func testMetFirstPageRetryClearsRecoveredErrorAndKeepsSelection() async throws {
+        let base = 93000001
+        let server = metServer(base: base)
+        server.beforeReply = { url in
+            if url.lastPathComponent == String(base + 2) { throw URLError(.networkConnectionLost) }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WallpierTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 900, height: 600),
+                                                        appearance: .aqua, catalogLibrary: CatalogLibrary(client: server),
+                                                        thumbnails: RecordingThumbnails(memoryOnly: true),
+                                                        defaults: defaults) { _ in }
+        defer { controller.searchTask?.cancel(); window.close() }
+        controller.showDiscover(provider: .met)
+        await controller.searchTask?.value
+        XCTAssertEqual(controller.remoteResults.map(\.wallpaperID), [String(base + 1)])
+        let identity = try XCTUnwrap(controller.state.selectedRemoteIdentity)
+        let failure = controller.statusLabel.stringValue
+        XCTAssertFalse(failure.isEmpty)
+        XCTAssertTrue(controller.loadMoreButton.isEnabled)
+
+        server.beforeReply = nil
+        controller.loadMoreResults(nil)
+        await controller.searchTask?.value
+        XCTAssertEqual(controller.remoteResults.map(\.wallpaperID), [String(base + 1), String(base + 2)])
+        XCTAssertEqual(controller.state.selectedRemoteIdentity, identity)
+        XCTAssertNotEqual(controller.statusLabel.stringValue, failure)
+        XCTAssertTrue(controller.loadMoreButton.isEnabled)
+        XCTAssertLessThanOrEqual(server.peak, 2)
     }
 
     func testCatalogWellcomeUsesImageRightsAndExactContributorRole() throws {
@@ -1012,18 +1126,75 @@ extension WallpierTests {
         return row
     }
 
-    /// A corpus in the generator's exact wire format, deflated the way the generator deflates it.
-    private func articCorpus(rows: [[String: Any]]) throws -> ArticCorpus {
-        let document: [String: Any] = [
+    private func articFixture(rows: [[String: Any]], editPayload: (inout Data) -> Void = { _ in }) throws -> Data {
+        let header = try JSONSerialization.data(withJSONObject: [
             "source": "artic",
             "archiveSHA256": "632d9b8796015c577ca54120a5466a8cd916ad24ff522b2650a9ef29573f7892",
-            "snapshotDate": "2026-10-18",
-            "generatedAt": "2026-11-30T00:00:00Z",
+            "snapshotDate": "2026-10-18", "generatedAt": "2026-11-30T00:00:00Z",
             "counts": ["rows": rows.count, "kept": rows.count, "noCreator": 0, "excludedBy": [String: Int]()],
-            "rows": rows
-        ]
-        let json = try JSONSerialization.data(withJSONObject: document)
-        return try ArticCorpus.decode(try (json as NSData).compressed(using: .zlib) as Data)
+        ] as [String: Any])
+        func word(_ n: Int) -> Data {
+            withUnsafeBytes(of: UInt32(n).littleEndian) { Data($0) }
+        }
+        var strings = [Data()], records = Data()
+        for row in rows.sorted(by: { ($0["i"] as! Int) < ($1["i"] as! Int) }) {
+            records.append(word(row["i"] as! Int))
+            records.append(word(row["v"] as? Int ?? 0))
+            for key in ["t", "d", "a", "n", "m", "y", "o", "r"] {
+                guard let value = row[key] as? String else { records.append(word(0)); continue }
+                let bytes = Data(value.utf8)
+                if !strings.contains(bytes) { strings.append(bytes) }
+                records.append(word(try XCTUnwrap(strings.firstIndex(of: bytes))))
+            }
+        }
+        var payload = word(header.count) + word(strings.count) + word(rows.count) + header
+        for string in strings { payload.append(word(string.count)); payload.append(string) }
+        payload.append(records)
+        editPayload(&payload)
+        var length = compressBound(UInt(payload.count))
+        var encoded = Data(count: Int(length))
+        let status = encoded.withUnsafeMutableBytes { output in
+            payload.withUnsafeBytes { input in
+                compress2(output.bindMemory(to: UInt8.self).baseAddress, &length,
+                          input.bindMemory(to: UInt8.self).baseAddress, UInt(input.count), Z_BEST_SPEED)
+            }
+        }
+        XCTAssertEqual(status, Z_OK)
+        return Data("AIC1".utf8) + word(payload.count) + encoded.prefix(Int(length))
+    }
+
+    private func articCorpus(rows: [[String: Any]]) throws -> ArticCorpus {
+        try ArticCorpus.decode(articFixture(rows: rows))
+    }
+
+    func testCatalogArticCompactResourceBoundsAndLocaleFolding() throws {
+        let rows = [articRow(9, title: "IŞIK", medium: "Ｃａｆｅ\u{301}"), articRow(12, title: "A\u{0}B"),
+                    articRow(21, title: "a가")]
+        let valid = try articFixture(rows: rows)
+        for identifier in ["en_US", "tr_TR", "lt_LT"] {
+            let locale = Locale(identifier: identifier)
+            let corpus = try ArticCorpus.decode(valid, locale: locale)
+            for query in ["ışık", "isik", "cafe", "K\u{0}café", "a\u{0}b", "가"] {
+                let fold: (String) -> String = {
+                    $0.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: locale)
+                }
+                let expected = rows.filter { row in
+                    fold(["t", "d", "a", "n", "m", "y", "o", "r"].compactMap { row[$0] as? String }
+                        .joined(separator: "\u{0}")).contains(fold(query))
+                }
+                XCTAssertEqual(corpus.matching(query, creator: nil).map(\.id), expected.compactMap { $0["i"] as? Int })
+            }
+        }
+        var tooLarge = valid
+        tooLarge.replaceSubrange(4..<8, with: [255, 255, 255, 255])
+        var wrongChecksum = valid
+        wrongChecksum[wrongChecksum.count - 1] ^= 1
+        let invalidIndex = try articFixture(rows: rows) { $0.replaceSubrange(($0.count - 4)..<$0.count, with: [255, 255, 255, 255]) }
+        let missingWord = try articFixture(rows: rows) { $0.removeLast() }
+        let duplicateID = try articFixture(rows: [articRow(1), articRow(1)])
+        for invalid in [tooLarge, wrongChecksum, valid.dropLast(), valid + Data([0]), invalidIndex, missingWord, duplicateID] {
+            XCTAssertThrowsError(try ArticCorpus.decode(invalid))
+        }
     }
 
     func testCatalogArticCorpusDecodeShowsThePinnedSnapshot() throws {
@@ -1190,7 +1361,7 @@ extension WallpierTests {
     /// broken build, not an empty source.
     func testCatalogArticBundledSnapshotIsThePinnedTextOnlySource() async throws {
         let adapter = ArticCatalogAdapter()
-        let corpus = try XCTUnwrap(adapter.corpus, "the bundled AIC snapshot must decode; regenerate Wallpier/Resources/artic-corpus.json.deflate")
+        let corpus = try XCTUnwrap(adapter.corpus, "the bundled AIC snapshot must decode; regenerate Wallpier/Resources/artic-corpus.bin.zlib")
         XCTAssertEqual(corpus.header.source, "artic")
         XCTAssertEqual(corpus.header.snapshotDate, "2026-10-18")
         XCTAssertEqual(corpus.header.archiveSHA256, "632d9b8796015c577ca54120a5466a8cd916ad24ff522b2650a9ef29573f7892")
@@ -1305,7 +1476,7 @@ private func rijksJPEG(_ width: Int, _ height: Int, type: String = "public.jpeg"
     return data as Data
 }
 
-private final class RijksRouteClient: NetworkClient, @unchecked Sendable {
+private final class CatalogRouteClient: NetworkClient, @unchecked Sendable {
     typealias Reply = (status: Int, body: Data, mime: String)
     private let handler: (URL) -> Reply
     private let lock = NSLock()
@@ -1313,6 +1484,7 @@ private final class RijksRouteClient: NetworkClient, @unchecked Sendable {
     private var active = 0
     private var highWater = 0
     var delay: UInt64 = 0
+    var beforeReply: ((URL) async throws -> Void)?
 
     init(_ handler: @escaping (URL) -> Reply) { self.handler = handler }
 
@@ -1325,6 +1497,7 @@ private final class RijksRouteClient: NetworkClient, @unchecked Sendable {
         let url = try XCTUnwrap(request.url)
         enter(url)
         defer { leave() }
+        try await beforeReply?(url)
         if delay > 0 { try await Task.sleep(nanoseconds: delay) }
         let reply = handler(url)
         return (reply.body, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1",
@@ -1340,13 +1513,13 @@ private final class RijksRouteClient: NetworkClient, @unchecked Sendable {
 }
 
 extension WallpierTests {
-    private static func rijksJSON(_ object: Any) -> RijksRouteClient.Reply {
+    private static func rijksJSON(_ object: Any) -> CatalogRouteClient.Reply {
         (200, (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), "application/json")
     }
 
     /// A fake of the Rijksmuseum API: 30 numbers per search page (tokens tok1, tok2, …), 300 in total.
-    private func rijksServer(hostileNext: Bool = false, cc0: Set<String> = [], qualified: Set<String> = []) -> RijksRouteClient {
-        RijksRouteClient { url in
+    private func rijksServer(hostileNext: Bool = false, cc0: Set<String> = [], qualified: Set<String> = []) -> CatalogRouteClient {
+        CatalogRouteClient { url in
             if url.host == "data.rijksmuseum.nl", url.path == "/search/collection" {
                 var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
                 let token = components.queryItems?.first { $0.name == "pageToken" }?.value
@@ -1528,8 +1701,8 @@ extension WallpierTests {
         let number = "200100001"
         let info = Self.rijksJSON(["id": "https://iiif.micr.io/M\(number)", "width": 40, "height": 30])
         var record = rijksRecord(number)
-        func library(image: Data = Data(), mime: String = "image/jpeg", info: RijksRouteClient.Reply, record: [String: Any]) -> CatalogLibrary {
-            CatalogLibrary(client: RijksRouteClient { url in
+        func library(image: Data = Data(), mime: String = "image/jpeg", info: CatalogRouteClient.Reply, record: [String: Any]) -> CatalogLibrary {
+            CatalogLibrary(client: CatalogRouteClient { url in
                 if url.host == "data.rijksmuseum.nl" { return Self.rijksJSON(record) }
                 if url.path.hasSuffix("/info.json") { return info }
                 if url.path == "/M\(number)/full/max/0/default.jpg" { return (200, image, mime) }
