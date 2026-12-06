@@ -74,13 +74,14 @@ extension WallpierTests {
         XCTAssertNotEqual(other.catalog?.creator?.id, accepted.catalog?.creator?.id)
     }
 
-    // An ineligible object, a repeated ID, two eligible objects and a vanished record.
-    private func metServer(base: Int) -> CatalogRouteClient {
+    // An ineligible object, a repeated ID, eligible objects and a vanished record.
+    private func metServer(base: Int, eligibleCount: Int = 2, order: (() -> [Int])? = nil) -> CatalogRouteClient {
         CatalogRouteClient { url in
             let body: [String: Any]
             if url.lastPathComponent == "search" {
-                body = ["total": 45, "objectIDs": [base, base + 1, base + 1, base + 2, base + 3]]
-            } else if let id = Int(url.lastPathComponent), id < base + 3 {
+                let ids = order?() ?? [base, base + 1] + Array((base + 1)...(base + eligibleCount + 1))
+                body = ["total": 45, "objectIDs": ids]
+            } else if let id = Int(url.lastPathComponent), id <= base + eligibleCount {
                 body = ["objectID": id, "isPublicDomain": id != base, "title": "Title \(id)",
                         "primaryImage": "https://images.metmuseum.org/CRDImages/ep/original/\(id).jpg",
                         "primaryImageSmall": "https://images.metmuseum.org/CRDImages/ep/web-large/\(id).jpg",
@@ -91,33 +92,35 @@ extension WallpierTests {
     }
 
     @MainActor
-    func testMetPublishesOnlyTheFirstOrderedEligibleWorkBeforePageCompletion() async throws {
+    func testMetPublishesVerifiedOrderedBatchesBeforePageCompletion() async throws {
         let base = 91000001
-        let server = metServer(base: base)
+        let server = metServer(base: base, eligibleCount: 6)
         server.delay = 10_000_000
         let library = CatalogLibrary(client: server)
-        var early: [String] = []
-        let page = try await library.search(.met, query: CatalogSearchOptions(query: ""), page: 1) { first, total in
-            early.append(first.wallpaperID)
+        var batches: [[String]] = []
+        let ids = (1...6).map { String(base + $0) }
+        let page = try await library.search(.met, query: CatalogSearchOptions(query: ""), page: 1) { prefix, total in
+            batches.append(prefix.map(\.wallpaperID))
             XCTAssertEqual(total, 45)
-            XCTAssertFalse(server.requests.contains { $0.lastPathComponent == String(base + 2) })
+            XCTAssertLessThan(prefix.count, ids.count)
         }
-        XCTAssertEqual(early, [String(base + 1)])
-        XCTAssertEqual(page.wallpapers.map(\.wallpaperID), [String(base + 1), String(base + 2)])
+        XCTAssertEqual(batches, [1, 3, 5].map { Array(ids.prefix($0)) })
+        XCTAssertEqual(page.wallpapers.map(\.wallpaperID), ids)
         XCTAssertEqual(page.currentPage, 1)
         XCTAssertEqual(page.lastPage, 3)
         XCTAssertEqual(page.hiddenCount, 2)
-        XCTAssertEqual(server.requests.count, 5)
+        XCTAssertEqual(server.requests.count, 9)
         XCTAssertEqual(server.peak, 2)
     }
 
     @MainActor
     func testMetInterruptedFirstPageResumesWithoutLosingOrDuplicatingSelection() async throws {
         let base = 92000001
-        let server = metServer(base: base)
-        // Hold the second pair until navigation cancels this attempt.
+        var ordering = (0...5).map { base + $0 }
+        let server = metServer(base: base, eligibleCount: 5) { ordering }
+        // Let three ordered cards through before navigation cancels the remaining details.
         server.beforeReply = { url in
-            if url.lastPathComponent == String(base + 2) { try await Task.sleep(nanoseconds: 30_000_000_000) }
+            if url.lastPathComponent == String(base + 4) { try await Task.sleep(nanoseconds: 30_000_000_000) }
         }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -133,20 +136,25 @@ extension WallpierTests {
         controller.showDiscover(provider: .met)
         let task = try XCTUnwrap(controller.searchTask)
         let deadline = ProcessInfo.processInfo.systemUptime + 5
-        while controller.remoteResults.isEmpty, ProcessInfo.processInfo.systemUptime < deadline {
+        while controller.remoteResults.count < 3, ProcessInfo.processInfo.systemUptime < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertEqual(controller.remoteResults.map(\.wallpaperID), [String(base + 1)])
+        XCTAssertEqual(controller.remoteResults.map(\.wallpaperID), (1...3).map { String(base + $0) })
         XCTAssertEqual(controller.previewTitleLabel.stringValue, "Title \(base + 1)")
+        controller.nextWallpaper(nil)
+        let selection = try XCTUnwrap(controller.state.selectedRemoteIdentity)
+        XCTAssertEqual(selection, try XCTUnwrap(controller.remoteResults.dropFirst().first).identityKey)
         controller.showDiscover(provider: .wallhaven)
         await task.value
         XCTAssertTrue(controller.remoteResults.allSatisfy { $0.provider == .wallhaven })
 
         server.beforeReply = nil
+        // A resumed query can move the selected work to another position and replace its prefix.
+        ordering = [base + 5, base + 1, base + 3, base + 2, base + 4]
         controller.showDiscover(provider: .met)
         await controller.searchTask?.value
-        XCTAssertEqual(controller.remoteResults.map(\.wallpaperID), [String(base + 1), String(base + 2)])
-        XCTAssertEqual(controller.state.selectedRemoteIdentity, controller.remoteResults.first?.identityKey)
+        XCTAssertEqual(controller.remoteResults.map(\.wallpaperID), ordering.map(String.init))
+        XCTAssertEqual(controller.state.selectedRemoteIdentity, selection)
         XCTAssertEqual(server.requests.filter { $0.lastPathComponent == "search" }.count, 2)
         XCTAssertTrue(controller.loadMoreButton.isEnabled)
     }
