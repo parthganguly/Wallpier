@@ -1446,9 +1446,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                                 self.totalResults = max(prefix.count, total ?? prefix.count)
                                 self.reloadCurrentSource()
                             } else {
+                                let extendsDisplayedPrefix = prefix.starts(with: self.remoteResults)
                                 self.remoteResults = prefix
                                 self.totalResults = max(prefix.count, total ?? prefix.count)
-                                self.collectionView.insertItems(at: Set((start..<prefix.count).map { IndexPath(item: $0, section: 0) }))
+                                if !extendsDisplayedPrefix {
+                                    self.collectionView.reloadData()
+                                    self.restoreSelection()
+                                } else if prefix.count > start {
+                                    self.collectionView.insertItems(at: Set((start..<prefix.count).map { IndexPath(item: $0, section: 0) }))
+                                }
                                 self.updateEmptyAndPagination()
                                 self.updateControlAvailability()
                             }
