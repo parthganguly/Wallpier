@@ -166,8 +166,11 @@ actor CatalogTransport {
                     || response.value(forHTTPHeaderField: "Retry-After") != nil)
             if response.statusCode == 429 || githubRateLimit {
                 let wait = max(1, ProviderThrottle.retryAfter(from: response) ?? 60)
-                retryAfter = Date().addingTimeInterval(wait)
-                throw RemoteProviderError.rateLimited(retryAfter: wait)
+                // Other in-flight responses from this provider may already have set a longer cooldown.
+                let now = Date()
+                let effectiveWait = max(wait, retryAfter?.timeIntervalSince(now) ?? 0)
+                retryAfter = now.addingTimeInterval(effectiveWait)
+                throw RemoteProviderError.rateLimited(retryAfter: effectiveWait)
             }
             guard (200...299).contains(response.statusCode) || (response.statusCode == 304 && etag != nil) else {
                 throw RemoteProviderError.httpStatus(response.statusCode)
