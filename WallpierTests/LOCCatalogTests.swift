@@ -151,6 +151,47 @@ extension WallpierTests {
         XCTAssertEqual(Set(fixture.client.requested.map(\.path)), ["/free-to-use/metadata.json", "/free-to-use/manifest.json"])
     }
 
+    func testLOCPairRequestsOverlapAndPublishTogether() async throws {
+        let fixture = try LOCFixture()
+        let store = LOCCorpusStore(directory: nil)
+        let transport = CatalogTransport(hosts: ["data.labs.loc.gov"], client: fixture.client)
+        let bothStarted = expectation(description: "Both publisher files requested before either returns")
+        bothStarted.expectedFulfillmentCount = 2
+        let gate = LOCResponseGate()
+        fixture.client.beforeReply = {
+            bothStarted.fulfill()
+            await gate.wait()
+        }
+
+        async let first = store.corpus(using: transport)
+        async let joined = store.corpus(using: transport)
+        await fulfillment(of: [bothStarted], timeout: 5)
+        XCTAssertNil(store.snapshot)
+        await gate.open()
+        let (a, b) = try await (first, joined)
+        XCTAssertTrue(a === b)
+        XCTAssertEqual(a.records.count, 7)
+        XCTAssertEqual(fixture.client.requested.count, 2)
+    }
+
+    func testLOCRightsReusePreservesStatementBytes() throws {
+        let fixture = try LOCFixture()
+        var rows = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.metadata) as? [[String: Any]])
+        let cases = [("2000000001", "Café."), ("2000000002", "Cafe\u{301}.")]
+        for (lccn, text) in cases {
+            let index = try XCTUnwrap(rows.firstIndex { ($0["Id"] as? String)?.contains(lccn) == true })
+            rows[index]["Rights"] = ["Public domain. " + text]
+            rows[index]["Title"] = ["\u{2003}" + text + "\n"]
+        }
+        let data = try JSONSerialization.data(withJSONObject: rows)
+        let corpus = try LOCCorpus.build(metadata: data, manifest: fixture.manifest)
+        for (lccn, text) in cases {
+            let record = try XCTUnwrap(corpus.byID[lccn + "_1"])
+            XCTAssertEqual(Array(record.statement!.utf8), Array(("Public domain. " + text).utf8))
+            XCTAssertEqual(Array(record.title.utf8), Array(text.utf8))
+        }
+    }
+
     func testLOCStoreKeepsATransactionalPairAndRevalidatesByETag() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("loc-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -297,10 +338,28 @@ extension WallpierTests {
 
 // MARK: - Fixture
 
+private actor LOCResponseGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !opened else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        opened = true
+        waiters.forEach { $0.resume() }
+        waiters.removeAll()
+    }
+}
+
 private final class LOCFixtureClient: NetworkClient, @unchecked Sendable {
     var metadata = Data(), manifest = Data(), image = Data()
     var metadataTag = "\"m1\"", manifestTag = "\"f1\""
     var redirect: URL?
+    var beforeReply: (() async -> Void)?
+    private let lock = NSLock()
     private(set) var requested: [URL] = []
     private(set) var notModified = 0
     private(set) var deliveredFile: URL?
@@ -312,6 +371,13 @@ private final class LOCFixtureClient: NetworkClient, @unchecked Sendable {
     }
 
     func download(for request: URLRequest) async throws -> (URL, HTTPURLResponse) {
+        await beforeReply?()
+        return try response(for: request)
+    }
+
+    private func response(for request: URLRequest) throws -> (URL, HTTPURLResponse) {
+        lock.lock()
+        defer { lock.unlock() }
         let url = try XCTUnwrap(request.url)
         requested.append(url)
         var body: Data, tag: String?, mime = "application/json"

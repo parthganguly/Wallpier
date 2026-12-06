@@ -204,12 +204,15 @@ final class LOCCorpus {
 
         var setOrder: [String: Int] = [:]
         var records: [(rank: Int, record: LOCRecord)] = []
+        // Compare the original bytes so canonically equivalent but differently spelled statements keep their own text.
+        var classified: [[Data]: (LOCRecord.Rights, String?)] = [:]
         var newest: String?
         for entry in raw.compactMap(\.value) {
             guard let file = files[entry.id], let lccn = itemLCCN(entry.id) else { continue }
             let stem = String(file.name.dropLast(4))
-            guard isValidID(stem), Self.lccn(of: stem) == lccn, let url = fileURL(for: stem),
-                  let fileIndex = Int(stem[stem.index(after: stem.lastIndex(of: "_")!)...]),
+            let prefix = lccn + "_"
+            guard stem.hasPrefix(prefix), let url = fileURL(for: stem),
+                  let fileIndex = Int(stem.dropFirst(prefix.count)),
                   let page = pageURL(lccn: lccn) else { continue }
             let setName = entry.sets.first
             var rank = Int.max
@@ -218,7 +221,14 @@ final class LOCCorpus {
                 rank = setOrder[setName] ?? Int.max
             }
             if let day = entry.updated.map({ String($0.prefix(10)) }), day.count == 10, day > (newest ?? "") { newest = day }
-            let (kind, statement) = classify(entry.rights)
+            let key = entry.rights.map { Data($0.utf8) }
+            let kind: LOCRecord.Rights, statement: String?
+            if let cached = classified[key] {
+                (kind, statement) = cached
+            } else {
+                (kind, statement) = classify(entry.rights)
+                classified[key] = (kind, statement)
+            }
             let dateText = (entry.dateText.first ?? entry.date.first).flatMap { $0.isEmpty ? nil : $0 }
             let people = entry.creators + entry.contributors
             let groups: [[String]] = [[entry.title], entry.otherTitles, entry.subjects, entry.headings, entry.sets,
@@ -275,13 +285,21 @@ private struct LOCPersonEntry: Decodable {
 }
 
 private extension KeyedDecodingContainer {
+    private static func trimmedText(_ value: String) -> String? {
+        guard let first = value.unicodeScalars.first, let last = value.unicodeScalars.last else { return nil }
+        if CharacterSet.whitespacesAndNewlines.contains(first) || CharacterSet.whitespacesAndNewlines.contains(last) {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return value
+    }
+
     func texts(_ key: Key) -> [String] {
         if let list = try? decode([String?].self, forKey: key) {
-            return list.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return list.compactMap { $0.flatMap(Self.trimmedText) }
         }
         if let one = try? decode(String.self, forKey: key) {
-            let text = one.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? [] : [text]
+            return Self.trimmedText(one).map { [$0] } ?? []
         }
         return []
     }
@@ -379,10 +397,12 @@ final class LOCCorpusStore {
         if let current, let state, !force, now().timeIntervalSince(state.checkedAt) < Self.revalidateInterval { return current }
         do {
             let known = current == nil ? nil : state
-            let meta = try await transport.conditionalBytes(from: Self.metadataURL, etag: known?.metadataETag,
+            // These bounded publisher requests are independent. Both must succeed before the pair can advance.
+            async let metadataRequest = transport.conditionalBytes(from: Self.metadataURL, etag: known?.metadataETag,
                                                             maximumBytes: Self.metadataLimit)
-            let manifest = try await transport.conditionalBytes(from: Self.manifestURL, etag: known?.manifestETag,
+            async let manifestRequest = transport.conditionalBytes(from: Self.manifestURL, etag: known?.manifestETag,
                                                                 maximumBytes: Self.manifestLimit)
+            let (meta, manifest) = try await (metadataRequest, manifestRequest)
             if meta.data == nil, manifest.data == nil, let current, var state {
                 state.checkedAt = now()
                 lock.lock(); pointer = state; lock.unlock()
