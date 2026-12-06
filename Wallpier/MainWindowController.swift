@@ -1473,7 +1473,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                     remoteResults.append(contentsOf: added)
                     // After an empty filtered page there is nothing to extend: show and select the first results.
                     if start == 0 { collectionView.reloadData(); restoreSelection() }
-                    else { collectionView.insertItems(at: Set((start..<remoteResults.count).map { IndexPath(item: $0, section: 0) })) }
+                    else if !added.isEmpty {
+                        collectionView.insertItems(at: Set((start..<remoteResults.count).map { IndexPath(item: $0, section: 0) }))
+                    }
                 } else {
                     if query.provider.isCatalog { remoteThumbnailProvider.reset() }
                     let retainedSelection = continuesPage

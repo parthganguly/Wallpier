@@ -74,12 +74,13 @@ extension WallpierTests {
         XCTAssertNotEqual(other.catalog?.creator?.id, accepted.catalog?.creator?.id)
     }
 
-    // An ineligible object, a repeated ID, two eligible objects and a vanished record.
-    private func metServer(base: Int, eligibleCount: Int = 2) -> CatalogRouteClient {
+    // An ineligible object, a repeated ID, eligible objects and a vanished record.
+    private func metServer(base: Int, eligibleCount: Int = 2, order: (() -> [Int])? = nil) -> CatalogRouteClient {
         CatalogRouteClient { url in
             let body: [String: Any]
             if url.lastPathComponent == "search" {
-                body = ["total": 45, "objectIDs": [base, base + 1] + Array((base + 1)...(base + eligibleCount + 1))]
+                let ids = order?() ?? [base, base + 1] + Array((base + 1)...(base + eligibleCount + 1))
+                body = ["total": 45, "objectIDs": ids]
             } else if let id = Int(url.lastPathComponent), id <= base + eligibleCount {
                 body = ["objectID": id, "isPublicDomain": id != base, "title": "Title \(id)",
                         "primaryImage": "https://images.metmuseum.org/CRDImages/ep/original/\(id).jpg",
@@ -115,7 +116,8 @@ extension WallpierTests {
     @MainActor
     func testMetInterruptedFirstPageResumesWithoutLosingOrDuplicatingSelection() async throws {
         let base = 92000001
-        let server = metServer(base: base, eligibleCount: 5)
+        var ordering = (0...5).map { base + $0 }
+        let server = metServer(base: base, eligibleCount: 5) { ordering }
         // Let three ordered cards through before navigation cancels the remaining details.
         server.beforeReply = { url in
             if url.lastPathComponent == String(base + 4) { try await Task.sleep(nanoseconds: 30_000_000_000) }
@@ -141,15 +143,17 @@ extension WallpierTests {
         XCTAssertEqual(controller.previewTitleLabel.stringValue, "Title \(base + 1)")
         controller.nextWallpaper(nil)
         let selection = try XCTUnwrap(controller.state.selectedRemoteIdentity)
-        XCTAssertEqual(selection, controller.remoteResults[1].identityKey)
+        XCTAssertEqual(selection, try XCTUnwrap(controller.remoteResults.dropFirst().first).identityKey)
         controller.showDiscover(provider: .wallhaven)
         await task.value
         XCTAssertTrue(controller.remoteResults.allSatisfy { $0.provider == .wallhaven })
 
         server.beforeReply = nil
+        // A resumed query can move the selected work to another position and replace its prefix.
+        ordering = [base + 5, base + 1, base + 3, base + 2, base + 4]
         controller.showDiscover(provider: .met)
         await controller.searchTask?.value
-        XCTAssertEqual(controller.remoteResults.map(\.wallpaperID), (1...5).map { String(base + $0) })
+        XCTAssertEqual(controller.remoteResults.map(\.wallpaperID), ordering.map(String.init))
         XCTAssertEqual(controller.state.selectedRemoteIdentity, selection)
         XCTAssertEqual(server.requests.filter { $0.lastPathComponent == "search" }.count, 2)
         XCTAssertTrue(controller.loadMoreButton.isEnabled)
