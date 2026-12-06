@@ -158,7 +158,7 @@ extension WallpierTests {
         let bothStarted = expectation(description: "Both publisher files requested before either returns")
         bothStarted.expectedFulfillmentCount = 2
         let gate = LOCResponseGate()
-        fixture.client.beforeReply = {
+        fixture.client.beforeReply = { _ in
             bothStarted.fulfill()
             await gate.wait()
         }
@@ -171,6 +171,41 @@ extension WallpierTests {
         let (a, b) = try await (first, joined)
         XCTAssertTrue(a === b)
         XCTAssertEqual(a.records.count, 7)
+        XCTAssertEqual(fixture.client.requested.count, 2)
+    }
+
+    func testLOCOverlappingRateLimitsKeepTheLongestWait() async throws {
+        let fixture = try LOCFixture()
+        let meta = LOCCorpusStore.metadataURL, manifest = LOCCorpusStore.manifestURL
+        fixture.client.retryDelays = [meta: 1, manifest: 60]
+        let held = LOCResponseGate()
+        let started = expectation(description: "Metadata request admitted")
+        fixture.client.beforeReply = { request in
+            if request.url == meta {
+                started.fulfill()
+                await held.wait()
+            }
+        }
+        let transport = CatalogTransport(hosts: ["data.labs.loc.gov"], client: fixture.client)
+        func retryDelay(_ url: URL) async throws -> TimeInterval {
+            do {
+                _ = try await transport.conditionalBytes(from: url, etag: nil)
+                XCTFail("Expected a rate limit")
+                return 0
+            } catch RemoteProviderError.rateLimited(let delay) {
+                return try XCTUnwrap(delay)
+            }
+        }
+
+        async let late = retryDelay(meta)
+        await fulfillment(of: [started], timeout: 5)
+        let first = try await retryDelay(manifest)
+        await held.open()
+        let second = try await late
+        let retry = try await retryDelay(manifest)
+        XCTAssertEqual(first, 60)
+        XCTAssertGreaterThan(second, 1, "The late one-second response must report the outstanding longer wait")
+        XCTAssertGreaterThan(retry, 1, "A new caller must observe the same cooldown")
         XCTAssertEqual(fixture.client.requested.count, 2)
     }
 
@@ -358,7 +393,8 @@ private final class LOCFixtureClient: NetworkClient, @unchecked Sendable {
     var metadata = Data(), manifest = Data(), image = Data()
     var metadataTag = "\"m1\"", manifestTag = "\"f1\""
     var redirect: URL?
-    var beforeReply: (() async -> Void)?
+    var beforeReply: ((URLRequest) async -> Void)?
+    var retryDelays: [URL: Int] = [:]
     private let lock = NSLock()
     private(set) var requested: [URL] = []
     private(set) var notModified = 0
@@ -371,7 +407,7 @@ private final class LOCFixtureClient: NetworkClient, @unchecked Sendable {
     }
 
     func download(for request: URLRequest) async throws -> (URL, HTTPURLResponse) {
-        await beforeReply?()
+        await beforeReply?(request)
         return try response(for: request)
     }
 
@@ -390,6 +426,11 @@ private final class LOCFixtureClient: NetworkClient, @unchecked Sendable {
         if let tag, request.value(forHTTPHeaderField: "If-None-Match") == tag { status = 304; body = Data(); notModified += 1 }
         var headers = ["Content-Type": mime]
         headers["ETag"] = tag
+        if let delay = retryDelays[url] {
+            status = 429
+            headers["Retry-After"] = String(delay)
+            body = Data()
+        }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try body.write(to: file)
         if url.path.hasPrefix("/free-to-use/data/") { deliveredFile = file }
