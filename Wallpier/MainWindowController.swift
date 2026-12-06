@@ -240,6 +240,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// Loaded creator results for this session, by provider and creator ID; Retry clears an entry.
     private var creatorCache: [String: CreatorSearchResult] = [:]
     private var creatorTask: Task<Void, Never>?
+    private var similarWorksTask: Task<Void, Never>?
     private var creatorGeneration = UUID()
     private var lastAppendFailure: Date?
     /// After a failed page, further pages wait this long; Next is re-enabled when it ends.
@@ -250,6 +251,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private var pendingAdvance: PendingAdvance?
     /// Bumped by every selection change, so a pending move can tell the user went elsewhere and came back.
     private var selectionRevision = 0
+    private let appendErrorPrefix = "Couldn’t load more results. "
     private var loadingMoreStatus: String { "Loading more results from \(discoverName)…" }
     private var discoverName: String { state.discoverProvider.displayName }
     private var draftQuery: DiscoverQuery {
@@ -384,6 +386,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     let sourceNavigatorButton = NSButton()
     private let sourceNavigatorController = SourceNavigatorPopoverController()
     private(set) lazy var sourceNavigatorPopover = makeSourceNavigatorPopover()
+    private let similarWorksController = SimilarWorksViewController()
+    private lazy var similarWorksPopover: NSPopover = {
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentSize = NSSize(width: 500, height: 440)
+        popover.contentViewController = similarWorksController
+        popover.delegate = self
+        return popover
+    }()
     private weak var responderBeforeSourceNavigator: NSResponder?
     private var activatedSourceNavigatorDestination = false
     let rotationButton = NSButton()
@@ -506,6 +517,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         statusClearTask?.cancel()
         appendRetryTask?.cancel()
         creatorTask?.cancel()
+        similarWorksTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -1280,7 +1292,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         reconcileCreatorLevel()
         updateSourceUI(revealSidebar: true)
         if state.currentSource == .discover && remoteResults.isEmpty && creatorLevel == nil { performSearch(page: 1, appending: false) }
-        else { reloadCurrentSource() }
+        else {
+            reloadCurrentSource()
+            resumeIncompleteMetPage()
+        }
         if let scroll = pendingCreatorScroll { pendingCreatorScroll = nil; restoreScroll(scroll) }
     }
 
@@ -1386,9 +1401,13 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         searchTask?.cancel()
         let generation = UUID()
         searchGeneration = generation
+        let retryingVisibleFailure = statusLabel.stringValue == searchErrorText
+            || statusLabel.stringValue.hasPrefix(appendErrorPrefix)
         searchErrorText = nil
         if !appending, statusLabel.textColor == Theme.statusError {
             showStatus("", isError: false)
+        } else if appending, retryingVisibleFailure {
+            showStatus(loadingMoreStatus, isError: false)
         }
         if !appending { pendingAdvance = nil }
         if !appending && !state.discoverProvider.isCatalog {
@@ -1412,13 +1431,32 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 case .openverse(let options): result = try await openverseProvider.search(options: options, page: page)
                 case .cma(let options): result = try await cmaProvider.search(options: options, page: page)
                 case .catalog(let source, let options):
-                    result = try await catalogLibrary.search(source, query: options, page: page)
+                    if source == .met, page == 1, remoteResults.isEmpty {
+                        result = try await catalogLibrary.search(source, query: options, page: page) { first, total in
+                            guard !Task.isCancelled, self.searchGeneration == generation,
+                                  self.state.currentSource == .discover, self.state.discoverProvider == .met else { return }
+                            self.remoteThumbnailProvider.reset()
+                            self.remoteResults = [first]
+                            self.resultOptions = query
+                            // Page one remains available to finish if navigation interrupts this request.
+                            self.currentPage = 0; self.lastPage = 1; self.totalResults = max(1, total ?? 1); self.hiddenResults = 0
+                            self.state.selectedRemoteIdentity = first.identityKey
+                            self.reloadCurrentSource()
+                        }
+                    } else {
+                        result = try await catalogLibrary.search(source, query: options, page: page)
+                    }
                 }
                 try Task.checkCancellation()
                 guard searchGeneration == generation, state.currentSource == .discover, state.discoverProvider == query.provider else { return }
+                // A retry can return a different first page. Only extend the displayed card when
+                // its metadata and media also match the verified first result of the same query.
+                let finishesPrefix = hasIncompleteMetPage && resultOptions == query
+                    && remoteResults.first == result.wallpapers.first
+                let appendsPage = appending && page > 1
                 resultOptions = query
-                hiddenResults = (appending ? hiddenResults : 0) + result.hiddenCount
-                if appending {
+                hiddenResults = (appendsPage ? hiddenResults : 0) + result.hiddenCount
+                if appendsPage || finishesPrefix {
                     let known = Set(remoteResults.map(\.identityKey))
                     let added = result.wallpapers.filter { !known.contains($0.identityKey) }
                     let start = remoteResults.count
@@ -1465,7 +1503,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                         guard let self, !Task.isCancelled, lastAppendFailure == failure else { return }
                         updateControlAvailability()
                     }
-                    showStatus("Couldn’t load more results. \(friendlyMessage(for: error, source: query.provider.displayName))", isError: true)
+                    showStatus(appendErrorPrefix + friendlyMessage(for: error, source: query.provider.displayName), isError: true)
                 } else {
                     let message = friendlyMessage(for: error, source: query.provider.displayName)
                     searchErrorText = message
@@ -1474,6 +1512,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 updateEmptyAndPagination(); updateControlAvailability()
             }
         }
+    }
+
+    private var hasIncompleteMetPage: Bool {
+        state.discoverProvider == .met && currentPage == 0 && !remoteResults.isEmpty
+    }
+
+    private func resumeIncompleteMetPage() {
+        guard state.currentSource == .discover, creatorLevel == nil, hasIncompleteMetPage else { return }
+        performSearch(page: 1, appending: true)
     }
 
     @objc private func galleryDidScroll(_ notification: Notification) { loadMoreIfNeeded() }
@@ -1760,6 +1807,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         updateSourceUI()
         reloadCurrentSource()
         restoreScroll(level.parentScrollY)
+        resumeIncompleteMetPage()
         window?.makeFirstResponder(collectionView)
     }
 
@@ -3049,7 +3097,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     @objc func toggleFavorite(_ sender: Any?) {
         guard let ref = selectedReference else { return }
         if let index = state.favorites.firstIndex(where: { $0.identityKey == ref.identityKey }) {
-            return setMembership(ref, in: .favorites, at: index, member: false)
+            setMembership(ref, in: .favorites, at: index, member: false)
+            return
         }
         guard !ref.isBrowseOnly else { return }
         setMembership(ref, in: .favorites, at: state.favorites.count, member: true, addition: true)
@@ -3088,15 +3137,16 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// change registers its opposite with the window's Undo (⌘Z, ⇧⌘Z) for this session only, which
     /// also retires any obsolete Redo; a change that changes nothing registers nothing. Restoring
     /// the desktop is the separate, persistent Undo Wallpaper Change.
-    private func setMembership(_ ref: WallpaperReference, in list: MemberList, at index: Int, member: Bool, addition: Bool = false) {
+    @discardableResult
+    private func setMembership(_ ref: WallpaperReference, in list: MemberList, at index: Int, member: Bool, addition: Bool = false) -> Bool {
         var members: [WallpaperReference], name: String
         switch list {
         case .favorites: members = state.favorites; name = "Favorites"
         case .collection(let id):
-            guard let collection = state.collections.first(where: { $0.id == id }) else { return }
+            guard let collection = state.collections.first(where: { $0.id == id }) else { return false }
             members = collection.wallpapers; name = "“\(collection.name)”"
         }
-        guard members.contains(where: { $0.identityKey == ref.identityKey }) != member else { return }
+        guard members.contains(where: { $0.identityKey == ref.identityKey }) != member else { return true }
         // Removing the member rotation last used keeps rotation's place: it continues with the one that followed.
         if !member, case .collection(let id) = list, id == state.activeRotationCollectionID, state.rotationCursor == ref.identityKey,
            let position = members.firstIndex(where: { $0.identityKey == ref.identityKey }) {
@@ -3106,19 +3156,24 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         switch list {
         case .favorites: state.favorites = members
         case .collection(let id):
-            guard let position = state.collections.firstIndex(where: { $0.id == id }) else { return }
+            guard let position = state.collections.firstIndex(where: { $0.id == id }) else { return false }
             state.collections[position] = WallpaperCollection(id: id, name: state.collections[position].name, wallpapers: members)
         }
         // In the list being viewed, select the restored wallpaper, or keep the grid position after a removal.
         let viewing = currentList == list
         if viewing, !members.isEmpty { state.selectedRemoteIdentity = member ? ref.identityKey : members[min(index, members.count - 1)].identityKey }
-        saveState(); refreshCollectionControls()
+        let saved = saveState(); refreshCollectionControls()
         if viewing { reloadCurrentSource() } else { updateSelectionSummary() }
         if let undoManager = window?.undoManager {
             undoManager.registerUndo(withTarget: self) { $0.setMembership(ref, in: list, at: index, member: !member, addition: addition) }
             undoManager.setActionName(addition ? "Add to \(name)" : "Remove from \(name)")
         }
-        showStatus(member ? "\(addition ? "Added" : "Restored") \(ref.displayTitle) to \(name)." : "Removed \(ref.displayTitle) from \(name).", isError: false)
+        if saved {
+            showStatus(member ? "\(addition ? "Added" : "Restored") \(ref.displayTitle) to \(name)." : "Removed \(ref.displayTitle) from \(name).", isError: false)
+        } else {
+            showStatus("", isError: true)
+        }
+        return saved
     }
 
     /// Adds dropped wallpapers (by identity) to Favorites or a collection.
@@ -3404,6 +3459,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     func popoverDidClose(_ notification: Notification) {
+        if similarWorksTask != nil, (notification.object as? NSPopover) === similarWorksPopover {
+            similarWorksTask?.cancel()
+            similarWorksTask = nil
+            return
+        }
         guard (notification.object as? NSPopover) === sourceNavigatorPopover else { return }
         let priorResponder = responderBeforeSourceNavigator
         responderBeforeSourceNavigator = nil
@@ -4338,6 +4398,44 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     // MARK: - Menus
 
+    @objc func showSimilarWorks(_ sender: Any?) {
+        guard let window, window.attachedSheet == nil, let seed = selectedReference, SimilarWorks.supports(seed) else { return }
+        if similarWorksPopover.isShown { similarWorksPopover.performClose(sender); return }
+        sourceNavigatorPopover.performClose(nil)
+        rotationPopover.performClose(nil)
+        similarWorksController.begin(for: seed)
+        similarWorksController.openSource = { [weak self] reference in
+            guard let self, let url = browsableSourceURL(reference) else { return }
+            urlOpener(url)
+        }
+        similarWorksController.addToCollection = { [weak self] reference, collectionID in
+            self?.addSimilarWork(reference, to: collectionID) ?? .unavailable
+        }
+        let anchor: NSView = moreButton.window != nil && !moreButton.isHiddenOrHasHiddenAncestor
+            ? moreButton : window.contentView ?? moreButton
+        similarWorksPopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+
+        let scan = Task.detached(priority: .userInitiated) { try SimilarWorks.suggestions(for: seed) }
+        similarWorksTask = Task { [weak self] in
+            let suggestions = await withTaskCancellationHandler {
+                (try? await scan.value) ?? []
+            } onCancel: {
+                scan.cancel()
+            }
+            guard let self, !Task.isCancelled else { return }
+            similarWorksTask = nil
+            similarWorksController.show(suggestions, collections: state.collections, thumbnails: remoteThumbnailProvider)
+        }
+    }
+
+    func addSimilarWork(_ reference: WallpaperReference, to id: UUID) -> SimilarWorkSaveResult {
+        guard canPersistChanges, SimilarWorks.supports(reference), CatalogLibrary.canUse(reference),
+              let collection = state.collections.first(where: { $0.id == id }) else { return .unavailable }
+        guard !collection.wallpapers.contains(where: { $0.identityKey == reference.identityKey }) else { return .alreadyInCollection }
+        return setMembership(reference, in: .collection(id), at: collection.wallpapers.count, member: true, addition: true)
+            ? .added : .unsaved
+    }
+
     /// The selected wallpaper's actions: the ⋯ button, a right-click, and Wallpaper ▸ share it.
     func itemMenu() -> NSMenu {
         let menu = NSMenu()
@@ -4357,6 +4455,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             menu.addItem(.separator())
         }
         if let ref = selectedReference {
+            if SimilarWorks.supports(ref) { add("More Like This", #selector(showSimilarWorks(_:))) }
             if let creator = pivotCreator { add("More by \(creator.name)", #selector(showCreator(_:))) }
             if let account = pivotAccount { add("More from \(account.name)", #selector(showCreator(_:))) }
             if creatorLevel != nil { add("Back to Gallery", #selector(closeCreator(_:))) }
@@ -4494,6 +4593,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             else if let account = pivotAccount { menuItem.title = "More from \(account.name)" }
             else { menuItem.title = "More by Creator" }
             return pivotCreator != nil || pivotAccount != nil
+        case #selector(showSimilarWorks(_:)):
+            return selectedReference.map(SimilarWorks.supports) == true && window?.attachedSheet == nil
         case #selector(closeCreator(_:)): return creatorLevel != nil
         case #selector(makeThumbnailsLarger(_:)): return thumbnailSizeIndex < GalleryLayout.thumbnailWidths.count - 1
         case #selector(makeThumbnailsSmaller(_:)): return thumbnailSizeIndex > 0

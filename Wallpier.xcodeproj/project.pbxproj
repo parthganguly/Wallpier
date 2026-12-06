@@ -16,6 +16,7 @@
 		B2AE91873041EC41004BF2F2 /* ThumbnailProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91863041EC41004BF2F2 /* ThumbnailProvider.swift */; };
 		D0E5A1063041EC50004BF2F2 /* SidebarController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0E5A1053041EC50004BF2F2 /* SidebarController.swift */; };
 		D0E5A1F03041EC50004BF2F2 /* SourceNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0E5A1F13041EC50004BF2F2 /* SourceNavigation.swift */; };
+		6E92BD9333A5AB3EA06652A5 /* SimilarWorks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E92BD9433A5AB3EA06652A5 /* SimilarWorks.swift */; };
 		D0E5A1043041EC50004BF2F2 /* PreviewViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0E5A1033041EC50004BF2F2 /* PreviewViews.swift */; };
 		D0E5A1023041EC50004BF2F2 /* GalleryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0E5A1013041EC50004BF2F2 /* GalleryViews.swift */; };
 		B2AE91893041EC41004BF2F2 /* WallpaperCollectionViewItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2AE91883041EC41004BF2F2 /* WallpaperCollectionViewItem.swift */; };
@@ -53,7 +54,7 @@
 		7F2EBF4FFA05F16435DF2E11 /* FlickrFeedAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E03519A869EB97AC97A0184C /* FlickrFeedAdapter.swift */; };
 		754F0604C2E5CC8AB616D47A /* NGACatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D4C4B44A0C9F03AE01E36F6 /* NGACatalogAdapter.swift */; };
 		1778AEEFEE72F3774ABF58FC /* SAAMCatalog.jsonz in Resources */ = {isa = PBXBuildFile; fileRef = EBB36A2FE407726C2F99D86D /* SAAMCatalog.jsonz */; };
-		8C3ECE8CE03AA85F19E3DBE9 /* artic-corpus.json.deflate in Resources */ = {isa = PBXBuildFile; fileRef = 6A04FC7644F1F287931BD047 /* artic-corpus.json.deflate */; };
+		8C3ECE8CE03AA85F19E3DBE9 /* artic-corpus.bin.zlib in Resources */ = {isa = PBXBuildFile; fileRef = 6A04FC7644F1F287931BD047 /* artic-corpus.bin.zlib */; };
 		D44DE77F5ADA1A59871AAC82 /* nga-corpus.json.deflate in Resources */ = {isa = PBXBuildFile; fileRef = B648D9384B80112031420217 /* nga-corpus.json.deflate */; };
 		301BAB2F4D1D2295F8E38813 /* SAAMCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5BC313C88B61979015E57E1 /* SAAMCatalog.swift */; };
 		9AA0DDAD8E1C64E1020DA03C /* SAAMCatalogAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E86046405A58063C639AF80D /* SAAMCatalogAdapter.swift */; };
@@ -101,6 +102,7 @@
 		B2AE91863041EC41004BF2F2 /* ThumbnailProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThumbnailProvider.swift; sourceTree = "<group>"; };
 		D0E5A1053041EC50004BF2F2 /* SidebarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarController.swift; sourceTree = "<group>"; };
 		D0E5A1F13041EC50004BF2F2 /* SourceNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceNavigation.swift; sourceTree = "<group>"; };
+		6E92BD9433A5AB3EA06652A5 /* SimilarWorks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SimilarWorks.swift; sourceTree = "<group>"; };
 		D0E5A1033041EC50004BF2F2 /* PreviewViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewViews.swift; sourceTree = "<group>"; };
 		D0E5A1013041EC50004BF2F2 /* GalleryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryViews.swift; sourceTree = "<group>"; };
 		B2AE91883041EC41004BF2F2 /* WallpaperCollectionViewItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpaperCollectionViewItem.swift; sourceTree = "<group>"; };
@@ -142,7 +144,7 @@
 		E03519A869EB97AC97A0184C /* FlickrFeedAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FlickrFeedAdapter.swift"; sourceTree = "<group>"; };
 		2D4C4B44A0C9F03AE01E36F6 /* NGACatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NGACatalogAdapter.swift"; sourceTree = "<group>"; };
 		EBB36A2FE407726C2F99D86D /* SAAMCatalog.jsonz */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Resources/SAAMCatalog.jsonz"; sourceTree = "<group>"; };
-		6A04FC7644F1F287931BD047 /* artic-corpus.json.deflate */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Resources/artic-corpus.json.deflate"; sourceTree = "<group>"; };
+		6A04FC7644F1F287931BD047 /* artic-corpus.bin.zlib */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Resources/artic-corpus.bin.zlib"; sourceTree = "<group>"; };
 		B648D9384B80112031420217 /* nga-corpus.json.deflate */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Resources/nga-corpus.json.deflate"; sourceTree = "<group>"; };
 		B5BC313C88B61979015E57E1 /* SAAMCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SAAMCatalog.swift"; sourceTree = "<group>"; };
 		E86046405A58063C639AF80D /* SAAMCatalogAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SAAMCatalogAdapter.swift"; sourceTree = "<group>"; };
@@ -220,7 +222,7 @@
 				B5BC313C88B61979015E57E1 /* SAAMCatalog.swift */,
 				B648D9384B80112031420217 /* nga-corpus.json.deflate */,
 				EBB36A2FE407726C2F99D86D /* SAAMCatalog.jsonz */,
-				6A04FC7644F1F287931BD047 /* artic-corpus.json.deflate */,
+				6A04FC7644F1F287931BD047 /* artic-corpus.bin.zlib */,
 				2D4C4B44A0C9F03AE01E36F6 /* NGACatalogAdapter.swift */,
 				E03519A869EB97AC97A0184C /* FlickrFeedAdapter.swift */,
 				A854246FC2A76F74F26BC089 /* EndlessSkyCatalogAdapter.swift */,
@@ -233,6 +235,7 @@
 				B2AE91863041EC41004BF2F2 /* ThumbnailProvider.swift */,
 				D0E5A1053041EC50004BF2F2 /* SidebarController.swift */,
 				D0E5A1F13041EC50004BF2F2 /* SourceNavigation.swift */,
+				6E92BD9433A5AB3EA06652A5 /* SimilarWorks.swift */,
 				D0E5A1033041EC50004BF2F2 /* PreviewViews.swift */,
 				D0E5A1013041EC50004BF2F2 /* GalleryViews.swift */,
 				B2AE91883041EC41004BF2F2 /* WallpaperCollectionViewItem.swift */,
@@ -407,7 +410,7 @@
 			files = (
 				D44DE77F5ADA1A59871AAC82 /* nga-corpus.json.deflate in Resources */,
 				1778AEEFEE72F3774ABF58FC /* SAAMCatalog.jsonz in Resources */,
-				8C3ECE8CE03AA85F19E3DBE9 /* artic-corpus.json.deflate in Resources */,
+				8C3ECE8CE03AA85F19E3DBE9 /* artic-corpus.bin.zlib in Resources */,
 				B2AE91553041EC40004BF2F2 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -457,6 +460,7 @@
 				B2AE91873041EC41004BF2F2 /* ThumbnailProvider.swift in Sources */,
 				D0E5A1063041EC50004BF2F2 /* SidebarController.swift in Sources */,
 				D0E5A1F03041EC50004BF2F2 /* SourceNavigation.swift in Sources */,
+				6E92BD9333A5AB3EA06652A5 /* SimilarWorks.swift in Sources */,
 				D0E5A1043041EC50004BF2F2 /* PreviewViews.swift in Sources */,
 				D0E5A1023041EC50004BF2F2 /* GalleryViews.swift in Sources */,
 				B2AE91893041EC41004BF2F2 /* WallpaperCollectionViewItem.swift in Sources */,

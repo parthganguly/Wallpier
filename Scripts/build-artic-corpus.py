@@ -19,8 +19,8 @@ gains an id — none is invented.
 The program is text-only: Wallpier never fetches AIC media (the API/IIIF image endpoints refuse
 unauthorised clients), so no image address is stored and none is built.
 
-Output: compact JSON with short keys, raw DEFLATE (`wbits=-15`), which Foundation reads with
-`NSData.decompressed(using: .zlib)` — verified interoperable on macOS 12+.
+Output: AIC1, a zlib-compressed UTF-8 string table and ordered artwork records. The header
+retains the original archive digest, snapshot date, generation date and exclusion counts.
 
     python3 -I Scripts/build-artic-corpus.py --self-test
     python3 -I Scripts/build-artic-corpus.py --archive /path/to/artic-api-data.tar.bz2
@@ -33,6 +33,7 @@ import bz2
 import hashlib
 import json
 import re
+import struct
 import sys
 import tarfile
 import zlib
@@ -40,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_OUTPUT = REPO_ROOT / "Wallpier" / "Resources" / "artic-corpus.json.deflate"
+DEFAULT_OUTPUT = REPO_ROOT / "Wallpier" / "Resources" / "artic-corpus.bin.zlib"
 
 # Pinned upstream, recorded from receipts before this generator first ran. Never update these from a
 # download alone: a new snapshot is a deliberate rerun after the receipts are re-verified.
@@ -154,10 +155,29 @@ def build_corpus(members, generated_at):
 
 
 def serialize(document):
-    """Compact JSON, UTF-8, then raw DEFLATE: what `NSData.decompressed(using: .zlib)` expects."""
-    json_bytes = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
-    return compressor.compress(json_bytes) + compressor.flush()
+    """AIC1 stores each distinct factual string once. All integer words are little-endian uint32.
+
+    The first eight bytes are the magic and uncompressed size. Inside the checksummed zlib stream
+    come header length, string count, work count, the UTF-8 JSON header, length-prefixed UTF-8
+    strings, then ten words per work. Zero means absent for both string indices and artist IDs.
+    """
+    rows = document["rows"]
+    metadata = {key: value for key, value in document.items() if key != "rows"}
+    header = json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    strings = {"": 0}
+    records = bytearray()
+    for row in rows:
+        indices = [strings.setdefault(row[key], len(strings)) if key in row else 0
+                   for key in ("t", "d", "a", "n", "m", "y", "o", "r")]
+        records.extend(struct.pack("<10I", row["i"], row.get("v", 0), *indices))
+    payload = bytearray(struct.pack("<3I", len(header), len(strings), len(rows)))
+    payload.extend(header)
+    for text in strings:
+        value = text.encode("utf-8")
+        payload.extend(struct.pack("<I", len(value)))
+        payload.extend(value)
+    payload.extend(records)
+    return b"AIC1" + struct.pack("<I", len(payload)) + zlib.compress(payload, 9)
 
 
 def open_archive(path):
@@ -281,8 +301,24 @@ def self_test():
     assert rows[25]["n"] == "A. Maker"
 
     serialized = serialize(document)
-    round_trip = zlib.decompress(serialized, wbits=-15)
-    assert round_trip == json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert serialized[:4] == b"AIC1"
+    round_trip = zlib.decompress(serialized[8:])
+    assert len(round_trip) == struct.unpack_from("<I", serialized, 4)[0]
+    header_size, text_count, work_count = struct.unpack_from("<3I", round_trip)
+    pos = 12 + header_size
+    assert json.loads(round_trip[12:pos]) == {k: v for k, v in document.items() if k != "rows"}
+    strings = []
+    for _ in range(text_count):
+        length, = struct.unpack_from("<I", round_trip, pos)
+        pos += 4
+        strings.append(round_trip[pos:pos+length].decode("utf-8"))
+        pos += length
+    assert strings[0] == ""
+    decoded = []
+    for object_id, artist_id, *indices in struct.iter_unpack("<10I", round_trip[pos:]):
+        fields = {k: strings[i] for k, i in zip(("t", "d", "a", "n", "m", "y", "o", "r"), indices) if i}
+        decoded.append(dict(fields, i=object_id, **({"v": artist_id} if artist_id else {})))
+    assert len(decoded) == work_count and decoded == document["rows"]
     expected_creatorless = sum(1 for row in document["rows"] if "v" not in row)
     assert expected_creatorless == 4, expected_creatorless
     assert counts["noCreator"] == expected_creatorless, counts
