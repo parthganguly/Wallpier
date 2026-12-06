@@ -1,6 +1,7 @@
 import Foundation
 import ImageIO
 import XCTest
+import zlib
 @testable import Wallpier
 
 extension WallpierTests {
@@ -1125,18 +1126,75 @@ extension WallpierTests {
         return row
     }
 
-    /// A corpus in the generator's exact wire format, deflated the way the generator deflates it.
-    private func articCorpus(rows: [[String: Any]]) throws -> ArticCorpus {
-        let document: [String: Any] = [
+    private func articFixture(rows: [[String: Any]], editPayload: (inout Data) -> Void = { _ in }) throws -> Data {
+        let header = try JSONSerialization.data(withJSONObject: [
             "source": "artic",
             "archiveSHA256": "632d9b8796015c577ca54120a5466a8cd916ad24ff522b2650a9ef29573f7892",
-            "snapshotDate": "2026-10-18",
-            "generatedAt": "2026-11-30T00:00:00Z",
+            "snapshotDate": "2026-10-18", "generatedAt": "2026-11-30T00:00:00Z",
             "counts": ["rows": rows.count, "kept": rows.count, "noCreator": 0, "excludedBy": [String: Int]()],
-            "rows": rows
-        ]
-        let json = try JSONSerialization.data(withJSONObject: document)
-        return try ArticCorpus.decode(try (json as NSData).compressed(using: .zlib) as Data)
+        ] as [String: Any])
+        func word(_ n: Int) -> Data {
+            withUnsafeBytes(of: UInt32(n).littleEndian) { Data($0) }
+        }
+        var strings = [Data()], records = Data()
+        for row in rows.sorted(by: { ($0["i"] as! Int) < ($1["i"] as! Int) }) {
+            records.append(word(row["i"] as! Int))
+            records.append(word(row["v"] as? Int ?? 0))
+            for key in ["t", "d", "a", "n", "m", "y", "o", "r"] {
+                guard let value = row[key] as? String else { records.append(word(0)); continue }
+                let bytes = Data(value.utf8)
+                if !strings.contains(bytes) { strings.append(bytes) }
+                records.append(word(try XCTUnwrap(strings.firstIndex(of: bytes))))
+            }
+        }
+        var payload = word(header.count) + word(strings.count) + word(rows.count) + header
+        for string in strings { payload.append(word(string.count)); payload.append(string) }
+        payload.append(records)
+        editPayload(&payload)
+        var length = compressBound(UInt(payload.count))
+        var encoded = Data(count: Int(length))
+        let status = encoded.withUnsafeMutableBytes { output in
+            payload.withUnsafeBytes { input in
+                compress2(output.bindMemory(to: UInt8.self).baseAddress, &length,
+                          input.bindMemory(to: UInt8.self).baseAddress, UInt(input.count), Z_BEST_SPEED)
+            }
+        }
+        XCTAssertEqual(status, Z_OK)
+        return Data("AIC1".utf8) + word(payload.count) + encoded.prefix(Int(length))
+    }
+
+    private func articCorpus(rows: [[String: Any]]) throws -> ArticCorpus {
+        try ArticCorpus.decode(articFixture(rows: rows))
+    }
+
+    func testCatalogArticCompactResourceBoundsAndLocaleFolding() throws {
+        let rows = [articRow(9, title: "IŞIK", medium: "Ｃａｆｅ\u{301}"), articRow(12, title: "A\u{0}B"),
+                    articRow(21, title: "a가")]
+        let valid = try articFixture(rows: rows)
+        for identifier in ["en_US", "tr_TR", "lt_LT"] {
+            let locale = Locale(identifier: identifier)
+            let corpus = try ArticCorpus.decode(valid, locale: locale)
+            for query in ["ışık", "isik", "cafe", "K\u{0}café", "a\u{0}b", "가"] {
+                let fold: (String) -> String = {
+                    $0.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: locale)
+                }
+                let expected = rows.filter { row in
+                    fold(["t", "d", "a", "n", "m", "y", "o", "r"].compactMap { row[$0] as? String }
+                        .joined(separator: "\u{0}")).contains(fold(query))
+                }
+                XCTAssertEqual(corpus.matching(query, creator: nil).map(\.id), expected.compactMap { $0["i"] as? Int })
+            }
+        }
+        var tooLarge = valid
+        tooLarge.replaceSubrange(4..<8, with: [255, 255, 255, 255])
+        var wrongChecksum = valid
+        wrongChecksum[wrongChecksum.count - 1] ^= 1
+        let invalidIndex = try articFixture(rows: rows) { $0.replaceSubrange(($0.count - 4)..<$0.count, with: [255, 255, 255, 255]) }
+        let missingWord = try articFixture(rows: rows) { $0.removeLast() }
+        let duplicateID = try articFixture(rows: [articRow(1), articRow(1)])
+        for invalid in [tooLarge, wrongChecksum, valid.dropLast(), valid + Data([0]), invalidIndex, missingWord, duplicateID] {
+            XCTAssertThrowsError(try ArticCorpus.decode(invalid))
+        }
     }
 
     func testCatalogArticCorpusDecodeShowsThePinnedSnapshot() throws {
@@ -1303,7 +1361,7 @@ extension WallpierTests {
     /// broken build, not an empty source.
     func testCatalogArticBundledSnapshotIsThePinnedTextOnlySource() async throws {
         let adapter = ArticCatalogAdapter()
-        let corpus = try XCTUnwrap(adapter.corpus, "the bundled AIC snapshot must decode; regenerate Wallpier/Resources/artic-corpus.json.deflate")
+        let corpus = try XCTUnwrap(adapter.corpus, "the bundled AIC snapshot must decode; regenerate Wallpier/Resources/artic-corpus.bin.zlib")
         XCTAssertEqual(corpus.header.source, "artic")
         XCTAssertEqual(corpus.header.snapshotDate, "2026-10-18")
         XCTAssertEqual(corpus.header.archiveSHA256, "632d9b8796015c577ca54120a5466a8cd916ad24ff522b2650a9ef29573f7892")

@@ -32,8 +32,10 @@ jobs:
           xcodebuild -version
           xcrun swift --version
           uname -m
-      - name: NGA corpus generator self-test
-        run: python3 -I Scripts/build-nga-corpus.py --self-test
+      - name: Corpus generator self-tests
+        run: |
+          python3 -I Scripts/build-nga-corpus.py --self-test
+          python3 -I Scripts/build-artic-corpus.py --self-test
       - name: Deterministic tests (reviewed allowlist only)
         shell: bash
         run: |
