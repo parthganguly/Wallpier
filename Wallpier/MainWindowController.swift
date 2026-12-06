@@ -1450,6 +1450,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                                 self.totalResults = max(prefix.count, total ?? prefix.count)
                                 self.collectionView.insertItems(at: Set((start..<prefix.count).map { IndexPath(item: $0, section: 0) }))
                                 self.updateEmptyAndPagination()
+                                self.updateControlAvailability()
                             }
                         }
                     } else {
@@ -1460,8 +1461,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 guard searchGeneration == generation, state.currentSource == .discover, state.discoverProvider == query.provider else { return }
                 // A retry can return a different first page. Keep displayed cards only when
                 // their metadata and media match the ordered verified prefix for the same query.
-                let finishesPrefix = hasIncompleteMetPage && resultOptions == query
-                    && result.wallpapers.starts(with: remoteResults)
+                let continuesPage = hasIncompleteMetPage && resultOptions == query
+                let finishesPrefix = continuesPage && result.wallpapers.starts(with: remoteResults)
                 let appendsPage = appending && page > 1
                 resultOptions = query
                 hiddenResults = (appendsPage ? hiddenResults : 0) + result.hiddenCount
@@ -1475,8 +1476,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                     else { collectionView.insertItems(at: Set((start..<remoteResults.count).map { IndexPath(item: $0, section: 0) })) }
                 } else {
                     if query.provider.isCatalog { remoteThumbnailProvider.reset() }
+                    let retainedSelection = continuesPage
+                        ? result.wallpapers.first { $0.identityKey == state.selectedRemoteIdentity }
+                        : nil
                     remoteResults = result.wallpapers
-                    state.selectedRemoteIdentity = remoteResults.first?.identityKey
+                    state.selectedRemoteIdentity = retainedSelection?.identityKey ?? remoteResults.first?.identityKey
                     collectionView.reloadData(); restoreSelection()
                 }
                 currentPage = result.currentPage; lastPage = result.lastPage; totalResults = result.total
