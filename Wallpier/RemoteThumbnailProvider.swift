@@ -4,6 +4,7 @@ import os.log
 
 class RemoteThumbnailProvider {
     private let cache = NSCache<NSString, NSImage>()
+    private let latestByURL = NSCache<NSString, NSImage>()
     private let session: URLSession
     private let decodeQueue: OperationQueue = {
         let queue = OperationQueue()
@@ -65,6 +66,8 @@ class RemoteThumbnailProvider {
         session = URLSession(configuration: configuration, delegate: redirects, delegateQueue: nil)
         cache.countLimit = 100
         cache.totalCostLimit = 32 * 1_024 * 1_024
+        latestByURL.countLimit = 24
+        latestByURL.totalCostLimit = 8 * 1_024 * 1_024
     }
 
     deinit {
@@ -85,6 +88,11 @@ class RemoteThumbnailProvider {
         cache.removeAllObjects()
     }
 
+    /// Returns an already-decoded thumbnail from the in-memory cache without starting any network or disk work.
+    func cachedImage(for url: URL) -> NSImage? {
+        latestByURL.object(forKey: url.absoluteString as NSString)
+    }
+
     func requestThumbnail(
         for url: URL,
         maximumPixelSize: Int = 420,
@@ -94,6 +102,8 @@ class RemoteThumbnailProvider {
         if CMAURLPolicy.isCMAHost(url), !CMAURLPolicy.isImageHostURL(url) { completion(nil); return }
         if !canLoad(url) { completion(nil); return }
         let key = "\(url.absoluteString)#\(maximumPixelSize)" as NSString
+        let discoveryKey: NSString? = ["api.nga.gov", SAAMCatalogAdapter.idsHost].contains(url.host?.lowercased())
+            ? url.absoluteString as NSString : nil
         if let cached = cache.object(forKey: key) {
             completion(cached)
             return
@@ -126,7 +136,7 @@ class RemoteThumbnailProvider {
             guard error == nil,
                   let response = response as? HTTPURLResponse,
                   let data, Self.accepts(response, for: url, byteCount: data.count) else {
-                self.finish(key: key, generation: requestGeneration, result: nil)
+                self.finish(key: key, urlKey: discoveryKey, generation: requestGeneration, result: nil)
                 return
             }
 
@@ -139,7 +149,7 @@ class RemoteThumbnailProvider {
                 if result == nil {
                     self.logger.error("Could not decode remote thumbnail at \(url.absoluteString, privacy: .public)")
                 }
-                self.finish(key: key, generation: requestGeneration, result: result)
+                self.finish(key: key, urlKey: discoveryKey, generation: requestGeneration, result: result)
             }
         }
 
@@ -178,13 +188,16 @@ class RemoteThumbnailProvider {
         }
     }
 
-    private func finish(key: NSString, generation: Int, result: (image: NSImage, cost: Int)?) {
+    private func finish(key: NSString, urlKey: NSString?, generation: Int, result: (image: NSImage, cost: Int)?) {
         OperationQueue.main.addOperation { [weak self] in
             guard let self else { return }
             self.lock.lock()
             guard self.generation == generation else { self.lock.unlock(); return }
             let callbacks = self.completions.removeValue(forKey: key as String) ?? []
-            if let result { self.cache.setObject(result.image, forKey: key, cost: result.cost) }
+            if let result {
+                self.cache.setObject(result.image, forKey: key, cost: result.cost)
+                if let urlKey { self.latestByURL.setObject(result.image, forKey: urlKey, cost: result.cost) }
+            }
             self.lock.unlock()
             callbacks.forEach { $0(result?.image) }
         }

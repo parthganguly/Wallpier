@@ -390,7 +390,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private lazy var similarWorksPopover: NSPopover = {
         let popover = NSPopover()
         popover.behavior = .transient
-        popover.contentSize = NSSize(width: 500, height: 440)
+        popover.contentSize = SimilarWorksViewController.popoverSize
         popover.contentViewController = similarWorksController
         popover.delegate = self
         return popover
@@ -472,6 +472,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     var sidebarForTesting: SidebarController { sidebar }
     var sourceNavigatorForTesting: SourceNavigatorPopoverController { sourceNavigatorController }
+    var similarWorksControllerForTesting: SimilarWorksViewController { similarWorksController }
     var galleryScrollForTesting: NSScrollView { galleryScroll }
     var galleryLayoutForTesting: GalleryLayout { galleryLayout }
 

@@ -10299,3 +10299,188 @@ extension WallpierTests {
         XCTAssertTrue(window.firstResponder === c.collectionView)
     }
 }
+
+// MARK: - Discovery Prototype: Bounded Short Path, Return, and Candidate Basis Distinction
+
+private final class RecordingDiscoveryThumbnails: RemoteThumbnailProvider {
+    private(set) var requests: [URL] = []
+
+    override func requestThumbnail(for url: URL, maximumPixelSize: Int = 420,
+                                   completion: @escaping (NSImage?) -> Void) {
+        requests.append(url)
+        completion(nil)
+    }
+}
+
+extension WallpierTests {
+    func testSimilarWorksSignatureAveragesFineDetailAcrossThumbnailSizes() throws {
+        func signature(width: Int) throws -> SimilarWorks.VisualSignature {
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: width, bitsPerComponent: 8,
+                                                 bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(gray: 0, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: width))
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(stride(from: 0, to: width, by: 2).map { CGRect(x: $0, y: 0, width: 1, height: width) })
+            let image = try XCTUnwrap(context.makeImage())
+            return try XCTUnwrap(SimilarWorks.VisualSignature(cgImage: image, width: 1920, height: 1080))
+        }
+        let small = try signature(width: 240)
+        let large = try signature(width: 420)
+        XCTAssertEqual(small.averageLuminance, large.averageLuminance, accuracy: 0.03)
+        XCTAssertEqual(small.luminanceContrast, large.luminanceContrast, accuracy: 0.03)
+    }
+
+    @MainActor
+    func testSimilarWorksShortTrailReturnAndCandidateBasisDistinction() async throws {
+        func solidSwatch(r: UInt8, g: UInt8, b: UInt8) throws -> NSImage {
+            let side = 16
+            let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            let ctx = try XCTUnwrap(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                              bytesPerRow: side * 4, space: space,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            ctx.setFillColor(red: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            return NSImage(cgImage: try XCTUnwrap(ctx.makeImage()), size: NSSize(width: side, height: side))
+        }
+
+        // Pick a real bundled NGA woodcut that also has a tight published decade so all three lenses can be probed.
+        let nga = try XCTUnwrap(NGACatalogAdapter().corpus)
+        let seedWork = try XCTUnwrap(nga.works.first { work in
+            guard let ref = NGACatalogAdapter.reference(for: work),
+                  !SimilarWorks.makerKeys(work.artists.map(\.name)).isEmpty,
+                  SimilarWorks.Technique.inMedium(work.medium).contains(.woodcut),
+                  !SimilarWorks.Decade.inDate(work.date).isEmpty else { return false }
+            return CatalogLibrary.canUse(ref)
+        })
+        let seed = try XCTUnwrap(NGACatalogAdapter.reference(for: seedWork))
+
+        // 1. Technique vs Experimental Historical vs Bounded Visual (cached-only) distinction.
+        let techniqueSuggestions = try SimilarWorks.suggestions(for: seed, lens: .sharedMedium)
+        XCTAssertFalse(techniqueSuggestions.isEmpty)
+        XCTAssertTrue(techniqueSuggestions.allSatisfy { $0.candidateKind == .technique })
+        XCTAssertFalse(SimilarWorks.Lens.sharedMedium.isExperimental)
+
+        let historicalSuggestions = try SimilarWorks.suggestions(for: seed, lens: .sameDecade)
+        XCTAssertFalse(historicalSuggestions.isEmpty)
+        XCTAssertTrue(historicalSuggestions.allSatisfy { $0.candidateKind == .historical })
+        XCTAssertTrue(SimilarWorks.Lens.sameDecade.isExperimental)
+        XCTAssertTrue(SimilarWorks.Lens.sameDecade.methodDescription.contains("Experimental"))
+
+        // With no cached thumbnails, boundedVisual truthfully returns empty rather than fetching or guessing.
+        let emptyVisual = try SimilarWorks.suggestions(for: seed, lens: .boundedVisual, visualImage: { _ in nil })
+        XCTAssertTrue(emptyVisual.isEmpty)
+
+        // With explicitly available cached swatches, boundedVisual compares at most maximumVisualCandidates,
+        // keeps only eligible visual matches, and distinguishes them cleanly.
+        let warmLight = try solidSwatch(r: 224, g: 205, b: 178)
+        let darkCool = try solidSwatch(r: 20, g: 30, b: 70)
+        var availableImages: [String: NSImage] = [seed.identityKey: warmLight]
+        let saam = try XCTUnwrap(SAAMCatalogAdapter.bundledCatalogue)
+        var seededCount = 0
+        for entry in saam.records where seededCount < 30 {
+            guard let ref = SAAMCatalogAdapter.reference(for: entry),
+                  !ref.isBrowseOnly, CatalogLibrary.canUse(ref),
+                  !SimilarWorks.makerKeys(entry.makers).isEmpty else { continue }
+            availableImages[ref.identityKey] = seededCount.isMultiple(of: 2) ? warmLight : darkCool
+            seededCount += 1
+        }
+        let visualSuggestions = try SimilarWorks.suggestions(for: seed, lens: .boundedVisual, visualImage: { availableImages[$0.identityKey] })
+        XCTAssertFalse(visualSuggestions.isEmpty)
+        XCTAssertTrue(visualSuggestions.allSatisfy { $0.candidateKind == .visual })
+        XCTAssertTrue(visualSuggestions.allSatisfy { ($0.visualMatch?.inspectedCount ?? Int.max) <= SimilarWorks.maximumVisualCandidates })
+        XCTAssertTrue(visualSuggestions.allSatisfy { !$0.reference.isBrowseOnly && CatalogLibrary.canUse($0.reference) })
+        XCTAssertTrue(visualSuggestions.allSatisfy { availableImages[$0.reference.identityKey] === warmLight },
+                      "Contrasting dark cool swatches must not pass as visually close to warm light")
+
+        // 2. AppKit SimilarWorksViewController probe: short bounded trail (max 2 hops) + Back + Return to Start.
+        let vc = SimilarWorksViewController()
+        _ = vc.view
+        vc.view.layoutSubtreeIfNeeded()
+        let collection = WallpaperCollection(name: "Print Study")
+        var savedRefs: [WallpaperReference] = []
+        vc.addToCollection = { ref, _ in
+            savedRefs.append(ref)
+            return .added
+        }
+        vc.visualImageProvider = { availableImages[$0.identityKey] }
+
+        let thumbnails = RecordingDiscoveryThumbnails(memoryOnly: true)
+        vc.begin(for: seed)
+        vc.show(techniqueSuggestions, collections: [collection], thumbnails: thumbnails)
+        XCTAssertEqual(vc.currentDepth, 0)
+        XCTAssertTrue(vc.isTrailBarHiddenForTesting)
+        XCTAssertTrue(vc.canFollowFurther)
+        XCTAssertEqual(vc.followButtonCountForTesting, techniqueSuggestions.count)
+        XCTAssertTrue(vc.methodTextForTesting.contains("printmaking"))
+
+        // Switch to experimental Same Decade lens and verify explicit experimental framing.
+        vc.selectLens(.sameDecade)
+        if let task = vc.activeLensTaskForTesting { await task.value }
+        XCTAssertEqual(vc.selectedLens, .sameDecade)
+        XCTAssertTrue(vc.methodTextForTesting.contains("Experimental"))
+
+        // Switch to Bounded Visual lens and verify cached-only visual candidates render.
+        let requestedBeforeVisual = thumbnails.requests
+        vc.selectLens(.boundedVisual)
+        if let task = vc.activeLensTaskForTesting { await task.value }
+        XCTAssertEqual(vc.selectedLens, .boundedVisual)
+        XCTAssertFalse(vc.renderedSuggestionsForTesting.isEmpty)
+        XCTAssertTrue(vc.renderedSuggestionsForTesting.allSatisfy { $0.candidateKind == .visual })
+        XCTAssertEqual(thumbnails.requests, requestedBeforeVisual)
+        func rowImages(in view: NSView) -> [NSImage] {
+            if let thumbnail = view as? NSImageView, let image = thumbnail.image { return [image] }
+            return view.subviews.flatMap(rowImages)
+        }
+        let visualImages = rowImages(in: vc.view)
+        XCTAssertEqual(visualImages.count, vc.renderedSuggestionsForTesting.count)
+        XCTAssertTrue(visualImages.allSatisfy { $0 === warmLight })
+
+        // Return to Shared Medium and follow Step 1 -> Step 2 (trail limit).
+        vc.selectLens(.sharedMedium)
+        if let task = vc.activeLensTaskForTesting { await task.value }
+        let step1 = try XCTUnwrap(vc.renderedSuggestionsForTesting.first)
+        vc.follow(step1)
+        if let task = vc.activeLensTaskForTesting { await task.value }
+
+        XCTAssertEqual(vc.currentDepth, 1)
+        XCTAssertEqual(vc.currentSeedForTesting?.identityKey, step1.reference.identityKey)
+        XCTAssertFalse(vc.isTrailBarHiddenForTesting)
+        XCTAssertTrue(vc.isReturnToStartHiddenForTesting, "Return to Start appears only past step 1")
+        XCTAssertTrue(vc.trailSummaryForTesting.contains("Step 1 of \(SimilarWorks.maximumFollowSteps)"))
+        XCTAssertFalse(vc.renderedSuggestionsForTesting.contains { $0.reference.identityKey == seed.identityKey },
+                       "Following excludes earlier works in the trail to prevent cycles")
+
+        let step2 = try XCTUnwrap(vc.renderedSuggestionsForTesting.first)
+        vc.follow(step2)
+        if let task = vc.activeLensTaskForTesting { await task.value }
+
+        XCTAssertEqual(vc.currentDepth, SimilarWorks.maximumFollowSteps)
+        XCTAssertFalse(vc.canFollowFurther)
+        XCTAssertEqual(vc.followButtonCountForTesting, 0, "Trail limit removes Follow actions to prevent endless engagement")
+        XCTAssertFalse(vc.isReturnToStartHiddenForTesting)
+        XCTAssertTrue(vc.trailSummaryForTesting.contains("limit"))
+        XCTAssertTrue(vc.statusTextForTesting.contains("End of \(SimilarWorks.maximumFollowSteps)-step trail"))
+
+        // Attempting a third hop is ignored.
+        if let extra = vc.renderedSuggestionsForTesting.first {
+            vc.follow(extra)
+            XCTAssertEqual(vc.currentDepth, SimilarWorks.maximumFollowSteps)
+            XCTAssertEqual(vc.currentSeedForTesting?.identityKey, step2.reference.identityKey)
+        }
+
+        // Back returns to Step 1 immediately from cache; Return to Start returns to Origin.
+        vc.goBack()
+        XCTAssertNil(vc.activeLensTaskForTesting, "Returning restores cached suggestions without rescanning")
+        XCTAssertEqual(vc.currentDepth, 1)
+        XCTAssertEqual(vc.currentSeedForTesting?.identityKey, step1.reference.identityKey)
+
+        vc.returnToStart()
+        XCTAssertNil(vc.activeLensTaskForTesting)
+        XCTAssertEqual(vc.currentDepth, 0)
+        XCTAssertTrue(vc.isTrailBarHiddenForTesting)
+        XCTAssertEqual(vc.currentSeedForTesting?.identityKey, seed.identityKey)
+        XCTAssertEqual(vc.renderedSuggestionsForTesting, techniqueSuggestions)
+        XCTAssertTrue(savedRefs.isEmpty, "Exploration never mutates collections on its own")
+    }
+}
