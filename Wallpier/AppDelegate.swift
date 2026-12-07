@@ -321,6 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // No key equivalents: Return, Space, Esc and the bracket keys keep their meanings.
         add(wallpaperMenu, "More by Creator", #selector(MainWindowController.showCreator(_:)))
         add(wallpaperMenu, "More Like This", #selector(MainWindowController.showSimilarWorks(_:)))
+        add(wallpaperMenu, "Explore This Collection…", #selector(MainWindowController.showExploreCollection(_:)))
         add(wallpaperMenu, "Open on Wallhaven", #selector(MainWindowController.openSourcePage(_:)), "o", [.command, .shift])
         add(wallpaperMenu, "View License", #selector(MainWindowController.openLicense(_:)))
         wallpaperMenu.addItem(.separator())

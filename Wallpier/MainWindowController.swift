@@ -326,6 +326,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private var statusClearTask: Task<Void, Never>?
     private let discoverBar = SplitBar(spacing: 8)
     private let localBar = SplitBar(spacing: 6)
+    private let collectionBar = SplitBar(spacing: 6)
+    private let exploreCollectionButton = NSButton(title: "Explore This Collection…", target: nil, action: nil)
     private let folderPathLabel = NSTextField(labelWithString: "")
     /// Shown when the visible results no longer match the search text, filters or display size.
     let pendingSearchLabel = NSTextField(labelWithString: "")
@@ -395,6 +397,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         popover.delegate = self
         return popover
     }()
+    private let exploreCollectionController = ExploreCollectionViewController()
+    private var exploreCollectionPopover: NSPopover?
     private weak var responderBeforeSourceNavigator: NSResponder?
     private var activatedSourceNavigatorDestination = false
     let rotationButton = NSButton()
@@ -473,6 +477,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     var sidebarForTesting: SidebarController { sidebar }
     var sourceNavigatorForTesting: SourceNavigatorPopoverController { sourceNavigatorController }
     var similarWorksControllerForTesting: SimilarWorksViewController { similarWorksController }
+    var exploreCollectionControllerForTesting: ExploreCollectionViewController { exploreCollectionController }
     var galleryScrollForTesting: NSScrollView { galleryScroll }
     var galleryLayoutForTesting: GalleryLayout { galleryLayout }
 
@@ -723,14 +728,21 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         folderPathLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(200), for: .horizontal)
         localBar.leadingGroup.setViews([folderIcon, folderPathLabel], in: .leading)
         localBar.trailingGroup.setViews([changeFolder], in: .leading)
+        exploreCollectionButton.target = self
+        exploreCollectionButton.action = #selector(showExploreCollection(_:))
+        exploreCollectionButton.controlSize = .small
+        exploreCollectionButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        collectionBar.leadingGroup.setViews([exploreCollectionButton], in: .leading)
         let scopeSeparator = NSBox(); scopeSeparator.boxType = .separator
-        let scopeRows = NSStackView(views: [discoverBar, localBar, creatorBar])
+        let scopeRows = NSStackView(views: [discoverBar, localBar, collectionBar, creatorBar])
         scopeRows.orientation = .vertical
         scopeRows.edgeInsets = NSEdgeInsets(top: 7, left: 14, bottom: 7, right: 14)
         scopeBar.setViews([scopeRows, scopeSeparator], in: .top)
         scopeBar.orientation = .vertical
         scopeBar.spacing = 0
-        [discoverBar, localBar, creatorBar].forEach { $0.widthAnchor.constraint(equalTo: scopeRows.widthAnchor, constant: -28).isActive = true }
+        for bar in [discoverBar, localBar, collectionBar, creatorBar] {
+            bar.widthAnchor.constraint(equalTo: scopeRows.widthAnchor, constant: -28).isActive = true
+        }
         [scopeRows, scopeSeparator].forEach { $0.widthAnchor.constraint(equalTo: scopeBar.widthAnchor).isActive = true }
 
         // Gallery, desktop preview and empty state share one area; only one is visible.
@@ -1276,6 +1288,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func selectSource(_ source: LibrarySource, keepingChosenImage: Bool = false) {
+        exploreCollectionPopover?.performClose(nil)
         if !keepingChosenImage, chosenImage != nil {
             chosenImage = nil   // Any other navigation ends the transient view and shows the real folder again.
             let path = state.folderPath
@@ -3455,6 +3468,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// Unified Quick Source Navigator (⌘K): jumps to Library, Collections, native Discover sources, or external art websites.
     @objc func showSourceNavigator(_ sender: Any?) {
         guard let window, window.attachedSheet == nil else { return }
+        exploreCollectionPopover?.performClose(nil)
         if sourceNavigatorPopover.isShown {
             sourceNavigatorPopover.performClose(sender)
             return
@@ -3518,6 +3532,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     @objc func showRotationSettings(_ sender: Any?) {
         guard window != nil else { return }
+        exploreCollectionPopover?.performClose(nil)
         if rotationPopover.isShown { rotationPopover.performClose(sender); return }
         if sourceNavigatorPopover.isShown { sourceNavigatorPopover.performClose(sender) }
         updateControlAvailability()
@@ -3804,17 +3819,21 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         return confirmDiscardIfNeeded()
     }
 
-    private func confirmDiscardIfNeeded() -> Bool {
+    private func confirmDiscardIfNeeded(closingWindow: Bool = false) -> Bool {
         guard persistenceWarning != nil, !(stateStore.isPersisted(state) && unsavedWallpaperUndo == nil) else { return true }
         if !stateStore.requiresRecovery, attemptStateSave() { return true }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Quit without saving?"
-        alert.informativeText = stateStore.requiresRecovery
-            ? "Wallpier is paused for recovery and can’t save. Changes made since it opened, including Undo, will be lost. Your saved files are kept."
-            : "Wallpier couldn’t save your latest changes. If you quit now they’ll be lost, along with Undo for the last wallpaper change. The current desktop wallpaper stays."
+        alert.messageText = closingWindow ? "Close without saving?" : "Quit without saving?"
+        if closingWindow {
+            alert.informativeText = "Wallpier couldn’t save your latest changes. If closing this window quits Wallpier, those changes and Undo will be lost. Your saved files and current desktop wallpaper are kept."
+        } else {
+            alert.informativeText = stateStore.requiresRecovery
+                ? "Wallpier is paused for recovery and can’t save. Changes made since it opened, including Undo, will be lost. Your saved files are kept."
+                : "Wallpier couldn’t save your latest changes. If you quit now they’ll be lost, along with Undo for the last wallpaper change. The current desktop wallpaper stays."
+        }
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
-        let quit = alert.addButton(withTitle: "Quit Without Saving")
+        let quit = alert.addButton(withTitle: closingWindow ? "Close Without Saving" : "Quit Without Saving")
         quit.keyEquivalent = ""
         quit.hasDestructiveAction = true
         return presentQuitAlert(alert) == .alertSecondButtonReturn
@@ -3822,12 +3841,16 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         approvedWindowClose = nil
-        guard confirmDiscardIfNeeded() else { return false }
+        guard confirmDiscardIfNeeded(closingWindow: true) else { return false }
         // A separate window can keep the app running. Consent covers only what the user was closing.
         if persistenceWarning != nil {
             approvedWindowClose = (state, unsavedWallpaperUndo)
         }
         return true
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        approvedWindowClose = nil
     }
 
     // MARK: - Displays and scaling
@@ -4028,8 +4051,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let creatorShown = creatorLevel != nil
         discoverBar.isHidden = state.currentSource != .discover || creatorShown
         localBar.isHidden = state.currentSource != .local || state.folderPath == nil || creatorShown
+        collectionBar.isHidden = state.currentSource != .collections || selectedCollection == nil || creatorShown
         creatorBar.isHidden = !creatorShown
-        scopeBar.isHidden = (discoverBar.isHidden && localBar.isHidden && creatorBar.isHidden) || !viewerView.isHidden
+        scopeBar.isHidden = (discoverBar.isHidden && localBar.isHidden && collectionBar.isHidden && creatorBar.isHidden) || !viewerView.isHidden
         // Hidden bars leave layout by anchoring the gallery to the titlebar instead, never by pinning a zero height.
         guard galleryArea.superview === contentRoot else { return }
         if scopeBar.isHidden {
@@ -4443,8 +4467,61 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     // MARK: - Menus
 
+    private func collectionToExplore(_ sender: Any?) -> WallpaperCollection? {
+        if let id = (sender as? NSMenuItem)?.representedObject as? UUID {
+            return state.collections.first { $0.id == id }
+        }
+        return state.currentSource == .collections ? selectedCollection : nil
+    }
+
+    @objc func showExploreCollection(_ sender: Any?) {
+        guard let window, window.attachedSheet == nil, let collection = collectionToExplore(sender) else { return }
+        if let exploreCollectionPopover, exploreCollectionPopover.isShown {
+            exploreCollectionPopover.performClose(sender)
+            return
+        }
+        sourceNavigatorPopover.performClose(nil)
+        rotationPopover.performClose(nil)
+        similarWorksPopover.performClose(nil)
+        prepareCollectionExploration(collection)
+        let popover = exploreCollectionPopover ?? NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = exploreCollectionController
+        popover.contentSize = ExploreCollectionViewController.popoverSize
+        exploreCollectionPopover = popover
+        let anchor = exploreCollectionButton.window === window && !exploreCollectionButton.isHiddenOrHasHiddenAncestor
+            ? exploreCollectionButton : window.contentView ?? exploreCollectionButton
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+    }
+
+    func prepareCollectionExploration(_ collection: WallpaperCollection) {
+        exploreCollectionController.loadSuggestions = { [weak self] references in
+            guard let current = self?.state.collections.first(where: { $0.id == collection.id }) else { return [] }
+            let members = Set(current.wallpapers.map(\.identityKey))
+            let exemplars = references.filter { members.contains($0.identityKey) }
+            let scan = Task.detached(priority: .userInitiated) {
+                try SimilarWorks.collectionSuggestions(for: exemplars, excluding: members)
+            }
+            return try await withTaskCancellationHandler {
+                try await scan.value
+            } onCancel: {
+                scan.cancel()
+            }
+        }
+        exploreCollectionController.addToCollection = { [weak self] reference, collectionID in
+            self?.addSimilarWork(reference, to: collectionID) ?? .unavailable
+        }
+        exploreCollectionController.openSource = { [weak self] reference in
+            guard let self, let url = browsableSourceURL(reference) else { return }
+            urlOpener(url)
+        }
+        exploreCollectionController.thumbnailProvider = remoteThumbnailProvider
+        exploreCollectionController.begin(collection: collection)
+    }
+
     @objc func showSimilarWorks(_ sender: Any?) {
         guard let window, window.attachedSheet == nil, let seed = selectedReference, SimilarWorks.supports(seed) else { return }
+        exploreCollectionPopover?.performClose(nil)
         if similarWorksPopover.isShown { similarWorksPopover.performClose(sender); return }
         sourceNavigatorPopover.performClose(nil)
         rotationPopover.performClose(nil)
@@ -4604,6 +4681,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 add("Use for Automatic Rotation", #selector(useForRotation(_:)), checked: rotating && state.activeRotationCollectionID == nil)
             }
         case .collection(let id):
+            add("Explore This Collection…", #selector(showExploreCollection(_:)), id)
             add("Use for Automatic Rotation", #selector(useForRotation(_:)), id, checked: rotating && state.activeRotationCollectionID == id)
             menu.addItem(.separator())
             add("Rename…", #selector(renameCollection(_:)), id)
@@ -4640,6 +4718,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             return pivotCreator != nil || pivotAccount != nil
         case #selector(showSimilarWorks(_:)):
             return selectedReference.map(SimilarWorks.supports) == true && window?.attachedSheet == nil
+        case #selector(showExploreCollection(_:)):
+            return collectionToExplore(menuItem) != nil && window?.attachedSheet == nil
         case #selector(closeCreator(_:)): return creatorLevel != nil
         case #selector(makeThumbnailsLarger(_:)): return thumbnailSizeIndex < GalleryLayout.thumbnailWidths.count - 1
         case #selector(makeThumbnailsSmaller(_:)): return thumbnailSizeIndex > 0

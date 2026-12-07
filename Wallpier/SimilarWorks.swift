@@ -772,6 +772,7 @@ final class SimilarWorksViewController: NSViewController {
         backButton.keyEquivalentModifierMask = .command
         backButton.target = self
         backButton.action = #selector(goBackClicked(_:))
+        backButton.setAccessibilityRole(.button)
         backButton.setAccessibilityTitle("Back to previous work")
         backButton.setAccessibilityLabel("Back to previous work")
         backButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -782,6 +783,7 @@ final class SimilarWorksViewController: NSViewController {
         returnToStartButton.font = .systemFont(ofSize: 11, weight: .medium)
         returnToStartButton.target = self
         returnToStartButton.action = #selector(returnToStartClicked(_:))
+        returnToStartButton.setAccessibilityRole(.button)
         returnToStartButton.setAccessibilityTitle("Return to starting work")
         returnToStartButton.setAccessibilityLabel("Return to starting work")
         returnToStartButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -1309,6 +1311,7 @@ final class SimilarWorksViewController: NSViewController {
             var rowFollowButton: NSButton?
             if canFollowFurther, SimilarWorks.supports(ref), !visited.contains(ref.identityKey) {
                 let followButton = SimilarWorkFollowButton(title: "Follow", target: self, action: #selector(followButtonClicked(_:)))
+                followButton.setAccessibilityRole(.button)
                 followButton.bezelStyle = .inline
                 followButton.controlSize = .small
                 followButton.font = .systemFont(ofSize: 11, weight: .medium)
@@ -1330,6 +1333,7 @@ final class SimilarWorksViewController: NSViewController {
             }
 
             let source = SimilarWorkSourceButton(title: "Open Source", target: self, action: #selector(open(_:)))
+            source.setAccessibilityRole(.link)
             source.bezelStyle = .inline
             source.controlSize = .small
             source.font = .systemFont(ofSize: 11, weight: .medium)
@@ -1354,6 +1358,7 @@ final class SimilarWorksViewController: NSViewController {
                 actions.addArrangedSubview(browse)
             } else if !currentCollections.isEmpty {
                 let add = SimilarWorkAddPopUpButton(frame: .zero, pullsDown: true)
+                add.setAccessibilityRole(.popUpButton)
                 add.controlSize = .small
                 add.font = .systemFont(ofSize: 11, weight: .medium)
                 add.addItem(withTitle: "Add to Collection")
@@ -1643,6 +1648,7 @@ private final class SimilarWorksDocumentView: NSView {
 final class ExploreCollectionViewController: NSViewController {
     static let popoverSize = NSSize(width: 500, height: 480)
     static let exemplarRange = 2...4
+    private static let exemplarPageSize = 32
     private enum Mode { case pickExemplars, loading, results }
 
     private let content = NSStackView(), headerRow = NSStackView(), footer = NSStackView(), rows = NSStackView()
@@ -1654,6 +1660,7 @@ final class ExploreCollectionViewController: NSViewController {
     private let summaryLabel = NSTextField(labelWithString: "")
     private let backButton = NSButton(title: "← Exemplars", target: nil, action: nil)
     private let exploreButton = PrimaryButton(title: "Explore", target: nil, action: nil)
+    private let moreExamplesButton = NSButton(title: "Show More Works", target: nil, action: nil)
     private let divider = NSBox(), scroll = NSScrollView()
     private var statusWidthConstraint: NSLayoutConstraint?, footerWidthConstraint: NSLayoutConstraint?
 
@@ -1661,6 +1668,8 @@ final class ExploreCollectionViewController: NSViewController {
     private var activeThumbnails: RemoteThumbnailProvider?
     private var mode: Mode = .pickExemplars
     private var existingIdentities: Set<String> = [], selectedExemplars: Set<String> = []
+    private var eligibleExemplars: [WallpaperReference] = []
+    private var shownExemplarCount = 0
     private var savedIdentities: Set<String> = [], unavailableIdentities: Set<String> = []
     private var renderedSuggestions: [SimilarWorks.CollectionSuggestion] = []
     private var exemplarCheckboxes: [ExploreWorkButton] = [], addButtons: [String: ExploreWorkButton] = [:]
@@ -1707,6 +1716,7 @@ final class ExploreCollectionViewController: NSViewController {
         let footerSpacer = NSView(); footerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         exploreButton.target = self; exploreButton.action = #selector(exploreClicked(_:)); exploreButton.isEnabled = false
         exploreButton.setAccessibilityRole(.button); exploreButton.setContentHuggingPriority(.required, for: .horizontal)
+        styleInlineButton(moreExamplesButton, action: #selector(showMoreExemplars(_:)), axLabel: "Show more works in this collection")
         footer.setViews([summaryLabel, footerSpacer, exploreButton], in: .leading)
         footer.alignment = .centerY; footer.spacing = 8
 
@@ -1768,10 +1778,13 @@ final class ExploreCollectionViewController: NSViewController {
         activeThumbnails = thumbnails ?? thumbnailProvider
         existingIdentities = Set(collection.wallpapers.map(\.identityKey))
         selectedExemplars = []; savedIdentities = []; unavailableIdentities = []; renderedSuggestions = []
+        var seen: Set<String> = []
+        eligibleExemplars = collection.wallpapers.filter { SimilarWorks.supports($0) && seen.insert($0.identityKey).inserted }
+        shownExemplarCount = 0
         let count = collection.wallpapers.count
         subtitle.stringValue = "“\(collection.name)” · \(count == 1 ? "1 work" : "\(count) works")"
         subtitle.toolTip = subtitle.stringValue
-        view.setAccessibilityLabel("Explore This Collection: \(collection.name)")
+        view.setAccessibilityLabel("Explore “\(collection.name)”")
         showExemplarPicker()
     }
 
@@ -1780,15 +1793,25 @@ final class ExploreCollectionViewController: NSViewController {
     private func showExemplarPicker() {
         cancelInFlightQuery()
         mode = .pickExemplars; renderedSuggestions = []; backButton.isHidden = true; setFooterVisible(true)
-        methodLabel.stringValue = "Scope: bundled NGA & SAAM catalogues only. Pick 2–4 works from this collection as exemplars, then click Explore."
+        methodLabel.stringValue = "Pick 2–4 works to explore NGA and Smithsonian American Art catalogue metadata."
         clearRows()
 
-        guard let collection = currentCollection else { updateStatus("No collection selected."); updateExemplarControls(); return }
-        var seen: Set<String> = []
-        let members = collection.wallpapers.filter { seen.insert($0.identityKey).inserted }
-        let generation = loadGeneration, canPick = members.count >= Self.exemplarRange.lowerBound
+        guard currentCollection != nil else { updateStatus("No collection selected."); updateExemplarControls(); return }
+        appendExemplarRows(upTo: max(Self.exemplarPageSize, shownExemplarCount))
+        let canPick = eligibleExemplars.count >= Self.exemplarRange.lowerBound
+        updateStatus(canPick ? "" : "Add at least two works from NGA or Smithsonian American Art to explore this collection.")
+        updateExemplarControls(); rebuildKeyViewLoop(); focusFirstControl()
+    }
 
-        for ref in members {
+    private func appendExemplarRows(upTo limit: Int) {
+        if moreExamplesButton.superview != nil {
+            rows.removeArrangedSubview(moreExamplesButton)
+            moreExamplesButton.removeFromSuperview()
+            rowFocusableControls.removeAll { $0 === moreExamplesButton }
+        }
+        let canPick = eligibleExemplars.count >= Self.exemplarRange.lowerBound
+        shownExemplarCount = min(limit, eligibleExemplars.count)
+        for ref in eligibleExemplars[exemplarCheckboxes.count..<shownExemplarCount] {
             let box = ExploreWorkButton(checkboxWithTitle: "", target: self, action: #selector(toggleExemplar(_:)))
             box.representedReference = ref; box.state = selectedExemplars.contains(ref.identityKey) ? .on : .off
             box.isEnabled = canPick; box.setAccessibilityRole(.checkBox)
@@ -1796,7 +1819,7 @@ final class ExploreCollectionViewController: NSViewController {
             box.setAccessibilityTitle(name); box.setAccessibilityLabel(name)
             box.setContentHuggingPriority(.required, for: .horizontal)
 
-            let image = makeThumbnailView(for: ref, size: NSSize(width: 60, height: 44), generation: generation)
+            let image = makeThumbnailView(for: ref, size: NSSize(width: 60, height: 44), generation: loadGeneration, requestsImage: false)
             let title = makeLabel(ref.displayTitle, size: 12, weight: .semibold, color: Theme.inkPrimary, wrapping: true)
             let credit = makeLabel(attributionText(for: ref), size: 10.5)
             let text = NSStackView(views: [title, credit])
@@ -1811,10 +1834,20 @@ final class ExploreCollectionViewController: NSViewController {
             exemplarCheckboxes.append(box); rowFocusableControls.append(box)
         }
 
-        if members.isEmpty { updateStatus("“\(collection.name)” has no works yet. Add at least 2 works to pick 2–4 exemplars and explore.") }
-        else if !canPick { updateStatus("“\(collection.name)” has 1 work. Add at least 1 more work to pick 2–4 exemplars and explore.") }
-        else { updateStatus("") }
-        updateExemplarControls(); rebuildKeyViewLoop(); focusFirstControl()
+        if shownExemplarCount < eligibleExemplars.count {
+            rows.addArrangedSubview(moreExamplesButton)
+            rowFocusableControls.append(moreExamplesButton)
+        }
+    }
+
+    @objc private func showMoreExemplars(_ sender: Any?) {
+        let firstNewRow = shownExemplarCount
+        appendExemplarRows(upTo: firstNewRow + Self.exemplarPageSize)
+        updateExemplarControls()
+        rebuildKeyViewLoop()
+        if exemplarCheckboxes.indices.contains(firstNewRow), exemplarCheckboxes[firstNewRow].isEnabled {
+            view.window?.makeFirstResponder(exemplarCheckboxes[firstNewRow])
+        }
     }
 
     @objc private func toggleExemplar(_ sender: ExploreWorkButton) {
@@ -1822,14 +1855,14 @@ final class ExploreCollectionViewController: NSViewController {
     }
 
     private func toggleExemplar(identityKey: String) {
-        guard mode == .pickExemplars else { return }
+        guard mode == .pickExemplars, eligibleExemplars.contains(where: { $0.identityKey == identityKey }) else { return }
         if selectedExemplars.contains(identityKey) { selectedExemplars.remove(identityKey) }
         else if selectedExemplars.count < Self.exemplarRange.upperBound { selectedExemplars.insert(identityKey) }
         updateExemplarControls(); rebuildKeyViewLoop()
     }
 
     private func updateExemplarControls() {
-        let count = selectedExemplars.count, eligible = exemplarCheckboxes.count >= Self.exemplarRange.lowerBound
+        let count = selectedExemplars.count, eligible = eligibleExemplars.count >= Self.exemplarRange.lowerBound
         let atMax = count >= Self.exemplarRange.upperBound
         for box in exemplarCheckboxes {
             let picked = box.representedReference.map { selectedExemplars.contains($0.identityKey) } ?? false
@@ -1840,7 +1873,7 @@ final class ExploreCollectionViewController: NSViewController {
             summaryLabel.stringValue = "\(count) selected · pick \(Self.exemplarRange.lowerBound - count) more (2–4)"
             exploreButton.isEnabled = false
         } else {
-            summaryLabel.stringValue = "\(count) of \(min(Self.exemplarRange.upperBound, exemplarCheckboxes.count)) exemplars selected"
+            summaryLabel.stringValue = "\(count) of \(min(Self.exemplarRange.upperBound, eligibleExemplars.count)) exemplars selected"
             exploreButton.isEnabled = true
         }
         exploreButton.setAccessibilityLabel(exploreButton.isEnabled ? "Explore using \(count) exemplars" : "Explore")
@@ -1856,9 +1889,10 @@ final class ExploreCollectionViewController: NSViewController {
         guard let loader = loadSuggestions else { updateStatus("Collection exploration is unavailable right now."); return }
 
         mode = .loading; backButton.isHidden = false; setFooterVisible(false); clearRows()
-        methodLabel.stringValue = "Scope: bundled NGA & SAAM catalogues · Based on \(exemplars.count) exemplars. Nothing is saved until you click Add."
+        methodLabel.stringValue = "NGA and Smithsonian American Art catalogue metadata · \(exemplars.count) selected works"
         updateStatus("Looking for related works from \(exemplars.count) exemplars…")
         rebuildKeyViewLoop()
+        focusFirstControl()
 
         let generation = loadGeneration
         loadTask = Task { [weak self] in
@@ -1990,7 +2024,7 @@ final class ExploreCollectionViewController: NSViewController {
         return label
     }
 
-    private func makeThumbnailView(for ref: WallpaperReference, size: NSSize, generation: UInt64) -> NSImageView {
+    private func makeThumbnailView(for ref: WallpaperReference, size: NSSize, generation: UInt64, requestsImage: Bool = true) -> NSImageView {
         let image = NSImageView()
         image.imageScaling = .scaleProportionallyUpOrDown; image.setAccessibilityElement(false)
         image.wantsLayer = true; image.layer?.cornerRadius = 3; image.layer?.borderWidth = 1
@@ -1999,7 +2033,7 @@ final class ExploreCollectionViewController: NSViewController {
         image.heightAnchor.constraint(equalToConstant: size.height).isActive = true
         if let thumbnails = activeThumbnails {
             if let cached = SimilarWorks.cachedThumbnail(for: ref, in: thumbnails) { image.image = cached }
-            else if let url = ref.galleryThumbnailURL(large: false) {
+            else if requestsImage, let url = ref.galleryThumbnailURL(large: false) {
                 thumbnails.requestThumbnail(for: url, maximumPixelSize: 200) { [weak self, weak image] thumb in
                     guard let self, self.loadGeneration == generation else { return }
                     image?.image = thumb

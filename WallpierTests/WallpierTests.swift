@@ -1317,6 +1317,45 @@ private final class SetAuditHarness {
 }
 
 extension WallpierTests {
+    @MainActor
+    func testCollectionExplorationUsesOnlyChosenWorksAndReportsFailedSave() async throws {
+        let first = try XCTUnwrap(bundledGauguinWoodcut())
+        let related = try SimilarWorks.suggestions(for: first)
+        let second = try XCTUnwrap(related.first?.reference)
+        let unselected = try XCTUnwrap(related.dropFirst().first?.reference)
+        let proposed = try XCTUnwrap(related.dropFirst(2).first?.reference)
+        let collection = WallpaperCollection(name: "Study", wallpapers: [first, second, unselected])
+        let controller = ExploreCollectionViewController()
+        var queries: [[String]] = []
+        controller.loadSuggestions = { exemplars in
+            queries.append(exemplars.map(\.identityKey))
+            return [.init(reference: proposed, reason: "Medium · woodcut in 2 collection works")]
+        }
+        var saveResult: SimilarWorkSaveResult = .unsaved
+        controller.addToCollection = { ref, id in
+            XCTAssertEqual(ref, proposed)
+            XCTAssertEqual(id, collection.id)
+            return saveResult
+        }
+        controller.begin(collection: collection)
+        XCTAssertTrue(queries.isEmpty)
+        controller.toggleExemplarForTesting(identityKey: first.identityKey)
+        XCTAssertFalse(controller.isExploreButtonEnabledForTesting)
+        controller.exploreForTesting()
+        XCTAssertTrue(queries.isEmpty)
+        controller.toggleExemplarForTesting(identityKey: second.identityKey)
+        XCTAssertTrue(controller.isExploreButtonEnabledForTesting)
+        controller.exploreForTesting()
+        await controller.activeLoadTaskForTesting?.value
+        XCTAssertEqual(queries, [[first.identityKey, second.identityKey]])
+        XCTAssertEqual(controller.renderedSuggestionsForTesting.map(\.reference), [proposed])
+        controller.addSuggestionForTesting(identityKey: proposed.identityKey)
+        XCTAssertTrue(controller.statusTextForTesting.contains("Couldn’t save"))
+        saveResult = .added
+        controller.addSuggestionForTesting(identityKey: proposed.identityKey)
+        XCTAssertTrue(controller.statusTextForTesting.hasPrefix("Added"))
+    }
+
     func testSimilarWorksReadsTechniqueOnlyFromPublishedMedium() {
         XCTAssertEqual(SimilarWorks.Technique.inMedium("Color woodcut and drypoint on paper"), [.woodcut, .drypoint])
         XCTAssertEqual(SimilarWorks.Technique.inMedium("wood engraving"), [.woodEngraving])

@@ -18,15 +18,11 @@ extension SimilarWorks {
         try Task.checkCancellation()
         let saam = SAAMCatalogAdapter.bundledCatalogue
         try Task.checkCancellation()
-        let saamIDs = Set(supported.filter { $0.provider == .saam }.compactMap { Int($0.wallpaperID) })
-        var members: [CollectionRecord] = supported.compactMap { ref in
-            guard ref.provider == .nga, let work = nga?.work(id: ref.wallpaperID) else { return nil }
-            return .nga(work)
-        }
-        if !saamIDs.isEmpty, let saam {
-            for (index, entry) in saam.records.enumerated() {
-                if index.isMultiple(of: 256) { try Task.checkCancellation() }
-                if saamIDs.contains(entry.artworkID) { members.append(.saam(entry)) }
+        let members: [CollectionRecord] = supported.compactMap { ref in
+            switch ref.provider {
+            case .nga: return (nga?.work(id: ref.wallpaperID)).map(CollectionRecord.nga)
+            case .saam: return SAAMCatalogAdapter.publishedEntry(for: ref.wallpaperID).map(CollectionRecord.saam)
+            default: return nil
             }
         }
         var origins: [CollectionTerm: (member: Int, count: Int)] = [:]
@@ -43,7 +39,9 @@ extension SimilarWorks {
             }
         }
         guard informativeMembers >= 2 else { return [] }
-        let index = try collectionIndex.postings(nga: nga, saam: saam)
+        try Task.checkCancellation()
+        let index = collectionPostings
+        try Task.checkCancellation()
         let total = (nga?.works.count ?? 0) + (saam?.records.count ?? 0)
         var scores: [Int: CollectionScore] = [:]
         var weights: [CollectionTerm: Double] = [:]
@@ -62,11 +60,12 @@ extension SimilarWorks {
         }
         // Within each museum, the stable row index breaks ties. Between equally strong records
         // prefer the museum with fewer selected results; rights and maker exclusions still apply.
-        let ranked = try scores.filter { $0.value.multipleMembers }.sorted {
-            try Task.checkCancellation()
+        try Task.checkCancellation()
+        let ranked = scores.filter { $0.value.multipleMembers }.sorted {
             if $0.value.weight != $1.value.weight { return $0.value.weight > $1.value.weight }
             return $0.key < $1.key
         }
+        try Task.checkCancellation()
         var ngaRows = ranked.filter { $0.key >= 0 }[...]
         var saamRows = ranked.filter { $0.key < 0 }[...]
         var ngaCount = 0
@@ -121,7 +120,18 @@ extension SimilarWorks {
         var multipleMembers = false
     }
 
-    private static let collectionIndex = CollectionPostings()
+    /// Row offsets into the existing, immutable corpora. The first explicit query builds the
+    /// table once on its lookup task. Later queries reuse it, even if that first view closes.
+    private static let collectionPostings: [CollectionTerm: [Int]] = {
+        var rows: [CollectionTerm: [Int]] = [:]
+        for (offset, work) in (NGACatalogAdapter().corpus?.works ?? []).enumerated() {
+            for term in CollectionRecord.nga(work).terms { rows[term, default: []].append(offset) }
+        }
+        for (offset, work) in (SAAMCatalogAdapter.bundledCatalogue?.records ?? []).enumerated() {
+            for term in CollectionRecord.saam(work).terms { rows[term, default: []].append(~offset) }
+        }
+        return rows
+    }()
 }
 
 /// A small controlled vocabulary permits published subject/place and material matches without
@@ -148,10 +158,8 @@ private struct CollectionTerm: Hashable, Comparable {
         winter autumn spring summer snow storm:storms moonlight sunset:sunsets night
         """)
     static let media = vocabulary("""
-        aquatint:aquatints drypoint:drypoints etching:etchings engraving:engravings woodcut:woodcuts
-        linocut:linocuts lithograph:lithographs:lithography screenprint:screenprints:serigraph:serigraphs
-        mezzotint:mezzotints monotype:monotypes cyanotype:cyanotypes daguerreotype:daguerreotypes
-        platinum palladium albumen gelatin silver collotype:collotypes photogravure:photogravures
+        monotype:monotypes cyanotype:cyanotypes daguerreotype:daguerreotypes
+        platinum:palladium albumen gelatin collotype:collotypes photogravure:photogravures
         gouache pastel:pastels chalk tempera encaustic fresco:frescoes casein
         porcelain enamel:enamels biscuit stoneware earthenware terracotta bronze marble alabaster
         tapestry:tapestries textile:textiles linen cotton silk wool embroidery quilting appliqué:applique
@@ -177,6 +185,9 @@ private struct CollectionTerm: Hashable, Comparable {
         }
         read(title, dictionary: titles, medium: false)
         read(medium, dictionary: media, medium: true)
+        for technique in SimilarWorks.Technique.inMedium(medium) {
+            result.insert(Self(isMedium: true, word: technique.rawValue.lowercased()))
+        }
         return terms
     }
 }
@@ -220,51 +231,5 @@ private enum CollectionRecord {
         case .nga(let w): return NGACatalogAdapter.reference(for: w)
         case .saam(let w): return SAAMCatalogAdapter.reference(for: w)
         }
-    }
-}
-
-/// Postings refer to rows of the two already shared, immutable provider catalogues.
-private final class CollectionPostings {
-    typealias Table = [CollectionTerm: [Int]]
-    private let condition = NSCondition()
-    private var building = false
-    private var cached: Table?
-
-    func postings(nga: NGACorpus?, saam: SAAMCatalog.Catalogue?) throws -> Table {
-        condition.lock()
-        while building && !Task.isCancelled {
-            _ = condition.wait(until: Date(timeIntervalSinceNow: 0.05))
-        }
-        if Task.isCancelled {
-            condition.unlock()
-            throw CancellationError()
-        }
-        if let cached {
-            condition.unlock()
-            return cached
-        }
-        building = true
-        condition.unlock()
-
-        var result: Table = [:]
-        defer {
-            condition.lock()
-            building = false
-            condition.broadcast()
-            condition.unlock()
-        }
-        for (index, work) in (nga?.works ?? []).enumerated() {
-            if index.isMultiple(of: 128) { try Task.checkCancellation() }
-            for term in CollectionRecord.nga(work).terms { result[term, default: []].append(index) }
-        }
-        for (index, work) in (saam?.records ?? []).enumerated() {
-            if index.isMultiple(of: 128) { try Task.checkCancellation() }
-            for term in CollectionRecord.saam(work).terms { result[term, default: []].append(~index) }
-        }
-        try Task.checkCancellation()
-        condition.lock()
-        cached = result
-        condition.unlock()
-        return result
     }
 }
