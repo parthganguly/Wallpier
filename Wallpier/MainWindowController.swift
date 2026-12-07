@@ -3791,14 +3791,17 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     /// Tests inject this so no modal ever appears.
     var presentQuitAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
-    private var quitWithoutSavingApproved = false
+    private var approvedWindowClose: (state: WallpaperState, undo: HistoryEntry?)?
 
     /// Command-Q and closing the last window both land here. A warning with nothing unsaved quits silently;
     /// a retryable one tries one save first; either way unsaved work is only dropped after an explicit choice.
     func confirmQuit() -> Bool {
-        let approvedWindowClose = quitWithoutSavingApproved && window?.isVisible != true
-        quitWithoutSavingApproved = false
-        return approvedWindowClose || confirmDiscardIfNeeded()
+        let approval = approvedWindowClose
+        approvedWindowClose = nil
+        if let approval, window?.isVisible != true, approval.state == state, approval.undo == unsavedWallpaperUndo {
+            return true
+        }
+        return confirmDiscardIfNeeded()
     }
 
     private func confirmDiscardIfNeeded() -> Bool {
@@ -3818,8 +3821,13 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        quitWithoutSavingApproved = confirmDiscardIfNeeded()
-        return quitWithoutSavingApproved
+        approvedWindowClose = nil
+        guard confirmDiscardIfNeeded() else { return false }
+        // A separate window can keep the app running. Consent covers only what the user was closing.
+        if persistenceWarning != nil {
+            approvedWindowClose = (state, unsavedWallpaperUndo)
+        }
+        return true
     }
 
     // MARK: - Displays and scaling

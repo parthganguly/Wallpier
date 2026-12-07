@@ -2109,6 +2109,41 @@ extension WallpierTests {
     }
 
     @MainActor
+    func testApprovedWindowCloseCannotDiscardChangesMadeAfterward() throws {
+        var failWrites = false
+        let h = try setAuditHarness { data, url in
+            if failWrites { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: .atomic)
+        }
+        // Keep an auxiliary window in the quiet fixture without ordering it on the desktop.
+        let auxiliary = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 280, height: 180),
+                                styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        defer { withExtendedLifetime(auxiliary) {} }
+        let mainWindow = try XCTUnwrap(h.controller.window)
+        let saved = try Data(contentsOf: h.store.stateURL)
+        failWrites = true
+        h.controller.scalingPopUp.selectItem(at: try XCTUnwrap(ScalingMode.allCases.firstIndex(of: .center)))
+        h.controller.scalingSelectionChanged()
+        h.controller.presentQuitAlert = { _ in .alertSecondButtonReturn }
+        XCTAssertTrue(h.controller.windowShouldClose(mainWindow))
+        XCTAssertFalse(mainWindow.isVisible)
+
+        h.controller.scalingPopUp.selectItem(at: try XCTUnwrap(ScalingMode.allCases.firstIndex(of: .fill)))
+        h.controller.scalingSelectionChanged()
+        var prompts = 0
+        h.controller.presentQuitAlert = { alert in
+            prompts += 1
+            XCTAssertEqual(alert.buttons.first?.title, "Cancel")
+            XCTAssertEqual(alert.buttons.first?.keyEquivalent, "\r")
+            return .alertFirstButtonReturn
+        }
+        XCTAssertFalse(h.controller.confirmQuit())
+        XCTAssertEqual(prompts, 1)
+        XCTAssertEqual(h.controller.state.scalingMode, .fill)
+        XCTAssertEqual(try Data(contentsOf: h.store.stateURL), saved)
+    }
+
+    @MainActor
     func testQuitInRecoveryModeDoesNotSaveAndDescribesRecovery() throws {
         var failWrites = false
         let h = try setAuditHarness { data, url in
