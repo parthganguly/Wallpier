@@ -1473,13 +1473,18 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 let appendsPage = appending && page > 1
                 resultOptions = query
                 hiddenResults = (appendsPage ? hiddenResults : 0) + result.hiddenCount
+                currentPage = result.currentPage; lastPage = result.lastPage; totalResults = result.total
                 if appendsPage || finishesPrefix {
                     let known = Set(remoteResults.map(\.identityKey))
                     let added = result.wallpapers.filter { !known.contains($0.identityKey) }
                     let start = remoteResults.count
                     remoteResults.append(contentsOf: added)
                     // After an empty filtered page there is nothing to extend: show and select the first results.
-                    if start == 0 { collectionView.reloadData(); restoreSelection() }
+                    // Pepper's partial cards have not requested media. Refresh those cells and the
+                    // selected preview now that its same-origin catalogue requests have settled.
+                    if start == 0 || (finishesPrefix && query.provider == .pepper) {
+                        collectionView.reloadData(); restoreSelection()
+                    }
                     else if !added.isEmpty {
                         collectionView.insertItems(at: Set((start..<remoteResults.count).map { IndexPath(item: $0, section: 0) }))
                     }
@@ -1492,7 +1497,6 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                     state.selectedRemoteIdentity = retainedSelection?.identityKey ?? remoteResults.first?.identityKey
                     collectionView.reloadData(); restoreSelection()
                 }
-                currentPage = result.currentPage; lastPage = result.lastPage; totalResults = result.total
                 isSearching = false
                 if query.provider == .locFreeToUse { configureSearchField() }   // The dataset date is known once it loads.
                 updateEmptyAndPagination(); updateControlAvailability(); saveState()
@@ -1538,6 +1542,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private var hasIncompleteCataloguePage: Bool {
         CatalogLibrary.supportsOrderedProgress(state.discoverProvider) && currentPage == 0 && !remoteResults.isEmpty
+    }
+
+    private func defersCatalogueMedia(_ reference: WallpaperReference) -> Bool {
+        // The new Pepper title prefix must not start automatic image requests while up to four
+        // verification requests are still using www.peppercarrot.com.
+        reference.provider == .pepper && state.currentSource == .discover && creatorLevel == nil && hasIncompleteCataloguePage
     }
 
     private func resumeIncompleteCataloguePage() {
@@ -2833,6 +2843,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func loadRemotePreview(_ ref: WallpaperReference) {
+        guard !defersCatalogueMedia(ref) else { return }
         guard let (url, fidelity) = ref.remotePreview else {
             if isViewerVisible, selectedItem?.identifier == ref.identityKey, stageFidelity == .none { stageView.placeholder = .unavailable }
             return
@@ -4745,7 +4756,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 item.setCaption(card, style: .text)
                 return item
             }
-            guard let url = ref.galleryThumbnailURL(large: pixels > 340) else { item.setThumbnail(nil); return item }
+            guard !defersCatalogueMedia(ref), let url = ref.galleryThumbnailURL(large: pixels > 340) else {
+                item.setThumbnail(nil); return item
+            }
             remoteThumbnailProvider.requestThumbnail(for: url, maximumPixelSize: maximumPixelSize) { [weak item] image in
                 guard (item?.representedObject as? String) == represented.identifier else { return }; item?.setThumbnail(image)
             }
