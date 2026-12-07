@@ -4553,7 +4553,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         sourceNavigatorPopover.performClose(nil)
         rotationPopover.performClose(nil)
         similarWorksController.begin(for: seed, returnToCollection: returnToCollection)
-        similarWorksController.creatorForReference = creatorLevel == nil ? Self.creatorPivot(for:) : nil
+        similarWorksController.creatorForReference = { [weak self] reference in
+            guard let self, creatorLevel == nil else { return nil }
+            return Self.creatorPivot(for: reference)
+        }
         similarWorksController.openCreator = { [weak self] reference, creator in
             guard let self, creatorLevel == nil else { return }
             similarWorksPopover.performClose(nil)
