@@ -124,11 +124,26 @@ extension SimilarWorks {
     /// table once on its lookup task. Later queries reuse it, even if that first view closes.
     private static let collectionPostings: [CollectionTerm: [Int]] = {
         var rows: [CollectionTerm: [Int]] = [:]
+        var termsByMedium: [String: Set<CollectionTerm>] = [:]
+        func add(title: String?, medium: String?, row: Int) {
+            for term in CollectionTerm.extract(title: title, medium: nil) {
+                rows[term, default: []].append(row)
+            }
+            guard let medium else { return }
+            let mediumTerms: Set<CollectionTerm>
+            if let cached = termsByMedium[medium] {
+                mediumTerms = cached
+            } else {
+                mediumTerms = CollectionTerm.extract(title: nil, medium: medium)
+                termsByMedium[medium] = mediumTerms
+            }
+            for term in mediumTerms { rows[term, default: []].append(row) }
+        }
         for (offset, work) in (NGACatalogAdapter().corpus?.works ?? []).enumerated() {
-            for term in CollectionRecord.nga(work).terms { rows[term, default: []].append(offset) }
+            add(title: work.title, medium: work.medium, row: offset)
         }
         for (offset, work) in (SAAMCatalogAdapter.bundledCatalogue?.records ?? []).enumerated() {
-            for term in CollectionRecord.saam(work).terms { rows[term, default: []].append(~offset) }
+            add(title: work.title, medium: work.medium, row: ~offset)
         }
         return rows
     }()
