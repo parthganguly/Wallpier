@@ -28,12 +28,16 @@ extension SimilarWorks {
         var origins: [CollectionTerm: (member: Int, count: Int)] = [:]
         var objects = Set<String>()
         var makers = Set<String>()
+        var context = CollectionContext()
         var informativeMembers = 0
         for (number, member) in members.enumerated() where objects.insert(member.objectKey).inserted {
             try Task.checkCancellation()
             makers.formUnion(makerKeys(member.makerNames))
             let terms = member.terms
-            if !terms.isEmpty { informativeMembers += 1 }
+            if !terms.isEmpty {
+                informativeMembers += 1
+                context.include(member)
+            }
             for term in terms {
                 origins[term, default: (number, 0)].count += 1
             }
@@ -61,7 +65,17 @@ extension SimilarWorks {
         // Within each museum, the stable row index breaks ties. Between equally strong records
         // prefer the museum with fewer selected results; rights and maker exclusions still apply.
         try Task.checkCancellation()
-        let ranked = scores.filter { $0.value.multipleMembers }.sorted {
+        var qualified: [(key: Int, value: CollectionScore)] = []
+        for (row, var score) in scores where score.multipleMembers {
+            if qualified.count.isMultiple(of: 128) { try Task.checkCancellation() }
+            let record: CollectionRecord
+            if row < 0, let saam { record = .saam(saam.records[~row]) }
+            else if row >= 0, let nga { record = .nga(nga.works[row]) }
+            else { continue }
+            score.weight *= context.multiplier(for: record)
+            qualified.append((row, score))
+        }
+        let ranked = qualified.sorted {
             if $0.value.weight != $1.value.weight { return $0.value.weight > $1.value.weight }
             return $0.key < $1.key
         }
@@ -100,11 +114,12 @@ extension SimilarWorks {
                 guard let next = origins[$0] else { return false }
                 return next.count > 1 || next.member != origin.member
             }
-            let reason = [first, second].compactMap { $0 }.compactMap { term -> String? in
+            var reason = [first, second].compactMap { $0 }.compactMap { term -> String? in
                 guard let source = origins[term] else { return nil }
                 let basis = source.count > 1 ? "in \(source.count) collection works" : "from “\(members[source.member].title)”"
                 return "\(term.label) · \(term.word) \(basis)"
             }.joined(separator: "\n")
+            if second == nil, let detail = context.detail(for: record) { reason += "\n" + detail }
             results.append(CollectionSuggestion(reference: ref, reason: reason))
             if takeNGA { ngaCount += 1 }
             makers.formUnion(names)
@@ -207,10 +222,107 @@ private struct CollectionTerm: Hashable, Comparable {
     }
 }
 
+/// Corroboration changes the order of already eligible results. A matching classification,
+/// common material, or stray name cannot admit a record to a collection's suggestions.
+private struct CollectionContext {
+    private var forms: [String: Int] = [:]
+    private var primaryMedia: [String: Int] = [:]
+    private var phrases = Set<String>()
+    private var titleTerms = Set<String>()
+
+    mutating func include(_ record: CollectionRecord) {
+        if let form = record.form { forms[form, default: 0] += 1 }
+        if let medium = record.primaryMedium { primaryMedia[medium, default: 0] += 1 }
+        let words = Self.words(record.rawTitle)
+        phrases.formUnion(Self.phrases(in: words))
+        titleTerms.formUnion(words.compactMap { CollectionTerm.titles[$0] })
+    }
+
+    func multiplier(for record: CollectionRecord) -> Double {
+        var factor = 1.0
+        if let form = record.form, forms[form, default: 0] >= 2 { factor += 0.12 }
+        if let medium = record.primaryMedium, primaryMedia[medium, default: 0] >= 2 { factor += 0.22 }
+        if let medium = record.medium, medium.contains(";") || medium.contains(" with ") {
+            let components = medium.lowercased().components(separatedBy: " with ")
+            let main = components[0].prefix(while: { $0 != ";" })
+            let mainWords = Set(main.split(whereSeparator: { !$0.isLetter }).map(String.init))
+            let allWords = Set(Self.words(medium))
+            if primaryMedia.contains(where: { word, count in
+                count >= 2 && !mainWords.contains(word) && allWords.contains(word)
+            }) { factor -= 0.35 }
+        }
+        let words = Self.words(record.rawTitle)
+        if !phrases.isDisjoint(with: Self.phrases(in: words)) { factor += 0.50 }
+        if words.indices.contains(where: { index in
+            guard let term = CollectionTerm.titles[words[index]], titleTerms.contains(term) else { return false }
+            // An independent subject, a location phrase or a noun followed by its own modifier
+            // provides stronger title evidence than a modifier of another noun.
+            return words.count == 1
+                || (index + 1 < words.count && Self.prepositions.contains(words[index + 1]))
+                || (index > 0 && Self.introducers.contains(words[index - 1]))
+        }) { factor += 0.18 }
+        return factor
+    }
+
+    func detail(for record: CollectionRecord) -> String? {
+        let overlap = phrases.intersection(Self.phrases(in: Self.words(record.rawTitle)))
+        if let phrase = overlap.sorted().first { return "Titles also share “\(phrase)”" }
+        if let medium = record.primaryMedium, primaryMedia[medium, default: 0] >= 2 {
+            return "Leading medium term · \(medium)"
+        }
+        if let form = record.form, forms[form, default: 0] >= 2 { return "Shared catalogue classification · \(form)" }
+        return nil
+    }
+
+    private static let locative: Set<String> = ["at", "beside", "along", "near", "across", "in", "by", "from"]
+    private static let introducers = locative.union(["the", "a", "through", "behind"])
+    private static let prepositions = locative.union(["of", "with", "on"])
+    private static let stop = prepositions.union(["the", "and", "after", "for", "from", "his", "its", "her", "two", "study", "studies", "untitled"])
+    private static func words(_ title: String) -> [String] {
+        title.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
+    }
+    private static func phrases(in words: [String]) -> Set<String> {
+        var phrases = Set<String>()
+        for (first, second) in zip(words, words.dropFirst())
+        where first.count > 2 && second.count > 2 && !stop.contains(first) && !stop.contains(second) {
+            phrases.insert(first + " " + second)
+        }
+        return phrases
+    }
+}
+
 private enum CollectionRecord {
     case nga(NGACorpus.Work)
     case saam(SAAMCatalog.Entry)
 
+    var rawTitle: String {
+        switch self {
+        case .nga(let w): return w.title ?? ""
+        case .saam(let w): return w.title
+        }
+    }
+    var form: String? {
+        let labels: [String]
+        switch self {
+        case .nga(let w): labels = w.classification.map { [$0] } ?? []
+        case .saam(let w): labels = w.types
+        }
+        if let form = SimilarWorks.ArtForm.inLabels(labels) { return form.rawValue }
+        if labels.contains(where: { $0.hasPrefix("Decorative Art") }) { return "Decorative Art" }
+        return labels.first == "Index of American Design" ? labels.first : nil
+    }
+    var medium: String? {
+        switch self {
+        case .nga(let w): return w.medium
+        case .saam(let w): return w.medium
+        }
+    }
+    var primaryMedium: String? {
+        guard let word = medium?.prefix(while: { $0.isLetter }).lowercased(), !word.isEmpty else { return nil }
+        return CollectionTerm.media[word] != nil || Self.otherMedia.contains(word) ? word : nil
+    }
+    private static let otherMedia: Set<String> = ["oil", "watercolor", "watercolour", "charcoal", "pencil", "graphite",
+                                                   "ink", "woodcut", "etching", "engraving", "mezzotint", "drypoint", "lithograph"]
     var title: String {
         switch self {
         case .nga(let w): return DisplayText.title(w.title)

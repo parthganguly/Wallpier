@@ -10600,6 +10600,39 @@ extension WallpierTests {
         XCTAssertTrue(next.allSatisfy { !blocked.contains($0.reference.identityKey) })
     }
 
+    func testCollectionDiscoveryCorroboratesVenicePlaceNamesAndKeepsCrossMediumMarshViews() throws {
+        let venice = try [collectionNGA("17efa715-f906-4eb0-a9cc-6f9895f4d5d4"),
+                          collectionNGA("c9ae1dfd-b93e-4bb7-8a57-22d71997eb47")]
+        let views = try SimilarWorks.collectionSuggestions(for: venice, excluding: [])
+        let first = try XCTUnwrap(views.first)
+        XCTAssertEqual(first.reference.identityKey, "saam:2241")
+        XCTAssertTrue(first.reason.contains("san trovaso"))
+        XCTAssertFalse(views.contains { $0.reference.wallpaperID == "0a996318-4dc0-436f-9e49-1523da695302" })
+
+        let photograph = try collectionNGA("0f1685f4-3fec-4bb8-b49e-d6a8c8ba1e6f")
+        let entry = try XCTUnwrap(SAAMCatalogAdapter.publishedEntry(for: "110544"))
+        let woodcut = try XCTUnwrap(SAAMCatalogAdapter.reference(for: entry))
+        let marsh = try SimilarWorks.collectionSuggestions(for: [photograph, woodcut], excluding: [])
+        let ids = Set(marsh.map { $0.reference.identityKey })
+        // Pastel and watercolor drawings remain eligible for this photograph/woodcut pair.
+        XCTAssertTrue(ids.contains("saam:23667"))
+        XCTAssertTrue(ids.contains("nga:21993eb6-222a-4491-8049-6e34435cbc63"))
+        XCTAssertFalse(ids.contains("saam:26116"))   // Marsh Marigold
+        XCTAssertFalse(ids.contains("nga:43a2f8e3-c3ee-47a4-92f3-1958902e0f7a"))   // Marsh Hen
+    }
+
+    func testCollectionDiscoveryDistinguishesPrincipalPorcelainFromAddedParts() throws {
+        let pieces = try [collectionNGA("dc2e8618-c8b7-43d4-b05e-4bd4b1cdf00c"),
+                          collectionNGA("95de8615-b853-4a2d-bd86-74af42f97b31")]
+        let ceramics = try SimilarWorks.collectionSuggestions(for: pieces, excluding: [])
+        let ids = Set(ceramics.map { $0.reference.identityKey })
+        XCTAssertTrue(ids.contains("nga:90d27d6c-8acc-4fdb-aca1-153cf5dac635"))
+        XCTAssertTrue(ids.contains("saam:30575"))   // Porcelain bowl
+        XCTAssertFalse(ids.contains("saam:32567"))  // Assemblage with porcelain doll parts
+        XCTAssertFalse(ids.contains("saam:31595"))  // Wooden crucifix with porcelain knobs
+        XCTAssertFalse(ceramics.contains { $0.reason.contains("Medium · bronze") })
+    }
+
     func testCollectionDiscoveryBridgesTwoSeparateTermsAndExplainsBothRecords() throws {
         let quilt = try collectionNGA("935a204e-1878-4187-b0ad-0324be2bac24")
         let textile = try collectionNGA("6d53f05a-b775-4323-a32c-a2a4f95f270c")
