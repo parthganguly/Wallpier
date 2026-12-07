@@ -186,7 +186,7 @@ private struct CollectionTerm: Hashable, Comparable {
         read(title, dictionary: titles, medium: false)
         read(medium, dictionary: media, medium: true)
         for technique in SimilarWorks.Technique.inMedium(medium) {
-            result.insert(Self(isMedium: true, word: technique.rawValue.lowercased()))
+            terms.insert(Self(isMedium: true, word: technique.rawValue.lowercased()))
         }
         return terms
     }
