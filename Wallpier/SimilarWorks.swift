@@ -748,6 +748,8 @@ final class SimilarWorksViewController: NSViewController {
 
     override func loadView() {
         view = NSView(frame: NSRect(origin: .zero, size: Self.popoverSize))
+        view.setAccessibilityRole(.group)
+        view.setAccessibilityLabel("More Like This")
         header.font = Theme.serif(16, weight: .semibold)
         header.textColor = Theme.inkPrimary
         header.setAccessibilityLabel("More Like This")
@@ -797,6 +799,7 @@ final class SimilarWorksViewController: NSViewController {
         trailBar.spacing = 6
         trailBar.detachesHiddenViews = true
         trailBar.isHidden = true
+        trailBar.setAccessibilityRole(.group)
 
         lensControl.controlSize = .small
         lensControl.segmentDistribution = .fillEqually
@@ -1154,7 +1157,6 @@ final class SimilarWorksViewController: NSViewController {
         let fullPath = trail.map(\.seed.displayTitle).joined(separator: " → ")
         let trailTip = stop.arrivedVia.map { "\(fullPath)\nVia \($0)" } ?? fullPath
         trailLabel.toolTip = trailTip
-        trailBar.toolTip = trailTip
         let viaSpeech = stop.arrivedVia.map { ", arrived via \($0)" } ?? ""
         let limitSpeech = canFollowFurther ? "" : ", limit reached"
         trailLabel.setAccessibilityLabel("Trail step \(currentDepth) of \(SimilarWorks.maximumFollowSteps)\(limitSpeech), from \(originTitle)\(viaSpeech)")
@@ -1409,6 +1411,8 @@ final class SimilarWorksViewController: NSViewController {
     }
 
     private func rebuildKeyViewLoop() {
+        backButton.nextKeyView = nil
+        returnToStartButton.nextKeyView = nil
         var controls: [NSView] = []
         if !trailBar.isHidden {
             if backButton.isEnabled, !backButton.isHidden { controls.append(backButton) }
@@ -1628,4 +1632,450 @@ private final class SimilarWorkAddPopUpButton: NSPopUpButton {
 
 private final class SimilarWorksDocumentView: NSView {
     override var isFlipped: Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+}
+
+// MARK: - Explore This Collection (Cycle VI)
+
+/// Lets the owner pick 2–4 existing collection members as exemplars, explicitly run
+/// bounded catalogue retrieval, and independently add individual results to the collection.
+@MainActor
+final class ExploreCollectionViewController: NSViewController {
+    static let popoverSize = NSSize(width: 500, height: 480)
+    static let exemplarRange = 2...4
+    private enum Mode { case pickExemplars, loading, results }
+
+    private let content = NSStackView(), headerRow = NSStackView(), footer = NSStackView(), rows = NSStackView()
+    private let header = NSTextField(labelWithString: "Explore This Collection")
+    private let subtitle = NSTextField(labelWithString: "")
+    private let methodBanner = NSView()
+    private let methodLabel = NSTextField(wrappingLabelWithString: "")
+    private let status = NSTextField(wrappingLabelWithString: "")
+    private let summaryLabel = NSTextField(labelWithString: "")
+    private let backButton = NSButton(title: "← Exemplars", target: nil, action: nil)
+    private let exploreButton = PrimaryButton(title: "Explore", target: nil, action: nil)
+    private let divider = NSBox(), scroll = NSScrollView()
+    private var statusWidthConstraint: NSLayoutConstraint?, footerWidthConstraint: NSLayoutConstraint?
+
+    private var currentCollection: WallpaperCollection?
+    private var activeThumbnails: RemoteThumbnailProvider?
+    private var mode: Mode = .pickExemplars
+    private var existingIdentities: Set<String> = [], selectedExemplars: Set<String> = []
+    private var savedIdentities: Set<String> = [], unavailableIdentities: Set<String> = []
+    private var renderedSuggestions: [SimilarWorks.CollectionSuggestion] = []
+    private var exemplarCheckboxes: [ExploreWorkButton] = [], addButtons: [String: ExploreWorkButton] = [:]
+    private var rowFocusableControls: [NSView] = []
+    private var loadGeneration: UInt64 = 0
+    private var loadTask: Task<Void, Never>?
+
+    var loadSuggestions: (([WallpaperReference]) async throws -> [SimilarWorks.CollectionSuggestion])?
+    var addToCollection: ((WallpaperReference, UUID) -> SimilarWorkSaveResult)?
+    var thumbnailProvider: RemoteThumbnailProvider?
+    var openSource: ((WallpaperReference) -> Void)?
+
+    override func loadView() {
+        view = NSView(frame: NSRect(origin: .zero, size: Self.popoverSize))
+        view.setAccessibilityRole(.group)
+        view.setAccessibilityLabel("Explore This Collection")
+
+        header.font = Theme.serif(16, weight: .semibold); header.textColor = Theme.inkPrimary
+        styleInlineButton(backButton, action: #selector(backToExemplarsClicked(_:)), axLabel: "Change Exemplars")
+        backButton.isHidden = true
+
+        let headerSpacer = NSView(); headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        headerRow.setViews([header, headerSpacer, backButton], in: .leading)
+        headerRow.alignment = .centerY; headerRow.detachesHiddenViews = true
+
+        for label in [subtitle, summaryLabel] {
+            label.font = .systemFont(ofSize: label === subtitle ? 12 : 11, weight: .medium)
+            label.textColor = Theme.inkSecondary; label.lineBreakMode = .byTruncatingTail
+            label.allowsExpansionToolTips = true; label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        methodLabel.font = .systemFont(ofSize: 11); methodLabel.textColor = Theme.inkSecondary
+        methodLabel.translatesAutoresizingMaskIntoConstraints = false
+        methodLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        methodBanner.wantsLayer = true; methodBanner.layer?.cornerRadius = 5; methodBanner.layer?.borderWidth = 1
+        methodBanner.addSubview(methodLabel)
+
+        status.font = .systemFont(ofSize: 11); status.textColor = Theme.inkSecondary
+        divider.boxType = .separator
+
+        rows.orientation = .vertical; rows.alignment = .leading; rows.spacing = 6
+        let document = SimilarWorksDocumentView()
+        scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.documentView = document
+
+        let footerSpacer = NSView(); footerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        exploreButton.target = self; exploreButton.action = #selector(exploreClicked(_:)); exploreButton.isEnabled = false
+        exploreButton.setAccessibilityRole(.button); exploreButton.setContentHuggingPriority(.required, for: .horizontal)
+        footer.setViews([summaryLabel, footerSpacer, exploreButton], in: .leading)
+        footer.alignment = .centerY; footer.spacing = 8
+
+        for v in [headerRow, subtitle, methodBanner, status, divider, scroll, footer] { content.addArrangedSubview(v) }
+        content.orientation = .vertical; content.alignment = .leading; content.spacing = 6; content.detachesHiddenViews = true
+        for v in [content, document, rows] { v.translatesAutoresizingMaskIntoConstraints = false }
+        document.addSubview(rows); view.addSubview(content)
+
+        statusWidthConstraint = status.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor)
+        footerWidthConstraint = footer.widthAnchor.constraint(equalTo: content.widthAnchor)
+        NSLayoutConstraint.activate([
+            view.widthAnchor.constraint(lessThanOrEqualToConstant: Self.popoverSize.width),
+            content.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
+            content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
+            content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
+            content.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12),
+            headerRow.widthAnchor.constraint(equalTo: content.widthAnchor),
+            subtitle.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor),
+            methodBanner.widthAnchor.constraint(equalTo: content.widthAnchor),
+            methodLabel.topAnchor.constraint(equalTo: methodBanner.topAnchor, constant: 5),
+            methodLabel.bottomAnchor.constraint(equalTo: methodBanner.bottomAnchor, constant: -5),
+            methodLabel.leadingAnchor.constraint(equalTo: methodBanner.leadingAnchor, constant: 8),
+            methodLabel.trailingAnchor.constraint(equalTo: methodBanner.trailingAnchor, constant: -8),
+            divider.widthAnchor.constraint(equalTo: content.widthAnchor),
+            scroll.widthAnchor.constraint(equalTo: content.widthAnchor),
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            rows.topAnchor.constraint(equalTo: document.topAnchor, constant: 2),
+            rows.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -4),
+            rows.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            rows.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -6)
+        ])
+        updateBannerAppearance(); updateStatus(""); setFooterVisible(true)
+    }
+
+    override func viewDidAppear() { super.viewDidAppear(); updateBannerAppearance(); rebuildKeyViewLoop(); focusFirstControl() }
+    override func viewWillDisappear() { super.viewWillDisappear(); cancelInFlightQuery() }
+
+    override func keyDown(with event: NSEvent) {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty, (event.keyCode == 36 || event.keyCode == 76),
+           let button = view.window?.firstResponder as? NSButton, button.isDescendant(of: view), button.isEnabled, !button.isHidden {
+            button.performClick(nil); return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if mode != .pickExemplars { showExemplarPicker() }
+        else { nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: sender) }
+    }
+
+    func begin(collection: WallpaperCollection) { begin(collection: collection, thumbnails: thumbnailProvider) }
+
+    func begin(collection: WallpaperCollection, thumbnails: RemoteThumbnailProvider?) {
+        _ = view
+        cancelInFlightQuery()
+        currentCollection = collection
+        activeThumbnails = thumbnails ?? thumbnailProvider
+        existingIdentities = Set(collection.wallpapers.map(\.identityKey))
+        selectedExemplars = []; savedIdentities = []; unavailableIdentities = []; renderedSuggestions = []
+        let count = collection.wallpapers.count
+        subtitle.stringValue = "“\(collection.name)” · \(count == 1 ? "1 work" : "\(count) works")"
+        subtitle.toolTip = subtitle.stringValue
+        view.setAccessibilityLabel("Explore This Collection: \(collection.name)")
+        showExemplarPicker()
+    }
+
+    private func cancelInFlightQuery() { loadTask?.cancel(); loadTask = nil; loadGeneration &+= 1 }
+
+    private func showExemplarPicker() {
+        cancelInFlightQuery()
+        mode = .pickExemplars; renderedSuggestions = []; backButton.isHidden = true; setFooterVisible(true)
+        methodLabel.stringValue = "Scope: bundled NGA & SAAM catalogues only. Pick 2–4 works from this collection as exemplars, then click Explore."
+        clearRows()
+
+        guard let collection = currentCollection else { updateStatus("No collection selected."); updateExemplarControls(); return }
+        var seen: Set<String> = []
+        let members = collection.wallpapers.filter { seen.insert($0.identityKey).inserted }
+        let generation = loadGeneration, canPick = members.count >= Self.exemplarRange.lowerBound
+
+        for ref in members {
+            let box = ExploreWorkButton(checkboxWithTitle: "", target: self, action: #selector(toggleExemplar(_:)))
+            box.representedReference = ref; box.state = selectedExemplars.contains(ref.identityKey) ? .on : .off
+            box.isEnabled = canPick; box.setAccessibilityRole(.checkBox)
+            let name = "Use \(ref.displayTitle) as exemplar"
+            box.setAccessibilityTitle(name); box.setAccessibilityLabel(name)
+            box.setContentHuggingPriority(.required, for: .horizontal)
+
+            let image = makeThumbnailView(for: ref, size: NSSize(width: 60, height: 44), generation: generation)
+            let title = makeLabel(ref.displayTitle, size: 12, weight: .semibold, color: Theme.inkPrimary, wrapping: true)
+            let credit = makeLabel(attributionText(for: ref), size: 10.5)
+            let text = NSStackView(views: [title, credit])
+            text.orientation = .vertical; text.alignment = .leading; text.spacing = 2
+
+            let row = NSStackView(views: [box, image, text])
+            row.alignment = .centerY; row.spacing = 8; row.edgeInsets = NSEdgeInsets(top: 3, left: 4, bottom: 3, right: 4)
+            rows.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+            title.widthAnchor.constraint(lessThanOrEqualTo: text.widthAnchor).isActive = true
+            credit.widthAnchor.constraint(lessThanOrEqualTo: text.widthAnchor).isActive = true
+            exemplarCheckboxes.append(box); rowFocusableControls.append(box)
+        }
+
+        if members.isEmpty { updateStatus("“\(collection.name)” has no works yet. Add at least 2 works to pick 2–4 exemplars and explore.") }
+        else if !canPick { updateStatus("“\(collection.name)” has 1 work. Add at least 1 more work to pick 2–4 exemplars and explore.") }
+        else { updateStatus("") }
+        updateExemplarControls(); rebuildKeyViewLoop(); focusFirstControl()
+    }
+
+    @objc private func toggleExemplar(_ sender: ExploreWorkButton) {
+        if let id = sender.representedReference?.identityKey { toggleExemplar(identityKey: id) }
+    }
+
+    private func toggleExemplar(identityKey: String) {
+        guard mode == .pickExemplars else { return }
+        if selectedExemplars.contains(identityKey) { selectedExemplars.remove(identityKey) }
+        else if selectedExemplars.count < Self.exemplarRange.upperBound { selectedExemplars.insert(identityKey) }
+        updateExemplarControls(); rebuildKeyViewLoop()
+    }
+
+    private func updateExemplarControls() {
+        let count = selectedExemplars.count, eligible = exemplarCheckboxes.count >= Self.exemplarRange.lowerBound
+        let atMax = count >= Self.exemplarRange.upperBound
+        for box in exemplarCheckboxes {
+            let picked = box.representedReference.map { selectedExemplars.contains($0.identityKey) } ?? false
+            box.state = picked ? .on : .off; box.isEnabled = eligible && (picked || !atMax)
+        }
+        if !eligible { summaryLabel.stringValue = "Need at least 2 works to explore"; exploreButton.isEnabled = false }
+        else if count < Self.exemplarRange.lowerBound {
+            summaryLabel.stringValue = "\(count) selected · pick \(Self.exemplarRange.lowerBound - count) more (2–4)"
+            exploreButton.isEnabled = false
+        } else {
+            summaryLabel.stringValue = "\(count) of \(min(Self.exemplarRange.upperBound, exemplarCheckboxes.count)) exemplars selected"
+            exploreButton.isEnabled = true
+        }
+        exploreButton.setAccessibilityLabel(exploreButton.isEnabled ? "Explore using \(count) exemplars" : "Explore")
+    }
+
+    @objc private func exploreClicked(_ sender: Any?) { exploreSelectedExemplars() }
+
+    private func exploreSelectedExemplars() {
+        guard let collection = currentCollection else { return }
+        let exemplars = collection.wallpapers.filter { selectedExemplars.contains($0.identityKey) }
+        guard Self.exemplarRange.contains(exemplars.count) else { return }
+        cancelInFlightQuery()
+        guard let loader = loadSuggestions else { updateStatus("Collection exploration is unavailable right now."); return }
+
+        mode = .loading; backButton.isHidden = false; setFooterVisible(false); clearRows()
+        methodLabel.stringValue = "Scope: bundled NGA & SAAM catalogues · Based on \(exemplars.count) exemplars. Nothing is saved until you click Add."
+        updateStatus("Looking for related works from \(exemplars.count) exemplars…")
+        rebuildKeyViewLoop()
+
+        let generation = loadGeneration
+        loadTask = Task { [weak self] in
+            do {
+                let raw = try await loader(exemplars)
+                guard let self, !Task.isCancelled, self.loadGeneration == generation else { return }
+                self.loadTask = nil; self.renderResults(raw, for: collection, exemplarCount: exemplars.count)
+            } catch is CancellationError { return } catch {
+                guard let self, !Task.isCancelled, self.loadGeneration == generation else { return }
+                self.loadTask = nil; self.mode = .results; self.clearRows()
+                let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.updateStatus(detail.isEmpty ? "Couldn’t load suggestions." : "Couldn’t load suggestions. \(detail)", isError: true)
+                self.rebuildKeyViewLoop(); self.focusFirstControl(); self.announce(self.status.stringValue)
+            }
+        }
+    }
+
+    private func renderResults(_ raw: [SimilarWorks.CollectionSuggestion], for collection: WallpaperCollection, exemplarCount: Int) {
+        mode = .results; clearRows()
+        var seen: Set<String> = []
+        let suggestions = raw.filter { seen.insert($0.reference.identityKey).inserted }
+        renderedSuggestions = suggestions
+
+        if suggestions.isEmpty {
+            updateStatus("No matching works found in bundled NGA & SAAM catalogues for these \(exemplarCount) exemplars. Try different exemplars.")
+            rebuildKeyViewLoop(); focusFirstControl(); announce(status.stringValue); return
+        }
+
+        let generation = loadGeneration
+        updateStatus("")
+        for suggestion in suggestions {
+            let ref = suggestion.reference
+            let image = makeThumbnailView(for: ref, size: NSSize(width: 72, height: 52), generation: generation)
+            let title = makeLabel(ref.displayTitle, size: 12, weight: .semibold, color: Theme.inkPrimary, wrapping: true)
+            let credit = makeLabel(attributionText(for: ref), size: 10.5)
+            let reasonText = DisplayText.clean(suggestion.reason)
+            let reason = makeLabel(reasonText.isEmpty ? "Matches your selected exemplars" : reasonText, size: 10.5, weight: .medium, wrapping: true)
+            reason.setAccessibilityLabel("Why suggested: \(reason.stringValue)")
+
+            let actions = NSStackView(); actions.alignment = .centerY; actions.spacing = 6
+            if ref.isBrowseOnly || !CatalogLibrary.canUse(ref) {
+                actions.addArrangedSubview(makeLabel("Browse only", size: 10.5))
+            } else {
+                let add = ExploreWorkButton(title: "Add", target: self, action: #selector(addClicked(_:)))
+                styleInlineButton(add, action: #selector(addClicked(_:)), axLabel: "Add \(ref.displayTitle) to \(collection.name)")
+                add.representedReference = ref; configureAddButton(add, for: ref, collectionName: collection.name)
+                actions.addArrangedSubview(add); addButtons[ref.identityKey] = add; rowFocusableControls.append(add)
+            }
+            if openSource != nil {
+                let source = SimilarWorkSourceButton(title: "Open Source", target: self, action: #selector(openSourceClicked(_:)))
+                let label = "Open \(ref.displayTitle) on \(ref.sourceDisplayName)"
+                styleInlineButton(source, action: #selector(openSourceClicked(_:)), axLabel: label)
+                source.representedSimilarWork = ref; source.toolTip = label
+                actions.addArrangedSubview(source); rowFocusableControls.append(source)
+            }
+
+            let text = NSStackView(views: [title, credit, reason, actions])
+            text.orientation = .vertical; text.alignment = .leading; text.spacing = 2
+            let row = NSStackView(views: [image, text])
+            row.alignment = .top; row.spacing = 10; row.edgeInsets = NSEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
+            rows.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
+            for sub in [title, credit, reason] { sub.widthAnchor.constraint(lessThanOrEqualTo: text.widthAnchor).isActive = true }
+        }
+        rebuildKeyViewLoop(); focusFirstControl()
+    }
+
+    private func configureAddButton(_ button: NSButton, for ref: WallpaperReference, collectionName: String) {
+        let id = ref.identityKey
+        if savedIdentities.contains(id) {
+            button.title = "Added"; button.isEnabled = false; button.setAccessibilityLabel("Added \(ref.displayTitle) to \(collectionName)")
+        } else if existingIdentities.contains(id) {
+            button.title = "In Collection"; button.isEnabled = false; button.setAccessibilityLabel("\(ref.displayTitle) is already in \(collectionName)")
+        } else if unavailableIdentities.contains(id) {
+            button.title = "Unavailable"; button.isEnabled = false; button.setAccessibilityLabel("\(ref.displayTitle) is unavailable")
+        } else {
+            button.title = "Add"; button.isEnabled = true
+            button.setAccessibilityTitle("Add \(ref.displayTitle) to \(collectionName)")
+            button.setAccessibilityLabel("Add \(ref.displayTitle) to \(collectionName)")
+        }
+    }
+
+    @objc private func addClicked(_ sender: ExploreWorkButton) { if let ref = sender.representedReference { performAdd(ref) } }
+    @objc private func backToExemplarsClicked(_ sender: Any?) { showExemplarPicker() }
+    @objc private func openSourceClicked(_ sender: SimilarWorkSourceButton) { if let ref = sender.representedSimilarWork { openSource?(ref) } }
+
+    private func performAdd(_ ref: WallpaperReference) {
+        guard let collection = currentCollection else { return }
+        let id = ref.identityKey
+        switch addToCollection?(ref, collection.id) ?? .unavailable {
+        case .added:
+            savedIdentities.insert(id); existingIdentities.insert(id)
+            updateStatus("Added “\(ref.displayTitle)” to “\(collection.name)”.")
+        case .alreadyInCollection:
+            existingIdentities.insert(id); updateStatus("“\(ref.displayTitle)” is already in “\(collection.name)”.")
+        case .unsaved:
+            updateStatus("Couldn’t save “\(ref.displayTitle)”. See the save message in the main window.", isError: true)
+        case .unavailable:
+            unavailableIdentities.insert(id)
+            updateStatus("“\(ref.displayTitle)” can’t be added to “\(collection.name)”. Check the main window for save warnings.", isError: true)
+        }
+        if let button = addButtons[id] {
+            configureAddButton(button, for: ref, collectionName: collection.name)
+            if !button.isEnabled, view.window?.firstResponder === button { focusFirstControl() }
+        }
+        rebuildKeyViewLoop(); announce(status.stringValue)
+    }
+
+    private func clearRows() {
+        exemplarCheckboxes = []; addButtons = [:]; rowFocusableControls = []
+        for row in rows.arrangedSubviews { rows.removeArrangedSubview(row); row.removeFromSuperview() }
+        scroll.contentView.scroll(to: .zero); scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    private func styleInlineButton(_ button: NSButton, action: Selector, axLabel: String) {
+        button.bezelStyle = .inline; button.controlSize = .small; button.font = .systemFont(ofSize: 11, weight: .medium)
+        button.target = self; button.action = action; button.setAccessibilityRole(.button)
+        button.setAccessibilityTitle(axLabel); button.setAccessibilityLabel(axLabel)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+    }
+
+    private func makeLabel(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular,
+                           color: NSColor = Theme.inkSecondary, wrapping: Bool = false) -> NSTextField {
+        let label = wrapping ? NSTextField(wrappingLabelWithString: text) : NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: size, weight: weight); label.textColor = color
+        if wrapping { label.maximumNumberOfLines = 2 }
+        label.lineBreakMode = .byTruncatingTail; label.allowsExpansionToolTips = true; label.toolTip = text
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return label
+    }
+
+    private func makeThumbnailView(for ref: WallpaperReference, size: NSSize, generation: UInt64) -> NSImageView {
+        let image = NSImageView()
+        image.imageScaling = .scaleProportionallyUpOrDown; image.setAccessibilityElement(false)
+        image.wantsLayer = true; image.layer?.cornerRadius = 3; image.layer?.borderWidth = 1
+        view.effectiveAppearance.performAsCurrentDrawingAppearance { image.layer?.borderColor = Theme.hairlineColor.cgColor }
+        image.widthAnchor.constraint(equalToConstant: size.width).isActive = true
+        image.heightAnchor.constraint(equalToConstant: size.height).isActive = true
+        if let thumbnails = activeThumbnails {
+            if let cached = SimilarWorks.cachedThumbnail(for: ref, in: thumbnails) { image.image = cached }
+            else if let url = ref.galleryThumbnailURL(large: false) {
+                thumbnails.requestThumbnail(for: url, maximumPixelSize: 200) { [weak self, weak image] thumb in
+                    guard let self, self.loadGeneration == generation else { return }
+                    image?.image = thumb
+                }
+            }
+        }
+        return image
+    }
+
+    private func attributionText(for ref: WallpaperReference) -> String {
+        [ref.displayCreator, ref.catalog?.credit, ref.sourceDisplayName].compactMap { $0 }
+            .map { DisplayText.clean($0) }.filter { !$0.isEmpty }
+            .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: " · ")
+    }
+
+    private func updateBannerAppearance() {
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            methodBanner.layer?.backgroundColor = Theme.inkPrimary.withAlphaComponent(0.035).cgColor
+            methodBanner.layer?.borderColor = Theme.hairlineColor.cgColor
+        }
+    }
+
+    private func updateStatus(_ text: String, isError: Bool = false) {
+        status.stringValue = text; status.textColor = isError ? Theme.statusError : Theme.inkSecondary
+        if text.isEmpty { statusWidthConstraint?.isActive = false; status.isHidden = true }
+        else { status.isHidden = false; statusWidthConstraint?.isActive = true }
+    }
+
+    private func setFooterVisible(_ visible: Bool) {
+        if visible { footer.isHidden = false; footerWidthConstraint?.isActive = true }
+        else { footerWidthConstraint?.isActive = false; footer.isHidden = true }
+    }
+
+    private func announce(_ text: String) {
+        guard !text.isEmpty else { return }
+        NSAccessibility.post(element: status, notification: .announcementRequested, userInfo: [.announcement: text])
+    }
+
+    private func focusableControls() -> [NSView] {
+        var controls: [NSView] = []
+        if !backButton.isHidden, backButton.isEnabled { controls.append(backButton) }
+        controls.append(contentsOf: rowFocusableControls.filter { !$0.isHidden && (($0 as? NSControl)?.isEnabled ?? true) })
+        if !footer.isHidden, exploreButton.isEnabled { controls.append(exploreButton) }
+        return controls
+    }
+
+    private func rebuildKeyViewLoop() {
+        backButton.nextKeyView = nil; exploreButton.nextKeyView = nil
+        let controls = focusableControls()
+        for i in controls.indices { controls[i].nextKeyView = controls[(i + 1) % controls.count] }
+    }
+
+    private func focusFirstControl() {
+        if let window = view.window, let first = focusableControls().first { window.makeFirstResponder(first) }
+    }
+
+    #if DEBUG
+    var currentCollectionForTesting: WallpaperCollection? { currentCollection }
+    var selectedExemplarIdentityKeysForTesting: Set<String> { selectedExemplars }
+    var renderedSuggestionsForTesting: [SimilarWorks.CollectionSuggestion] { renderedSuggestions }
+    var statusTextForTesting: String { status.stringValue }
+    var isExploreButtonEnabledForTesting: Bool { exploreButton.isEnabled }
+    var activeLoadTaskForTesting: Task<Void, Never>? { loadTask }
+    func toggleExemplarForTesting(identityKey: String) { toggleExemplar(identityKey: identityKey) }
+    func exploreForTesting() { exploreSelectedExemplars() }
+    func addSuggestionForTesting(identityKey: String) {
+        if let ref = renderedSuggestions.first(where: { $0.reference.identityKey == identityKey })?.reference { performAdd(ref) }
+    }
+    #endif
+}
+
+private final class ExploreWorkButton: NSButton {
+    var representedReference: WallpaperReference?
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { scrollToVisible(bounds.insetBy(dx: -8, dy: -12)) }
+        return accepted
+    }
 }
