@@ -33,7 +33,7 @@ extension WallpierTests {
 
     func testMorevnaPinsTheFourVerifiedOriginalsWithRetainedArtistAndLicence() throws {
         let works = MorevnaCatalogAdapter.reviewed
-        XCTAssertEqual(works.map(\.id), Self.morevnaIDs, "the publisher's order, four works only")
+        XCTAssertEqual(works.map(\.id), Self.morevnaIDs, "the pinned order, four works only")
         XCTAssertEqual(works.map { [$0.width, $0.height] }, [[7550, 3072], [6474, 4005], [4698, 2638], [2950, 1623]])
         XCTAssertEqual(works.map(\.bytes), [6_112_900, 7_894_442, 3_667_745, 1_618_606])
         XCTAssertEqual(works.map(\.file), ["bar-hq.png", "bar-top.png", "lab.png", "134-fon-0.png"])

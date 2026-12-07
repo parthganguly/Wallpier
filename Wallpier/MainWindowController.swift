@@ -4533,8 +4533,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             exploreCollectionPopover?.performClose(nil)
             presentSimilarWorks(for: reference, in: window) { [weak self, weak window] in
                 guard let self, let window, window.attachedSheet == nil,
-                      state.collections.contains(where: { $0.id == collection.id }) else { return }
+                      let current = state.collections.first(where: { $0.id == collection.id }) else { return }
                 similarWorksPopover.performClose(nil)
+                exploreCollectionController.refreshMembership(in: current)
                 presentCollectionExploration(in: window)
             }
         }

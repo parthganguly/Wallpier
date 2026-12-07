@@ -62,7 +62,7 @@ struct MorevnaCatalogAdapter: CatalogAdapter {
 
     init(works: [Work] = MorevnaCatalogAdapter.reviewed) { self.works = works }
 
-    /// In the publisher's order (Biker Bar 1 and 2, Laboratory, Ruins of a Scientific Institute).
+    /// Pinned gallery order (Biker Bar 1 and 2, Laboratory, Ruins of a Scientific Institute).
     static let reviewed: [Work] = [
         Work(slug: "bar-burning-1", title: "Biker Bar (burning)-1", file: "bar-hq.png",
              width: 7550, height: 3072, bytes: 6_112_900, sha256: "5ac228161ce36ddc4846858f80d3186db5fd37ae4ba779ef31460391bc5c5c4e",

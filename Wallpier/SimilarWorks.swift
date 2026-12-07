@@ -1824,6 +1824,18 @@ final class ExploreCollectionViewController: NSViewController {
         showExemplarPicker()
     }
 
+    func refreshMembership(in collection: WallpaperCollection) {
+        guard currentCollection?.id == collection.id else { return }
+        currentCollection = collection
+        existingIdentities = Set(collection.wallpapers.map(\.identityKey))
+        for suggestion in renderedSuggestions {
+            let reference = suggestion.reference
+            if let button = addButtons[reference.identityKey] {
+                configureAddButton(button, for: reference, collectionName: collection.name)
+            }
+        }
+    }
+
     private func cancelInFlightQuery() { loadTask?.cancel(); loadTask = nil; loadGeneration &+= 1 }
 
     private func showExemplarPicker() {
