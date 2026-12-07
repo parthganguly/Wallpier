@@ -186,6 +186,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     case revoyFramasoft
     /// 0 A.D.'s official screenshot gallery (CC BY-SA 3.0, credit Wildfire Games), from its own public pages.
     case zeroAD
+    case morevna
 
     var isCatalog: Bool {
         switch self {
@@ -213,6 +214,7 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         case .blenderArchive: return "Blender Archive"
         case .revoyFramasoft: return "David Revoy · Framasoft"
         case .zeroAD: return "0 A.D. Screenshots"
+        case .morevna: return "Morevna Project"
         case .portfolios: return "Artist Portfolios"
         case .opengameart: return "OpenGameArt"
         case .rijksmuseum: return "Rijksmuseum"

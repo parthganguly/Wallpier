@@ -90,6 +90,7 @@ private struct CreatorLevel {
     let anchorIdentity: String
     let anchorPageURL: URL?
     let parentScrollY: CGFloat
+    let parentSelectionIdentity: String?
     /// The starting work's real title, and what the Back button returns to (a query, Favorites or a collection name).
     var anchorTitle = ""
     var originName = "Gallery"
@@ -1245,6 +1246,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             : state.discoverProvider == .blenderArchive ? "Search the Blender snapshot"
             : state.discoverProvider == .revoyFramasoft ? "Search the Framasoft illustrations"
             : state.discoverProvider == .zeroAD ? "Search the 0 A.D. screenshots"
+            : state.discoverProvider == .morevna ? "Search the Morevna backgrounds"
             : state.discoverProvider == .flickr ? "Filter recent Flickr art"
             : state.discoverProvider == .locFreeToUse ? LOCCatalogAdapter.searchLabel()
             : state.discoverProvider.filtersPublishedCatalog
@@ -1263,6 +1265,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .blenderArchive: searchField.setAccessibilityHelp(BlenderArchiveCatalogAdapter.snapshotDescription)
         case .revoyFramasoft: searchField.setAccessibilityHelp(RevoyFramasoftCatalogAdapter.snapshotDescription)
         case .zeroAD: searchField.setAccessibilityHelp(ZeroADCatalogAdapter.snapshotDescription)
+        case .morevna: searchField.setAccessibilityHelp(MorevnaCatalogAdapter.snapshotDescription)
         case .weasyl: searchField.setAccessibilityHelp("Searches titles, uploader accounts and tags in Weasyl’s public frontpage")
         case .flickr: searchField.setAccessibilityHelp("Filters Flickr’s own public tagged recent-upload feeds on this Mac; Flickr itself is never searched")
         case .saam:
@@ -1699,6 +1702,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// What the page's "More by" opens: the creator the selected work credits plainly, from the work's own record.
     private var pivotCreator: CatalogCreator? {
         guard creatorLevel == nil, let reference = selectedReference else { return nil }
+        return Self.creatorPivot(for: reference)
+    }
+
+    private static func creatorPivot(for reference: WallpaperReference) -> CatalogCreator? {
         if reference.isBrowseOnly, reference.provider != .tysonTan, reference.provider != .artic { return nil }
         if let cma = reference.cmaPivot { return CatalogCreator(id: String(cma.id), name: cma.name) }
         guard let provider = reference.provider, [.met, .wellcome, .portfolios, .rijksmuseum, .endlessSky, .nga, .tysonTan, .artic].contains(provider),
@@ -1765,7 +1772,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let destination = provider == .portfolios ? PortfolioCatalogAdapter.artistURL(for: anchor.wallpaperID) : browsableSourceURL(anchor)
         var level = CreatorLevel(originKey: originKey, provider: provider, creatorID: id, name: name, isAccount: isAccount,
                                  anchorIdentity: anchor.identityKey, anchorPageURL: destination,
-                                 parentScrollY: galleryScroll.contentView.bounds.origin.y)
+                                 parentScrollY: galleryScroll.contentView.bounds.origin.y,
+                                 parentSelectionIdentity: state.selectedRemoteIdentity)
         level.anchorTitle = anchor.displayTitle
         level.originName = currentOriginName
         if !isAccount, let cached = creatorCache[level.cacheKey] { apply(cached, to: &level) }
@@ -1848,7 +1856,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         creatorTask?.cancel(); creatorGeneration = UUID()
         isViewerVisible = false
         creatorLevel = nil
-        state.selectedRemoteIdentity = level.anchorIdentity
+        state.selectedRemoteIdentity = level.parentSelectionIdentity
         updateSourceUI()
         reloadCurrentSource()
         restoreScroll(level.parentScrollY)
@@ -4484,6 +4492,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         rotationPopover.performClose(nil)
         similarWorksPopover.performClose(nil)
         prepareCollectionExploration(collection)
+        presentCollectionExploration(in: window)
+    }
+
+    private func presentCollectionExploration(in window: NSWindow) {
         let popover = exploreCollectionPopover ?? NSPopover()
         popover.behavior = .transient
         popover.contentViewController = exploreCollectionController
@@ -4516,6 +4528,16 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             urlOpener(url)
         }
         exploreCollectionController.thumbnailProvider = remoteThumbnailProvider
+        exploreCollectionController.openSimilarWorks = { [weak self] reference in
+            guard let self, let window, window.attachedSheet == nil else { return }
+            exploreCollectionPopover?.performClose(nil)
+            presentSimilarWorks(for: reference, in: window) { [weak self, weak window] in
+                guard let self, let window, window.attachedSheet == nil,
+                      state.collections.contains(where: { $0.id == collection.id }) else { return }
+                similarWorksPopover.performClose(nil)
+                presentCollectionExploration(in: window)
+            }
+        }
         exploreCollectionController.begin(collection: collection)
     }
 
@@ -4523,9 +4545,20 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         guard let window, window.attachedSheet == nil, let seed = selectedReference, SimilarWorks.supports(seed) else { return }
         exploreCollectionPopover?.performClose(nil)
         if similarWorksPopover.isShown { similarWorksPopover.performClose(sender); return }
+        presentSimilarWorks(for: seed, in: window)
+    }
+
+    private func presentSimilarWorks(for seed: WallpaperReference, in window: NSWindow,
+                                     returnToCollection: (() -> Void)? = nil) {
         sourceNavigatorPopover.performClose(nil)
         rotationPopover.performClose(nil)
-        similarWorksController.begin(for: seed)
+        similarWorksController.begin(for: seed, returnToCollection: returnToCollection)
+        similarWorksController.creatorForReference = creatorLevel == nil ? Self.creatorPivot(for:) : nil
+        similarWorksController.openCreator = { [weak self] reference, creator in
+            guard let self, creatorLevel == nil else { return }
+            similarWorksPopover.performClose(nil)
+            openCreator(id: creator.id, name: creator.name, from: reference)
+        }
         similarWorksController.openSource = { [weak self] reference in
             guard let self, let url = browsableSourceURL(reference) else { return }
             urlOpener(url)

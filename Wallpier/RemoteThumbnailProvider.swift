@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import ImageIO
 import os.log
 
@@ -17,6 +18,8 @@ class RemoteThumbnailProvider {
     private let logger = Logger(subsystem: "com.parth.Wallpier", category: "RemoteThumbnails")
     private var generation = 0
     private var tasks: [String: URLSessionDataTask] = [:]
+    private var morevnaTasks: [String: Task<Void, Never>] = [:]
+    private lazy var morevnaTransport = CatalogTransport(hosts: [MorevnaCatalogAdapter.host])
     private var completions: [String: [(NSImage?) -> Void]] = [:]
     // CMA's CDN stalls when many thumbnail tasks run at once, so only its tasks are queued
     // and at most a couple are ever resumed concurrently.
@@ -44,6 +47,9 @@ class RemoteThumbnailProvider {
 
     /// False for a pinned 0 A.D. WebP preview this Mac cannot decode: no request is made and the caller keeps its placeholder.
     func canLoad(_ url: URL) -> Bool {
+        if url.host?.lowercased() == MorevnaCatalogAdapter.host {
+            return MorevnaCatalogAdapter.rendition(for: url) != nil
+        }
         guard CatalogLibrary.allowsWebPPreview(url) else { return true }
         return webPDecodeOverride ?? Self.systemDecodesWebP
     }
@@ -72,18 +78,22 @@ class RemoteThumbnailProvider {
 
     deinit {
         session.invalidateAndCancel()
+        morevnaTasks.values.forEach { $0.cancel() }
     }
 
     func reset() {
         lock.lock()
         generation += 1
         let currentTasks = Array(tasks.values)
+        let currentMorevnaTasks = Array(morevnaTasks.values)
         tasks.removeAll()
+        morevnaTasks.removeAll()
         completions.removeAll()
         pendingCMATasks.removeAll()
         activeCMACount = 0
         lock.unlock()
         currentTasks.forEach { $0.cancel() }
+        currentMorevnaTasks.forEach { $0.cancel() }
         decodeQueue.cancelAllOperations()
         cache.removeAllObjects()
     }
@@ -117,6 +127,15 @@ class RemoteThumbnailProvider {
             return
         }
         completions[key as String] = [completion]
+        if let rendition = MorevnaCatalogAdapter.rendition(for: url) {
+            let transport = morevnaTransport
+            morevnaTasks[key as String] = Task { [weak self] in
+                let result = try? await Self.loadMorevnaThumbnail(rendition, size: maximumPixelSize, transport: transport)
+                self?.finish(key: key, urlKey: nil, generation: requestGeneration, result: result)
+            }
+            lock.unlock()
+            return
+        }
         lock.unlock()
 
         let request = Self.thumbnailRequest(for: url)
@@ -172,6 +191,21 @@ class RemoteThumbnailProvider {
         if isCMACDN { startNextCMATasks() }
     }
 
+    private static func loadMorevnaThumbnail(_ rendition: MorevnaCatalogAdapter.Rendition, size: Int,
+                                              transport: CatalogTransport) async throws -> (image: NSImage, cost: Int)? {
+        let (file, response) = try await transport.download(from: rendition.url, maximumBytes: rendition.bytes,
+                                                            accept: "image/png", revalidate: false)
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard response.mimeType?.lowercased() == "image/png" else { throw RemoteProviderError.mediaRejected }
+        let data = try Data(contentsOf: file)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard Int64(data.count) == rendition.bytes, digest == rendition.sha256 else {
+            throw RemoteProviderError.mediaRejected
+        }
+        try Task.checkCancellation()
+        return autoreleasepool { makeThumbnail(data: data, maximumPixelSize: size, catalog: true) }
+    }
+
     /// Resumes queued CMA tasks, highest priority first, while a concurrency slot is free.
     private func startNextCMATasks() {
         lock.lock()
@@ -193,6 +227,7 @@ class RemoteThumbnailProvider {
             guard let self else { return }
             self.lock.lock()
             guard self.generation == generation else { self.lock.unlock(); return }
+            self.morevnaTasks.removeValue(forKey: key as String)
             let callbacks = self.completions.removeValue(forKey: key as String) ?? []
             if let result {
                 self.cache.setObject(result.image, forKey: key, cost: result.cost)

@@ -742,7 +742,10 @@ final class SimilarWorksViewController: NSViewController {
 
     var currentDepth: Int { max(0, trail.count - 1) }
     var canFollowFurther: Bool { currentDepth < SimilarWorks.maximumFollowSteps }
-    var canGoBack: Bool { trail.count > 1 }
+    var canGoBack: Bool { trail.count > 1 || returnToCollection != nil }
+    private var returnToCollection: (() -> Void)?
+    var creatorForReference: ((WallpaperReference) -> CatalogCreator?)?
+    var openCreator: ((WallpaperReference, CatalogCreator) -> Void)?
     private var priorTrailIdentities: Set<String> { Set(trail.dropLast().map(\.seed.identityKey)) }
     private var allTrailIdentities: Set<String> { Set(trail.map(\.seed.identityKey)) }
 
@@ -923,8 +926,9 @@ final class SimilarWorksViewController: NSViewController {
         }
     }
 
-    func begin(for seed: WallpaperReference) {
+    func begin(for seed: WallpaperReference, returnToCollection: (() -> Void)? = nil) {
         _ = view
+        self.returnToCollection = returnToCollection
         lensTask?.cancel()
         lensTask = nil
         selectedLens = .sharedMedium
@@ -1034,9 +1038,9 @@ final class SimilarWorksViewController: NSViewController {
     /// Returns one step back along the discovery path, restoring the previous work and lens.
     func goBack() {
         _ = view
-        guard trail.count > 1 else { return }
         lensTask?.cancel()
         lensTask = nil
+        guard trail.count > 1 else { returnToCollection?(); return }
         trail.removeLast()
         restoreCurrentTrailStop(announcementPrefix: "Returned to")
     }
@@ -1147,7 +1151,17 @@ final class SimilarWorksViewController: NSViewController {
         backButton.isEnabled = canGoBack
         returnToStartButton.isEnabled = trail.count > 2
         if trail.count <= 1 {
-            setTrailBarHidden(true)
+            setTrailBarHidden(returnToCollection == nil)
+            if returnToCollection != nil {
+                trailLabel.stringValue = "From collection suggestions"
+                trailLabel.toolTip = nil
+                trailLabel.setAccessibilityLabel(trailLabel.stringValue)
+                backButton.toolTip = "Return to collection suggestions (⌘[ or Esc)"
+                backButton.setAccessibilityLabel("Back to collection suggestions")
+                backButton.setAccessibilityTitle("Back to collection suggestions")
+                backButton.setAccessibilityHelp(backButton.toolTip)
+                returnToStartButton.isHidden = true
+            }
             rebuildKeyViewLoop()
             return
         }
@@ -1330,6 +1344,20 @@ final class SimilarWorksViewController: NSViewController {
                 rowFollowButton = followButton
                 if firstFollowControl == nil { firstFollowControl = followButton }
                 if firstActionControl == nil { firstActionControl = followButton }
+            }
+
+            if let creator = creatorForReference?(ref), openCreator != nil {
+                let creatorButton = SimilarWorkSourceButton(title: "More by Artist", target: self, action: #selector(openCreatorClicked(_:)))
+                creatorButton.setAccessibilityRole(.button)
+                creatorButton.bezelStyle = .inline
+                creatorButton.controlSize = .small
+                creatorButton.font = .systemFont(ofSize: 11, weight: .medium)
+                creatorButton.representedSimilarWork = ref
+                creatorButton.toolTip = "Show works by \(creator.name) at \(ref.sourceDisplayName)"
+                creatorButton.setAccessibilityLabel("More by \(creator.name)")
+                creatorButton.setAccessibilityHelp(creatorButton.toolTip)
+                actions.addArrangedSubview(creatorButton)
+                rowFocusableControls.append(creatorButton)
             }
 
             let source = SimilarWorkSourceButton(title: "Open Source", target: self, action: #selector(open(_:)))
@@ -1588,6 +1616,13 @@ final class SimilarWorksViewController: NSViewController {
         NSAccessibility.post(element: status, notification: .announcementRequested, userInfo: [.announcement: status.stringValue])
     }
 
+    @objc private func openCreatorClicked(_ sender: SimilarWorkSourceButton) {
+        guard let reference = sender.representedSimilarWork, let creator = creatorForReference?(reference) else { return }
+        lensTask?.cancel()
+        lensTask = nil
+        openCreator?(reference, creator)
+    }
+
     @objc private func open(_ sender: SimilarWorkSourceButton) {
         if let reference = sender.representedSimilarWork { openSource?(reference) }
     }
@@ -1681,6 +1716,7 @@ final class ExploreCollectionViewController: NSViewController {
     var addToCollection: ((WallpaperReference, UUID) -> SimilarWorkSaveResult)?
     var thumbnailProvider: RemoteThumbnailProvider?
     var openSource: ((WallpaperReference) -> Void)?
+    var openSimilarWorks: ((WallpaperReference) -> Void)?
 
     override func loadView() {
         view = NSView(frame: NSRect(origin: .zero, size: Self.popoverSize))
@@ -1941,6 +1977,14 @@ final class ExploreCollectionViewController: NSViewController {
                 add.representedReference = ref; configureAddButton(add, for: ref, collectionName: collection.name)
                 actions.addArrangedSubview(add); addButtons[ref.identityKey] = add; rowFocusableControls.append(add)
             }
+            if openSimilarWorks != nil, SimilarWorks.supports(ref) {
+                let similar = ExploreWorkButton(title: "More Like This", target: self, action: #selector(openSimilarWorksClicked(_:)))
+                styleInlineButton(similar, action: #selector(openSimilarWorksClicked(_:)), axLabel: "More Like This for \(ref.displayTitle)")
+                similar.representedReference = ref
+                similar.setAccessibilityHelp("Explore related works and return to these collection suggestions")
+                actions.addArrangedSubview(similar)
+                rowFocusableControls.append(similar)
+            }
             if openSource != nil {
                 let source = SimilarWorkSourceButton(title: "Open Source", target: self, action: #selector(openSourceClicked(_:)))
                 let label = "Open \(ref.displayTitle) on \(ref.sourceDisplayName)"
@@ -1977,6 +2021,9 @@ final class ExploreCollectionViewController: NSViewController {
 
     @objc private func addClicked(_ sender: ExploreWorkButton) { if let ref = sender.representedReference { performAdd(ref) } }
     @objc private func backToExemplarsClicked(_ sender: Any?) { showExemplarPicker() }
+    @objc private func openSimilarWorksClicked(_ sender: ExploreWorkButton) {
+        if let ref = sender.representedReference { openSimilarWorks?(ref) }
+    }
     @objc private func openSourceClicked(_ sender: SimilarWorkSourceButton) { if let ref = sender.representedSimilarWork { openSource?(ref) } }
 
     private func performAdd(_ ref: WallpaperReference) {
