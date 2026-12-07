@@ -10537,3 +10537,61 @@ extension WallpierTests {
         XCTAssertFalse(host.isVisible)
     }
 }
+
+extension WallpierTests {
+    private func collectionNGA(_ id: String) throws -> WallpaperReference {
+        let work = try XCTUnwrap(NGACatalogAdapter().corpus?.work(id: id))
+        return try XCTUnwrap(NGACatalogAdapter.reference(for: work))
+    }
+
+    func testCollectionDiscoveryFindsPluralMarshAcrossMuseumsAndHonorsExclusions() throws {
+        let poling = try collectionNGA("0f1685f4-3fec-4bb8-b49e-d6a8c8ba1e6f")
+        let entry = try XCTUnwrap(SAAMCatalogAdapter.bundledCatalogue?.records.first { $0.artworkID == 110544 })
+        let ipswich = try XCTUnwrap(SAAMCatalogAdapter.reference(for: entry))
+        let result = try SimilarWorks.collectionSuggestions(for: [poling, ipswich], excluding: [])
+        XCTAssertFalse(result.isEmpty)
+        XCTAssertLessThanOrEqual(result.count, 6)
+        XCTAssertEqual(Set(result.map { $0.reference.identityKey }).count, result.count)
+        XCTAssertTrue(result.contains { $0.reason.contains("marsh in 2 collection works") })
+        XCTAssertEqual(Set(result.compactMap { $0.reference.provider }), [.nga, .saam])
+        XCTAssertEqual(try SimilarWorks.collectionSuggestions(for: [ipswich, poling, poling], excluding: []), result)
+        XCTAssertTrue(result.allSatisfy { $0.reference.catalog != nil && !$0.reference.isBrowseOnly })
+        let blocked = Set(result.map { $0.reference.identityKey } + [poling.identityKey, ipswich.identityKey])
+        let next = try SimilarWorks.collectionSuggestions(for: [poling, ipswich], excluding: blocked)
+        XCTAssertTrue(next.allSatisfy { !blocked.contains($0.reference.identityKey) })
+    }
+
+    func testCollectionDiscoveryBridgesTwoSeparateTermsAndExplainsBothRecords() throws {
+        let quilt = try collectionNGA("935a204e-1878-4187-b0ad-0324be2bac24")
+        let textile = try collectionNGA("6d53f05a-b775-4323-a32c-a2a4f95f270c")
+        let results = try SimilarWorks.collectionSuggestions(for: [quilt, textile], excluding: [])
+        let candidate = try XCTUnwrap(results.first)
+        XCTAssertTrue(candidate.reason.contains(quilt.displayTitle))
+        XCTAssertTrue(candidate.reason.contains(textile.displayTitle))
+        XCTAssertTrue(candidate.reason.contains("textile"))
+        XCTAssertFalse([quilt.identityKey, textile.identityKey].contains(candidate.reference.identityKey))
+    }
+
+    func testCollectionDiscoveryAbstainsOnNamesDuplicatesAndUnverifiedSavedFields() throws {
+        var smith = try collectionNGA("283dcb94-a042-43df-999b-d1a9b331a325")
+        var hall = try collectionNGA("d800903f-2b28-4048-9085-c3bb53d5522e")
+        smith.title = "Venice, marshes and porcelain"
+        hall.title = smith.title
+        smith.tags = ["woodcut"]
+        hall.tags = smith.tags
+        XCTAssertTrue(try SimilarWorks.collectionSuggestions(for: [], excluding: []).isEmpty)
+        XCTAssertTrue(try SimilarWorks.collectionSuggestions(for: [smith, smith], excluding: []).isEmpty)
+        XCTAssertTrue(try SimilarWorks.collectionSuggestions(for: [smith, hall], excluding: []).isEmpty)
+    }
+
+    func testCollectionDiscoveryChecksCancellationBeforeTouchingCatalogues() async {
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try SimilarWorks.collectionSuggestions(for: [], excluding: [])
+        }
+        do {
+            _ = try await task.value
+            XCTFail("A cancelled collection request returned results.")
+        } catch { XCTAssertTrue(error is CancellationError) }
+    }
+}
