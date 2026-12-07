@@ -146,18 +146,17 @@ struct RijksCatalogAdapter: CatalogAdapter {
     struct Resolved {
         let reference: WallpaperReference?
         let creators: Set<String>
+        var settled = true  // A transient maker lookup failure can be retried later.
     }
 
     // MARK: Search
-
-    typealias Progress = @MainActor ([WallpaperReference]) -> Void
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
         try await search(options, page: page, transport: transport, progress: nil)
     }
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport,
-                progress: Progress?) async throws -> RemoteSearchPage {
+                progress: CatalogPageProgress?) async throws -> RemoteSearchPage {
         let parameters = Self.parameters(for: options)
         let key = parameters.map { "\($0.0)=\($0.1)" }.joined(separator: "&")
         let first = try await searchPage(0, key: key, parameters: parameters, transport: transport)
@@ -187,7 +186,7 @@ struct RijksCatalogAdapter: CatalogAdapter {
             let items = Self.orderedReferences(prefix, resolved: results, creatorID: options.creator?.id).wallpapers
             guard items.count > published else { return }
             published = items.count
-            await progress(items)
+            await MainActor.run { if !Task.isCancelled { progress(items, total) } }
         }
         let (wallpapers, hidden) = Self.orderedReferences(numbers, resolved: resolved, creatorID: options.creator?.id)
         var more = false
@@ -303,7 +302,10 @@ struct RijksCatalogAdapter: CatalogAdapter {
             for _ in 0..<Self.concurrentRecords { launch() }
             while let (number, work) = try await group.next() {
                 try Task.checkCancellation()
-                if let work { results[number] = work; await chain.remember(key, number, work) }
+                if let work {
+                    results[number] = work
+                    if work.settled { await chain.remember(key, number, work) }
+                }
                 completed.insert(number)
                 launch()
                 await progress(results, completed)
@@ -411,6 +413,7 @@ struct RijksCatalogAdapter: CatalogAdapter {
         var exact = Set<String>()
         var identity: CatalogCreator?
         var credit = institution
+        var settled = true
         if !edmAgents.isEmpty {
             do {
                 let linked = try await transport.json(LinkedWork.self, from: linkedURL(number), maximumBytes: 1_500_000)
@@ -426,13 +429,17 @@ struct RijksCatalogAdapter: CatalogAdapter {
                 throw CancellationError()
             } catch let error as URLError where error.code == .cancelled {
                 throw CancellationError()
+            } catch let error as RemoteProviderError {
+                if case .rateLimited = error { throw error }
+                settled = false
             } catch {
                 // The image grant is independent. Keep the work and omit a maker claim if the credit cannot be checked.
+                settled = false
             }
         }
         work.uploader = identity?.name
         work.catalog = CatalogRecord(creator: identity, credit: credit)
-        return Resolved(reference: work, creators: exact)
+        return Resolved(reference: work, creators: exact, settled: settled)
     }
 
     /// Every check of the record, exactly; any mismatch yields nil.

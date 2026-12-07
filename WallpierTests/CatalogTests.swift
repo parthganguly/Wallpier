@@ -1645,12 +1645,19 @@ extension WallpierTests {
         XCTAssertFalse(hostileClient.requests.contains { $0.host == "evil.example" })
     }
 
-    func testCatalogRijksPagesSliceCacheAndBoundConcurrency() async throws {
+    @MainActor func testCatalogRijksPagesSliceCacheAndBoundConcurrency() async throws {
         let client = rijksServer()
         client.delay = 5_000_000
         let library = CatalogLibrary(client: client)
-        let first = try await library.search(.rijksmuseum, query: CatalogSearchOptions(query: ""), page: 1)
+        var prefixes: [[WallpaperReference]] = []
+        let first = try await library.search(.rijksmuseum, query: CatalogSearchOptions(query: ""), page: 1) { prefix, total in
+            if let previous = prefixes.last { XCTAssertTrue(prefix.starts(with: previous)) }
+            XCTAssertEqual(total, 300)
+            prefixes.append(prefix)
+        }
         XCTAssertEqual(first.wallpapers.count, 24)
+        XCTAssertLessThan(try XCTUnwrap(prefixes.first).count, first.wallpapers.count)
+        XCTAssertEqual(prefixes.last, first.wallpapers)
         XCTAssertEqual(first.total, 300)
         XCTAssertTrue(first.hasMorePages)
         XCTAssertEqual(first.wallpapers.map(\.wallpaperID), (1...24).map { String(200000000 + $0) }, "provider order is kept")
@@ -1681,6 +1688,54 @@ extension WallpierTests {
         let task = Task { try await CatalogLibrary(client: client).search(.rijksmuseum, query: CatalogSearchOptions(query: "y"), page: 1) }
         task.cancel()
         do { _ = try await task.value; XCTFail("cancelled") } catch { XCTAssertTrue(error is CancellationError) }
+    }
+
+    @MainActor func testCatalogPepperProgressPreservesVerifiedOrderAndSharesCache() async throws {
+        let root = "https://www.peppercarrot.com"
+        let directory = "/0_sources/0ther/wallpapers"
+        let ids = ["2023-03-30_Concept-art-for-a-fictive-video-game-Save-Point", "2023-01-09_The-after-rain-smell",
+                   "2022-12-18_Point-of-View", "2022-12-06_Rain-City", "2022-06-30_Asleep", "2022-02-21_The-market"]
+            .map { $0 + "_by-David-Revoy" }
+        let client = CatalogRouteClient { url in
+            let html: String
+            if url.path.hasSuffix("/low-res") || url.path.hasSuffix("/hi-res") {
+                html = "Index of \(url.path)\n" + ids.map { "<a href=\"\($0).jpg\">File</a>" }.joined()
+            } else {
+                let id = String(url.deletingPathExtension().lastPathComponent.dropFirst("wallpapers-src__".count))
+                guard ids.contains(id) else { return (404, Data(), "text/plain") }
+                let license = id == ids.first ? "CC BY-NC" : "CC-BY 4.0"
+                html = """
+                <a href="\(root)\(directory)/hi-res/\(id).jpg">Full</a><img src="\(root)\(directory)/low-res/\(id).jpg">
+                Attribution to <strong>David Revoy</strong>
+                <div class="ViewFooterInfo"><a href="\(root)/en/viewer/wallpapers__\(id).html">Work \(id)</a>by David Revoy − <a href="https://creativecommons.org/licenses/by/4.0/deed.en">\(license)</a></div>
+                Original size: 1920x1080px
+                """
+            }
+            return (200, Data(html.utf8), "text/html")
+        }
+        client.delay = 10_000_000
+        let library = CatalogLibrary(client: client)
+        async let filtered = library.search(.pepper, query: CatalogSearchOptions(query: "Asleep"), page: 1)
+        var prefixes: [[WallpaperReference]] = []
+        let all = try await library.search(.pepper, query: CatalogSearchOptions(query: ""), page: 1) { prefix, total in
+            if let previous = prefixes.last { XCTAssertTrue(prefix.starts(with: previous)) }
+            XCTAssertNil(total)
+            XCTAssertTrue(prefix.allSatisfy { $0.catalog?.credit == "David Revoy" && $0.license == "CC BY" })
+            prefixes.append(prefix)
+        }
+        XCTAssertEqual(try XCTUnwrap(prefixes.first).map(\.wallpaperID), Array(ids[1..<4]))
+        XCTAssertEqual(prefixes.last, all.wallpapers)
+        XCTAssertEqual(all.wallpapers.map(\.wallpaperID), Array(ids.dropFirst()))
+        let match = try await filtered
+        XCTAssertEqual(match.wallpapers.map(\.wallpaperID), [ids[4]])
+        XCTAssertEqual(client.requests.count, ids.count + 2)
+        XCTAssertLessThanOrEqual(client.peak, 4)
+
+        let warm = try await library.search(.pepper, query: CatalogSearchOptions(query: ""), page: 1) { _, _ in
+            XCTFail("A complete cached catalogue should arrive as a single final page")
+        }
+        XCTAssertEqual(warm.wallpapers, all.wallpapers)
+        XCTAssertEqual(client.requests.count, ids.count + 2)
     }
 
     func testCatalogRijksPivotFiltersByExactCreatorURIAndSkipsUnqualifiedImages() async throws {

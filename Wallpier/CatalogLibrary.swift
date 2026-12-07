@@ -2,6 +2,8 @@ import CryptoKit
 import Foundation
 import ImageIO
 
+typealias CatalogPageProgress = @MainActor ([WallpaperReference], Int?) -> Void
+
 struct CatalogCreator: Codable, Equatable, Hashable {
     let id: String
     let name: String
@@ -185,10 +187,10 @@ actor CatalogTransport {
 
 /// Provider-specific search and validation, with one transport per source so throttling stays local to it.
 final class CatalogLibrary {
-    private static func makeAdapters() -> [RemoteProviderID: any CatalogAdapter] {
+    private static func makeAdapters(sharesPepperCache: Bool = true) -> [RemoteProviderID: any CatalogAdapter] {
         let sources: [any CatalogAdapter] = [
             MetCatalogAdapter(), WellcomeCatalogAdapter(), NASACatalogAdapter(),
-            PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter(),
+            PlasmaCatalogAdapter(), PepperCatalogAdapter(sharesCache: sharesPepperCache), INaturalistCatalogAdapter(), PortfolioCatalogAdapter(),
             OpenGameArtCatalogAdapter(), RijksCatalogAdapter(), LOCCatalogAdapter(), EndlessSkyCatalogAdapter(),
             NGACatalogAdapter(), WeasylCatalogAdapter(), FlickrFeedAdapter(), TysonTanCatalogAdapter(),
             SAAMCatalogAdapter(), ArticCatalogAdapter(), BlenderArchiveCatalogAdapter(),
@@ -201,24 +203,37 @@ final class CatalogLibrary {
     private static let adapters = makeAdapters()
 
     /// This library's own adapters, so a stateful source (Rijksmuseum's cursor chain) never leaks between libraries.
-    private let live = CatalogLibrary.makeAdapters()
+    private let live: [RemoteProviderID: any CatalogAdapter]
     private let transports: [RemoteProviderID: CatalogTransport]
     static let maximumOriginalBytes: Int64 = 40 * 1_024 * 1_024
     static let maximumImagePixels = 54_000_000
 
     init(client: NetworkClient? = nil) {
+        live = Self.makeAdapters(sharesPepperCache: client == nil)
         transports = Self.adapters.mapValues { CatalogTransport(hosts: $0.hosts, client: client) }
     }
 
     static func endpoint(for provider: RemoteProviderID) -> URL? { adapters[provider]?.endpoint }
 
+    static func supportsOrderedProgress(_ provider: RemoteProviderID) -> Bool {
+        provider == .met || provider == .rijksmuseum || provider == .pepper
+    }
+
     func search(_ provider: RemoteProviderID, query: CatalogSearchOptions, page: Int,
-                onOrderedProgress: MetCatalogAdapter.OrderedProgress? = nil) async throws -> RemoteSearchPage {
+                onOrderedProgress: CatalogPageProgress? = nil) async throws -> RemoteSearchPage {
         guard page >= 1, let adapter = live[provider], let transport = transports[provider] else {
             throw RemoteProviderError.unsupportedProvider
         }
-        if let met = adapter as? MetCatalogAdapter, let onOrderedProgress {
-            return try await met.search(query, page: page, transport: transport, onOrderedProgress: onOrderedProgress)
+        if let onOrderedProgress {
+            if let met = adapter as? MetCatalogAdapter {
+                return try await met.search(query, page: page, transport: transport, onOrderedProgress: onOrderedProgress)
+            }
+            if let rijks = adapter as? RijksCatalogAdapter {
+                return try await rijks.search(query, page: page, transport: transport, progress: onOrderedProgress)
+            }
+            if let pepper = adapter as? PepperCatalogAdapter {
+                return try await pepper.search(query, page: page, transport: transport, progress: onOrderedProgress)
+            }
         }
         return try await adapter.search(query, page: page, transport: transport)
     }

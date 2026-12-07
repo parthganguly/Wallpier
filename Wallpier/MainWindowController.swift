@@ -1294,7 +1294,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if state.currentSource == .discover && remoteResults.isEmpty && creatorLevel == nil { performSearch(page: 1, appending: false) }
         else {
             reloadCurrentSource()
-            resumeIncompleteMetPage()
+            resumeIncompleteCataloguePage()
         }
         if let scroll = pendingCreatorScroll { pendingCreatorScroll = nil; restoreScroll(scroll) }
     }
@@ -1431,10 +1431,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 case .openverse(let options): result = try await openverseProvider.search(options: options, page: page)
                 case .cma(let options): result = try await cmaProvider.search(options: options, page: page)
                 case .catalog(let source, let options):
-                    if source == .met, page == 1, remoteResults.isEmpty {
+                    if CatalogLibrary.supportsOrderedProgress(source), page == 1, remoteResults.isEmpty {
                         result = try await catalogLibrary.search(source, query: options, page: page) { prefix, total in
                             guard !Task.isCancelled, self.searchGeneration == generation,
-                                  self.state.currentSource == .discover, self.state.discoverProvider == .met,
+                                  self.state.currentSource == .discover, self.state.discoverProvider == source,
                                   let first = prefix.first else { return }
                             let start = self.remoteResults.count
                             if start == 0 {
@@ -1443,12 +1443,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                                 self.resultOptions = query
                                 self.currentPage = 0; self.lastPage = 1; self.hiddenResults = 0
                                 self.state.selectedRemoteIdentity = first.identityKey
-                                self.totalResults = max(prefix.count, total ?? prefix.count)
+                                self.totalResults = total.map { max(prefix.count, $0) } ?? 0
                                 self.reloadCurrentSource()
                             } else {
                                 let extendsDisplayedPrefix = prefix.starts(with: self.remoteResults)
                                 self.remoteResults = prefix
-                                self.totalResults = max(prefix.count, total ?? prefix.count)
+                                self.totalResults = total.map { max(prefix.count, $0) } ?? 0
                                 if !extendsDisplayedPrefix {
                                     self.collectionView.reloadData()
                                     self.restoreSelection()
@@ -1467,7 +1467,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 guard searchGeneration == generation, state.currentSource == .discover, state.discoverProvider == query.provider else { return }
                 // A retry can return a different first page. Keep displayed cards only when
                 // their metadata and media match the ordered verified prefix for the same query.
-                let continuesPage = hasIncompleteMetPage && resultOptions == query
+                let continuesPage = hasIncompleteCataloguePage && resultOptions == query
                 let finishesPrefix = continuesPage && result.wallpapers.starts(with: remoteResults)
                 let appendsPage = appending && page > 1
                 resultOptions = query
@@ -1535,12 +1535,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
     }
 
-    private var hasIncompleteMetPage: Bool {
-        state.discoverProvider == .met && currentPage == 0 && !remoteResults.isEmpty
+    private var hasIncompleteCataloguePage: Bool {
+        CatalogLibrary.supportsOrderedProgress(state.discoverProvider) && currentPage == 0 && !remoteResults.isEmpty
     }
 
-    private func resumeIncompleteMetPage() {
-        guard state.currentSource == .discover, creatorLevel == nil, hasIncompleteMetPage else { return }
+    private func resumeIncompleteCataloguePage() {
+        guard state.currentSource == .discover, creatorLevel == nil, hasIncompleteCataloguePage else { return }
         performSearch(page: 1, appending: true)
     }
 
@@ -1828,7 +1828,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         updateSourceUI()
         reloadCurrentSource()
         restoreScroll(level.parentScrollY)
-        resumeIncompleteMetPage()
+        resumeIncompleteCataloguePage()
         window?.makeFirstResponder(collectionView)
     }
 
@@ -4050,7 +4050,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .discover:
             window.title = "Discover"
             // Names the request the results came from, which the edited controls may no longer describe.
-            window.subtitle = totalResults > 0 ? "\(resultOptions?.resultsDescription ?? "Results") on \(discoverName) · \(remoteResults.count.formatted()) of \(totalResults.formatted())" : ""
+            if hasIncompleteCataloguePage && totalResults == 0 {
+                window.subtitle = "Loading \(discoverName) · \(remoteResults.count.formatted()) verified"
+            } else {
+                window.subtitle = totalResults > 0 ? "\(resultOptions?.resultsDescription ?? "Results") on \(discoverName) · \(remoteResults.count.formatted()) of \(totalResults.formatted())" : ""
+            }
         case .local:
             if let chosenImage { window.title = chosenImage.lastPathComponent; window.subtitle = "Chosen image"; break }
             window.title = state.folderPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Folder"

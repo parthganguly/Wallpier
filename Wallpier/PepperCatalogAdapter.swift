@@ -9,7 +9,12 @@ struct PepperCatalogAdapter: CatalogAdapter {
     private static let directory = "/0_sources/0ther/wallpapers"
     private static let artist = "David Revoy"
     private static let licenseURL = URL(string: "https://creativecommons.org/licenses/by/4.0/")!
-    private static let cache = CatalogueCache()
+    private static let sharedCache = CatalogueCache()
+    private let cache: CatalogueCache
+
+    init(sharesCache: Bool = true) {
+        cache = sharesCache ? Self.sharedCache : CatalogueCache()
+    }
 
     // Each of these publisher-listed works has its own CC BY 4.0 notice and credits Revoy for the art.
     private static let reviewedFiles = [
@@ -35,15 +40,40 @@ struct PepperCatalogAdapter: CatalogAdapter {
     private static let reviewedIDs = Set(reviewedFiles)
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
-        let catalogue = try await Self.cache.catalogue(using: transport)
+        try await search(options, page: page, transport: transport, progress: nil)
+    }
+
+    func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport,
+                progress: CatalogPageProgress?) async throws -> RemoteSearchPage {
         let query = options.trimmedQuery
-        let matches = catalogue.wallpapers.filter { item in
-            query.isEmpty || ([item.displayTitle, Self.artist] + item.tags).contains { $0.localizedStandardContains(query) }
-        }
         let currentPage = max(1, page)
-        return RemoteSearchPage(wallpapers: currentPage == 1 ? matches : [], currentPage: currentPage, lastPage: 1,
-                                total: matches.count, rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil),
-                                hiddenCount: query.isEmpty && currentPage == 1 ? catalogue.hidden : 0)
+        func matching(_ wallpapers: [WallpaperReference]) -> [WallpaperReference] {
+            guard !query.isEmpty else { return wallpapers }
+            return wallpapers.filter { item in
+                ([item.displayTitle, Self.artist] + item.tags).contains { $0.localizedStandardContains(query) }
+            }
+        }
+        let updates = await cache.updates(using: transport)
+        var publishedCount = 0
+        for try await update in updates {
+            try Task.checkCancellation()
+            switch update {
+            case .prefix(let items):
+                if currentPage == 1, let progress {
+                    let matches = matching(items)
+                    guard matches.count > publishedCount else { continue }
+                    publishedCount = matches.count
+                    await progress(matches, nil)
+                }
+            case .complete(let catalogue):
+                let matches = matching(catalogue.wallpapers)
+                return RemoteSearchPage(wallpapers: currentPage == 1 ? matches : [], currentPage: currentPage, lastPage: 1,
+                                        total: matches.count, rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil),
+                                        hiddenCount: query.isEmpty && currentPage == 1 ? catalogue.hidden : 0)
+            }
+        }
+        try Task.checkCancellation()
+        throw RemoteProviderError.invalidData
     }
 
     func refresh(_ reference: WallpaperReference, transport: CatalogTransport) async throws -> WallpaperReference {
@@ -136,18 +166,11 @@ struct PepperCatalogAdapter: CatalogAdapter {
         )
     }
 
-    typealias Progress = @MainActor ([WallpaperReference]) -> Void
-
-    /// A cold fixture seam for evaluating ordered previews without changing shared-cache consumers.
-    func replayColdCatalogue(transport: CatalogTransport, progress: Progress? = nil) async throws -> [WallpaperReference] {
-        try await Catalogue.load(using: transport, progress: progress).wallpapers
-    }
-
     private struct Catalogue {
         let wallpapers: [WallpaperReference]
         let hidden: Int
 
-        static func load(using transport: CatalogTransport, progress: Progress? = nil) async throws -> Catalogue {
+        static func load(using transport: CatalogTransport, progress: ([WallpaperReference]) async -> Void) async throws -> Catalogue {
             let live = try await liveIDs(using: transport, revalidate: false)
             let ids = reviewedFiles.filter(live.contains).sorted(by: >)
             var wallpapers: [WallpaperReference] = []
@@ -163,27 +186,65 @@ struct PepperCatalogAdapter: CatalogAdapter {
                 try Task.checkCancellation()
                 guard !batch.isEmpty else { continue }
                 wallpapers.append(contentsOf: batch.sorted { $0.wallpaperID > $1.wallpaperID })
-                if let progress { await progress(wallpapers) }
+                await progress(wallpapers)
             }
             return Catalogue(wallpapers: wallpapers, hidden: reviewedFiles.count - wallpapers.count)
         }
     }
 
+    private enum CatalogueUpdate {
+        case prefix([WallpaperReference])
+        case complete(Catalogue)
+    }
+
     private actor CatalogueCache {
         private var lastCatalogue: Catalogue?
         private var checkedAt = Date.distantPast
-        private var loading: Task<Catalogue, Error>?
+        private var isLoading = false
+        private var latestPrefix: [WallpaperReference] = []
+        private var subscribers: [UUID: AsyncThrowingStream<CatalogueUpdate, Error>.Continuation] = [:]
 
-        func catalogue(using transport: CatalogTransport) async throws -> Catalogue {
-            if let lastCatalogue, Date().timeIntervalSince(checkedAt) < 300 { return lastCatalogue }
-            if let loading { return try await loading.value }
-            let task = Task { try await Catalogue.load(using: transport) }
-            loading = task
-            defer { loading = nil }
-            let catalogue = try await task.value
-            lastCatalogue = catalogue
-            checkedAt = Date()
-            return catalogue
+        func updates(using transport: CatalogTransport) -> AsyncThrowingStream<CatalogueUpdate, Error> {
+            AsyncThrowingStream { continuation in
+                if let lastCatalogue, Date().timeIntervalSince(checkedAt) < 300 {
+                    continuation.yield(.complete(lastCatalogue))
+                    continuation.finish()
+                    return
+                }
+                let subscriber = UUID()
+                subscribers[subscriber] = continuation
+                continuation.onTermination = { [weak self] _ in
+                    Task { await self?.remove(subscriber) }
+                }
+                if !latestPrefix.isEmpty { continuation.yield(.prefix(latestPrefix)) }
+                guard !isLoading else { return }
+                isLoading = true
+                // As before, searches share a single publisher check and a completed cache even
+                // if one window leaves. Cancelled consumers stop receiving updates immediately.
+                Task { await load(using: transport) }
+            }
+        }
+
+        private func remove(_ subscriber: UUID) { subscribers[subscriber] = nil }
+
+        private func load(using transport: CatalogTransport) async {
+            do {
+                let catalogue = try await Catalogue.load(using: transport) { items in
+                    latestPrefix = items
+                    for continuation in subscribers.values { continuation.yield(.prefix(items)) }
+                }
+                lastCatalogue = catalogue
+                checkedAt = Date()
+                for continuation in subscribers.values {
+                    continuation.yield(.complete(catalogue))
+                    continuation.finish()
+                }
+            } catch {
+                for continuation in subscribers.values { continuation.finish(throwing: error) }
+            }
+            subscribers.removeAll()
+            latestPrefix.removeAll()
+            isLoading = false
         }
     }
 }

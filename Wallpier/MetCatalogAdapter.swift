@@ -51,14 +51,12 @@ struct MetCatalogAdapter: CatalogAdapter {
 
     // MARK: Search
 
-    typealias OrderedProgress = @MainActor ([WallpaperReference], Int?) -> Void
-
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
         try await search(options, page: page, transport: transport, onOrderedProgress: nil)
     }
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport,
-                onOrderedProgress: OrderedProgress?) async throws -> RemoteSearchPage {
+                onOrderedProgress: CatalogPageProgress?) async throws -> RemoteSearchPage {
         let requested = max(1, min(page, Self.maximumPages))
         let creator = options.creator
         let text = creator?.name ?? (options.trimmedQuery.isEmpty ? Self.defaultQuery : options.trimmedQuery)
