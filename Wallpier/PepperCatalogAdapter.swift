@@ -214,7 +214,8 @@ struct PepperCatalogAdapter: CatalogAdapter {
                 let subscriber = UUID()
                 subscribers[subscriber] = continuation
                 continuation.onTermination = { [weak self] _ in
-                    Task { await self?.remove(subscriber) }
+                    guard let cache = self else { return }
+                    Task { await cache.remove(subscriber) }
                 }
                 if !latestPrefix.isEmpty { continuation.yield(.prefix(latestPrefix)) }
                 guard !isLoading else { return }
