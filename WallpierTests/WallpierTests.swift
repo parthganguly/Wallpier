@@ -1364,9 +1364,10 @@ extension WallpierTests {
         }
         let text = labels(similar.view)
         XCTAssertTrue(text.contains(ref.displayTitle))
-        XCTAssertTrue(text.contains(suggested.reason))
+        XCTAssertTrue(text.contains("Technique"))
+        XCTAssertTrue(text.contains(suggested.sharedTechniques.map(\.rawValue).joined(separator: ", ")))
         XCTAssertTrue(text.contains { $0.contains(ref.sourceDisplayName) && $0.contains(ref.displayCreator ?? "") })
-        XCTAssertTrue(text.contains("Matches printmaking techniques in museum records."))
+        XCTAssertTrue(text.contains(SimilarWorks.Lens.sharedMedium.methodDescription))
         XCTAssertEqual(harness.controller.addSimilarWork(ref, to: id), .added)
         XCTAssertEqual(harness.controller.addSimilarWork(ref, to: id), .alreadyInCollection)
         XCTAssertEqual(harness.controller.addSimilarWork(ref, to: UUID()), .unavailable)
