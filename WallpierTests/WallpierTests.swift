@@ -10483,5 +10483,19 @@ extension WallpierTests {
         XCTAssertEqual(vc.currentSeedForTesting?.identityKey, seed.identityKey)
         XCTAssertEqual(vc.renderedSuggestionsForTesting, techniqueSuggestions)
         XCTAssertTrue(savedRefs.isEmpty, "Exploration never mutates collections on its own")
+
+        var longCredit = try XCTUnwrap(techniqueSuggestions.first?.reference)
+        let credit = String(repeating: "Long museum collection and donor attribution. ", count: 20)
+        longCredit.catalog = CatalogRecord(creator: longCredit.catalog?.creator, credit: credit)
+        let host = NSWindow(contentRect: NSRect(origin: .zero, size: SimilarWorksViewController.popoverSize),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        host.contentViewController = vc
+        vc.begin(for: seed)
+        vc.show([SimilarWorks.Suggestion(reference: longCredit, sharedTechniques: [.woodcut])],
+                collections: [collection], thumbnails: thumbnails)
+        vc.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(vc.view.bounds.width, SimilarWorksViewController.popoverSize.width, accuracy: 1)
+        XCTAssertFalse(host.isVisible)
     }
 }

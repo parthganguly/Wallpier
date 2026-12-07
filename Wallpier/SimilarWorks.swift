@@ -814,6 +814,7 @@ final class SimilarWorksViewController: NSViewController {
         method.font = .systemFont(ofSize: 11)
         method.textColor = Theme.inkSecondary
         method.translatesAutoresizingMaskIntoConstraints = false
+        method.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         methodBanner.wantsLayer = true
         methodBanner.layer?.cornerRadius = 5
         methodBanner.layer?.borderWidth = 1
@@ -847,6 +848,7 @@ final class SimilarWorksViewController: NSViewController {
         trailBarWidthConstraint = trailBar.widthAnchor.constraint(equalTo: content.widthAnchor)
         statusWidthConstraint = status.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor)
         NSLayoutConstraint.activate([
+            view.widthAnchor.constraint(lessThanOrEqualToConstant: Self.popoverSize.width),
             content.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
             content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
             content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
@@ -1281,6 +1283,7 @@ final class SimilarWorksViewController: NSViewController {
             title.lineBreakMode = .byTruncatingTail
             title.allowsExpansionToolTips = true
             title.toolTip = ref.displayTitle
+            title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
             let attribution = [ref.displayCreator, ref.catalog?.credit, ref.sourceDisplayName]
                 .compactMap { $0 }.map { DisplayText.clean($0) }.filter { !$0.isEmpty }
@@ -1292,6 +1295,7 @@ final class SimilarWorksViewController: NSViewController {
             credit.lineBreakMode = .byTruncatingTail
             credit.allowsExpansionToolTips = true
             credit.toolTip = creditText
+            credit.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
             let evidenceRow = makeEvidenceRow(for: suggestion)
 
