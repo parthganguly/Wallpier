@@ -2119,7 +2119,10 @@ extension WallpierTests {
         let auxiliary = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 280, height: 180),
                                 styleMask: [.titled, .closable], backing: .buffered, defer: false)
         defer { withExtendedLifetime(auxiliary) {} }
-        let mainWindow = try XCTUnwrap(h.controller.window)
+        let mainWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        mainWindow.isReleasedWhenClosed = false
+        h.controller.window = mainWindow
         let saved = try Data(contentsOf: h.store.stateURL)
         failWrites = true
         h.controller.scalingPopUp.selectItem(at: try XCTUnwrap(ScalingMode.allCases.firstIndex(of: .center)))
