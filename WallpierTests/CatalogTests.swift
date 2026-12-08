@@ -928,6 +928,15 @@ extension WallpierTests {
             XCTAssertEqual(try falseMedia.page(query: "Venice " + medium, creatorID: nil, number: 1, size: 20,
                                                mediumFallback: qualified).works.map(\.id), expected)
         }
+        let named = try ngaCorpus(works: [
+            ngaWork("maker", title: "A Convent", attribution: "After Master of the Small Landscapes",
+                    medium: "etching", width: 4, height: 2, artists: [["12", "Master of the Small Landscapes"]])
+        ])
+        for (phrase, count) in [("landscape", 0), ("Master of the Small Landscapes", 1)] {
+            let split = NGACorpus.MediumQuery(medium: "etching", phrase: phrase)
+            XCTAssertEqual(try named.page(query: phrase + " etching", creatorID: nil, number: 1, size: 20,
+                                          mediumFallback: split).total, count)
+        }
         let engine = FederatedArtworkSearch { _, options, page, _ in
             try await NGACatalogAdapter(corpus: corpus).search(options, page: page, mediumFallback: split)
         }

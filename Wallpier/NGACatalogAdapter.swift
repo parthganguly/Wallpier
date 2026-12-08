@@ -130,9 +130,10 @@ struct NGACorpus: Equatable {
 
         func matches(_ work: Work) -> Bool {
             guard containsMedium(in: work.medium) || containsMedium(in: work.classification) else { return false }
+            // A subject may appear in a historical maker's name ("Master of the Small
+            // Landscapes"). A creator qualifies only through the complete published name.
             return work.title?.localizedStandardContains(phrase) == true ||
-                work.attribution?.localizedStandardContains(phrase) == true ||
-                work.artists.contains { $0.name.localizedStandardContains(phrase) }
+                work.artists.contains { $0.name.localizedCaseInsensitiveCompare(phrase) == .orderedSame }
         }
 
         // Catalogue media can have punctuation ("pen-and-ink") and multiple words. Check
