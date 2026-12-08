@@ -267,3 +267,63 @@ private final class MorevnaFixtureClient: NetworkClient, @unchecked Sendable {
         return (file, response)
     }
 }
+
+extension WallpierTests {
+    private func contemporaryRef(_ id: String) throws -> WallpaperReference {
+        MorevnaCatalogAdapter.reference(for: try XCTUnwrap(MorevnaCatalogAdapter().entry(id)))
+    }
+
+    func testContemporaryRelationsUseOnlyReviewedPublisherFieldsAndGalleryOrder() throws {
+        var seed = try contemporaryRef("two-souls")
+        seed.title = "Biker Bar"
+        seed.tags = ["background", "anime", "Ivan Tsarevich"]
+        let results = try SimilarWorks.contemporarySuggestions(for: [seed])
+        XCTAssertEqual(results.map(\.reference.wallpaperID), ["inner-light", "truth", "morevna-evening"])
+        for result in results {
+            XCTAssertTrue(CatalogLibrary.canUse(result.reference))
+            XCTAssertTrue(result.reason.contains("Character · Marya Morevna"))
+            XCTAssertTrue(result.reason.contains("Category · Artworks"))
+            XCTAssertTrue(result.reason.contains("Creator · Anastasia Mayzhegisheva"))
+            XCTAssertFalse(result.reason.contains("Ivan Tsarevich"))
+            XCTAssertFalse(result.reason.contains("anime"))
+        }
+        let background = try contemporaryRef("laboratory")
+        let backgrounds = try SimilarWorks.contemporarySuggestions(for: [background])
+        XCTAssertEqual(backgrounds.map(\.reference.wallpaperID), ["bar-burning-1", "bar-burning-2", "ruins-of-a-scientific-research-institute-0"])
+        XCTAssertTrue(backgrounds.allSatisfy { $0.reason == "Creator · Nikolai Mamashev\nCategory · Backgrounds" })
+    }
+
+    func testContemporaryCollectionRequiresTwoEligibleMembersAndExcludesSavedWorks() throws {
+        let a = try contemporaryRef("bar-burning-1"), b = try contemporaryRef("laboratory")
+        let existing = try contemporaryRef("bar-burning-2")
+        let results = try SimilarWorks.contemporaryCollectionSuggestions(for: [b, a, b], excluding: [existing.identityKey])
+        XCTAssertEqual(results.map(\.reference.wallpaperID), ["ruins-of-a-scientific-research-institute-0"])
+        XCTAssertEqual(try SimilarWorks.contemporaryCollectionSuggestions(for: [a, b], excluding: [existing.identityKey]), results)
+        XCTAssertTrue(try SimilarWorks.contemporaryCollectionSuggestions(for: [a, a]).isEmpty)
+        XCTAssertTrue(try SimilarWorks.contemporaryCollectionSuggestions(for: [a, contemporaryRef("truth")]).isEmpty)
+        var restricted = b
+        restricted.catalog = CatalogRecord(credit: b.catalog?.credit, browseOnly: true)
+        XCTAssertFalse(SimilarWorks.supportsContemporary(restricted))
+        XCTAssertTrue(try SimilarWorks.contemporaryCollectionSuggestions(for: [a, restricted]).isEmpty)
+    }
+
+    func testContemporaryFramingUsesOriginalDimensionsAndTargetWithoutChangingRank() throws {
+        let seed = try contemporaryRef("laboratory")
+        let works = try SimilarWorks.contemporarySuggestions(for: [seed])
+        let wide = try XCTUnwrap(works.first { $0.reference.wallpaperID == "bar-burning-1" })
+        let tall = try XCTUnwrap(works.first { $0.reference.wallpaperID == "bar-burning-2" })
+        let target = CGSize(width: 1920, height: 1080)
+        let wideCue = try XCTUnwrap(wide.framing(for: target)), tallCue = try XCTUnwrap(tall.framing(for: target))
+        XCTAssertTrue(wideCue.proportions.contains("7550 × 3072"))
+        XCTAssertEqual(wideCue.fill.visibleWidthFraction, (1920.0 / 1080) / (7550.0 / 3072), accuracy: 1e-9)
+        XCTAssertTrue(wideCue.fitSummary.contains("above and below"))
+        XCTAssertTrue(wideCue.fillSummary.contains("13.8%"))
+        XCTAssertTrue(tallCue.fitSummary.contains("space on the sides"))
+        XCTAssertTrue(tallCue.fill.cropsVertically)
+        XCTAssertTrue(tallCue.fillSummary.contains("4.5%"))
+        XCTAssertNil(wide.framing(for: .zero))
+        XCTAssertNil(wide.framing(for: CGSize(width: CGFloat.infinity, height: 1200)))
+        XCTAssertEqual(wide.framing(for: CGSize(width: 7550, height: 3072))?.fillSummary, "Fill shows the whole artwork")
+        XCTAssertEqual(works, try SimilarWorks.contemporarySuggestions(for: [seed]))
+    }
+}
