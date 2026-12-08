@@ -176,6 +176,23 @@ extension WallpierTests {
     }
 
     @MainActor
+    func testArtworkRoutingRecognizesFacetsAndOnlyNominatesMatchingSpecialists() {
+        typealias Search = FederatedArtworkSearch
+        XCTAssertEqual(Search.interpret("  David Revoy  ").facets, [.artist])
+        XCTAssertEqual(Search.routes(for: "David Revoy").first?.provider, .revoyFramasoft)
+        XCTAssertEqual(Search.routes(for: "Kathrin Polikeit").first?.provider, .wesnoth)
+        XCTAssertEqual(Search.routes(for: "Laboratory").first?.provider, .morevna)
+        XCTAssertEqual(Search.routes(for: "Roman Temple").first?.provider, .zeroAD)
+        XCTAssertEqual(Search.interpret("Japanese birds").facets, [.subject, .geography])
+        XCTAssertEqual(Search.interpret("Art Nouveau poster").facets, [.medium, .style])
+        XCTAssertEqual(Search.interpret("Venice watercolor").facets, [.geography, .medium])
+        XCTAssertEqual(Search.interpret("unlisted artist or subject").facets, [.subject])
+        XCTAssertEqual(Search.routes(for: "  Ångström unlisted  ").map(\.query), ["Ångström unlisted", "Ångström unlisted"])
+        XCTAssertFalse(Search.routes(for: "Roman Temple invented extra words").contains { $0.provider == .zeroAD })
+        XCTAssertEqual(Set(Search.supportedProviders).count, Search.supportedProviders.count)
+    }
+
+    @MainActor
     func testFederatedLiteralRoutesPreserveTermsAndThemesExposeProviderTerms() {
         let exact = FederatedArtworkSearch.routes(for: "  Gothic architecture  ")
         XCTAssertEqual(exact.map(\.query), Array(repeating: "Gothic architecture", count: 3))

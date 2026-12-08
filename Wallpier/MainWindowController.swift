@@ -224,8 +224,16 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         var selectedIdentity: String?
         var snapshot: FederatedArtworkSearch.Snapshot?
         var theme: FederatedArtworkSearch.Theme?
+        var submittedTheme: FederatedArtworkSearch.Theme?
+        var selectedSources: [RemoteProviderID] = []
+        var submittedSources: [RemoteProviderID] = []
         var results: [WallpaperReference] = []
         var refreshedReferences: [String: WallpaperReference] = [:]
+
+        var hasPendingScopeChange: Bool {
+            guard snapshot != nil else { return false }
+            return selectedSources != submittedSources
+        }
     }
 
     private lazy var artworkSearch = FederatedArtworkSearch(library: catalogLibrary)
@@ -1394,7 +1402,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     func controlTextDidChange(_ notification: Notification) {
         guard notification.object as? NSSearchField === searchField else { return }
-        if artworkSession != nil { artworkSession?.theme = nil; return }
+        if artworkSession != nil {
+            artworkSession?.theme = nil
+            updateArtworkScopeUI()
+            return
+        }
         persistSearchOptions()
         invalidateSearch()
         // Typing elsewhere doesn't filter the folder or library: say where the search goes.
@@ -3599,6 +3611,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     // MARK: - Search across artwork sources
 
+    private static let artworkSourceLimit = 3
+
     private static let artworkThemeChoices: [(String, FederatedArtworkSearch.Theme)] = [
         ("Fantasy landscapes", .fantasy), ("Japanese landscapes", .japaneseLandscape),
         ("Space exploration", .space), ("Gothic architecture", .architecture),
@@ -3654,7 +3668,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         searchField.toolTip = "Search artwork across selected sources (⌘F). Press Return to search."
         searchField.setAccessibilityHelp("Search across selected artwork sources, or choose a theme.")
         artworkSearchStatus.stringValue = ""
-        artworkSources.isEnabled = false
+        artworkSources.isEnabled = true
+        updateArtworkScopeUI()
         updateSourceUI()
         reloadCurrentSource()
         showStatus("", isError: false)
@@ -3686,18 +3701,33 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     @objc private func showArtworkThemes(_ sender: NSButton) {
+        makeArtworkThemesMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    }
+
+    private func makeArtworkThemesMenu() -> NSMenu {
         let menu = NSMenu(title: "Artwork Themes")
+        menu.autoenablesItems = false
+        let heading = NSMenuItem(title: "Curated Themes", action: nil, keyEquivalent: "")
+        heading.isEnabled = false
+        menu.addItem(heading)
+        menu.addItem(.separator())
+        let activeTheme = artworkSession?.theme ?? artworkSession?.submittedTheme
         for (index, choice) in Self.artworkThemeChoices.enumerated() {
             let item = menu.addItem(withTitle: choice.0, action: #selector(chooseArtworkTheme(_:)), keyEquivalent: "")
             item.tag = index
             item.target = self
+            item.state = activeTheme == choice.1 ? .on : .off
+            item.isEnabled = true
+            let routeSummary = choice.1.routes.map { "\($0.provider.displayName): “\($0.query)”" }.joined(separator: " · ")
+            item.toolTip = "Curated theme — \(routeSummary)"
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+        return menu
     }
 
     @objc private func chooseArtworkTheme(_ sender: NSMenuItem) {
         guard Self.artworkThemeChoices.indices.contains(sender.tag) else { return }
         let (title, theme) = Self.artworkThemeChoices[sender.tag]
+        artworkSession?.selectedSources = []
         searchField.stringValue = title
         submitArtworkSearch(theme: theme)
     }
@@ -3706,8 +3736,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         guard let session = artworkSession else { return }
         let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
-        if session.snapshot?.isSearching == true, session.snapshot?.query == query, session.theme == theme { return }
-        artworkSession?.theme = theme
+        let selectedSources = session.selectedSources
+        let effectiveTheme = selectedSources.isEmpty ? theme : nil
+        if session.snapshot?.isSearching == true,
+           session.snapshot?.query == query,
+           session.submittedTheme == effectiveTheme,
+           session.submittedSources == selectedSources { return }
+        artworkSession?.theme = effectiveTheme
+        artworkSession?.submittedTheme = effectiveTheme
+        artworkSession?.submittedSources = selectedSources
         if creatorLevel != nil { dropCreatorLevel() }
         isViewerVisible = false
         endPreviewSession()
@@ -3716,12 +3753,55 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         artworkSession?.refreshedReferences = [:]
         updateSourceUI()
         let deliver: (FederatedArtworkSearch.Snapshot) -> Void = { [weak self] in self?.applyArtworkSearch($0) }
-        if let theme { artworkSearch.start(theme: theme, onUpdate: deliver) }
-        else { artworkSearch.start(query: query, onUpdate: deliver) }
+        if let effectiveTheme {
+            artworkSearch.start(theme: effectiveTheme, onUpdate: deliver)
+        } else if !selectedSources.isEmpty {
+            let routes = selectedSources.map { FederatedArtworkSearch.Route(provider: $0, query: query) }
+            artworkSearch.start(query: query, sources: routes, onUpdate: deliver)
+        } else {
+            artworkSearch.start(query: query, onUpdate: deliver)
+        }
     }
 
     @objc private func changeArtworkFilter(_ sender: Any?) {
         if let snapshot = artworkSession?.snapshot { applyArtworkSearch(snapshot) }
+    }
+
+    private func updateArtworkScopeUI() {
+        guard let session = artworkSession else { return }
+        let selected = session.selectedSources
+        artworkSources.title = selected.isEmpty ? "Sources" : "Sources (\(selected.count)/\(Self.artworkSourceLimit))"
+        let tip = selected.isEmpty ? "Choose which catalogues to search, or let Wallpier choose automatically."
+            : "Next text search uses \(selected.map(\.displayName).joined(separator: ", "))."
+        artworkSources.toolTip = tip
+        artworkSources.setAccessibilityHelp(tip)
+        guard let snapshot = session.snapshot else {
+            artworkSearchStatus.stringValue = selected.isEmpty ? "Automatic sources" : ""
+            artworkSearchStatus.toolTip = tip
+            return
+        }
+        let status = artworkStatusSummary(for: session, snapshot: snapshot)
+        artworkSearchStatus.stringValue = status.label
+        artworkSearchStatus.toolTip = status.toolTip
+    }
+
+    private func artworkStatusSummary(for session: ArtworkSearchSession,
+                                      snapshot: FederatedArtworkSearch.Snapshot) -> (label: String, toolTip: String) {
+        let count = session.results.count == 1 ? "1 work" : "\(session.results.count) works"
+        let unavailable = snapshot.sources.filter {
+            switch $0.status {
+            case .failed, .cooldown: return true
+            default: return false
+            }
+        }.count
+        let base = snapshot.isSearching ? "\(count) · Searching" : unavailable > 0 ? "\(count) · \(unavailable) unavailable" : count
+        let prefix = session.submittedTheme != nil ? "Theme · " : ""
+        let suffix = session.hasPendingScopeChange ? " · Sources changed" : ""
+        let label = "\(prefix)\(base)\(suffix)"
+        let modeNote = session.submittedTheme.map { "Curated theme “\($0.rawValue)” using editorial source queries." }
+            ?? "Free-text search for “\(snapshot.query)”."
+        let pendingNote = session.hasPendingScopeChange ? " Sources changed; press Return in the search field to update." : ""
+        return (label, "\(base). \(modeNote)\(pendingNote)")
     }
 
     private func applyArtworkSearch(_ snapshot: FederatedArtworkSearch.Snapshot) {
@@ -3732,17 +3812,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             .filter { !usableOnly || (!$0.blocksUse && CatalogLibrary.canUse($0)) }
         artworkSession?.snapshot = snapshot
         artworkSession?.results = results
-        artworkSources.isEnabled = !snapshot.sources.isEmpty
-        let count = results.count == 1 ? "1 work" : "\(results.count) works"
-        let unavailable = snapshot.sources.filter {
-            switch $0.status {
-            case .failed, .cooldown: return true
-            default: return false
-            }
-        }.count
-        let status = snapshot.isSearching ? "\(count) · Searching" : unavailable > 0 ? "\(count) · \(unavailable) unavailable" : count
-        artworkSearchStatus.stringValue = status
-        artworkSearchStatus.toolTip = status
+        updateArtworkScopeUI()
+        let status = artworkSearchStatus.stringValue
         if session.snapshot?.isSearching == true, !snapshot.isSearching {
             NSAccessibility.post(element: artworkSearchStatus, notification: .announcementRequested,
                                  userInfo: [.announcement: status])
@@ -3762,45 +3833,130 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     @objc private func showArtworkSources(_ sender: NSButton) {
-        guard let snapshot = artworkSession?.snapshot else { return }
+        guard artworkSession != nil else { return }
+        makeArtworkSourcesMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    }
+
+    func makeArtworkSourcesMenu() -> NSMenu {
         let menu = NSMenu(title: "Artwork Sources")
-        for source in snapshot.sources {
-            let heading = NSMenuItem(title: source.provider.displayName, action: nil, keyEquivalent: "")
-            let details = NSMenu(title: source.provider.displayName)
-            details.autoenablesItems = false
-            let summary: String
-            let canRetry: Bool
-            switch source.status {
-            case .queued: summary = "Waiting to search"; canRetry = false
-            case .loading: summary = "Searching"; canRetry = false
-            case .ready: summary = "\(source.acceptedCount) results"; canRetry = false
-            case .failed(let message): summary = message; canRetry = true
-            case .cooldown(let until):
-                summary = "Try again after \(until.formatted(date: .omitted, time: .shortened))"
-                canRetry = until <= Date()
-            }
-            for label in ["Search: “\(source.query)”", summary] {
-                let line = NSMenuItem(title: label, action: nil, keyEquivalent: "")
-                line.isEnabled = false
-                details.addItem(line)
-            }
-            if source.hiddenCount > 0 {
-                let line = NSMenuItem(title: "\(source.hiddenCount) unverified results hidden", action: nil, keyEquivalent: "")
-                line.isEnabled = false
-                details.addItem(line)
-            }
-            if canRetry || source.hasMore {
-                let title = canRetry ? "Retry" : "Load More"
-                let selector = canRetry ? #selector(retryArtworkSource(_:)) : #selector(loadMoreArtworkSource(_:))
-                let action = details.addItem(withTitle: title, action: selector, keyEquivalent: "")
-                action.target = self
-                action.representedObject = source.provider.rawValue
-                action.isEnabled = source.status != .loading && source.status != .queued
-            }
-            heading.submenu = details
-            menu.addItem(heading)
+        menu.autoenablesItems = false
+        guard let session = artworkSession else { return menu }
+        let selected = session.selectedSources
+        let draft = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let scopeHeadingTitle = selected.isEmpty
+            ? "Next Text Search · Automatic"
+            : "Next Text Search · \(selected.count) of \(Self.artworkSourceLimit) selected"
+        let scopeHeading = NSMenuItem(title: scopeHeadingTitle, action: nil, keyEquivalent: "")
+        scopeHeading.isEnabled = false
+        menu.addItem(scopeHeading)
+
+        let autoItem = menu.addItem(withTitle: "Automatic", action: #selector(resetArtworkSourcesToAutomatic(_:)), keyEquivalent: "")
+        autoItem.target = self
+        autoItem.state = selected.isEmpty ? .on : .off
+        autoItem.isEnabled = true
+        autoItem.toolTip = "Let Wallpier pick up to \(Self.artworkSourceLimit) catalogues for your text search."
+        if selected.isEmpty, session.theme == nil, !draft.isEmpty {
+            let names = FederatedArtworkSearch.routes(for: draft).map(\.provider.displayName).joined(separator: ", ")
+            let preview = NSMenuItem(title: names, action: nil, keyEquivalent: "")
+            preview.isEnabled = false
+            menu.addItem(preview)
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+
+        menu.addItem(.separator())
+        let atLimit = selected.count >= Self.artworkSourceLimit
+        for provider in FederatedArtworkSearch.supportedProviders {
+            let isSelected = selected.contains(provider)
+            let item = menu.addItem(withTitle: provider.displayName, action: #selector(toggleArtworkSource(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = provider.rawValue
+            item.state = isSelected ? .on : .off
+            item.isEnabled = isSelected || !atLimit
+            item.toolTip = item.isEnabled
+                ? "Toggle \(provider.displayName) for the next text search."
+                : "Up to \(Self.artworkSourceLimit) sources can be selected. Uncheck a source first."
+        }
+
+        if !draft.isEmpty && (session.snapshot == nil || session.hasPendingScopeChange) {
+            let apply = menu.addItem(withTitle: "Search with These Sources", action: #selector(search(_:)), keyEquivalent: "")
+            apply.target = self
+        }
+
+        if let snapshot = session.snapshot, !snapshot.sources.isEmpty {
+            menu.addItem(.separator())
+            let currentTitle: String
+            if let theme = session.submittedTheme {
+                currentTitle = "Curated theme · \(theme.rawValue)"
+            } else {
+                let scopeTag = session.submittedSources.isEmpty ? "Automatic" : "Custom"
+                currentTitle = "Free-text search · “\(snapshot.query)” (\(scopeTag))"
+            }
+            let currentHeading = NSMenuItem(title: currentTitle, action: nil, keyEquivalent: "")
+            currentHeading.isEnabled = false
+            menu.addItem(currentHeading)
+
+            for source in snapshot.sources {
+                let heading = NSMenuItem(title: source.provider.displayName, action: nil, keyEquivalent: "")
+                let details = NSMenu(title: source.provider.displayName)
+                details.autoenablesItems = false
+                let summary: String
+                let canRetry: Bool
+                switch source.status {
+                case .queued: summary = "Waiting to search"; canRetry = false
+                case .loading: summary = "Searching"; canRetry = false
+                case .ready: summary = "\(source.acceptedCount) results"; canRetry = false
+                case .failed(let message): summary = message; canRetry = true
+                case .cooldown(let until):
+                    summary = "Try again after \(until.formatted(date: .omitted, time: .shortened))"
+                    canRetry = until <= Date()
+                }
+                let queryLabel = source.appliedInterpretation.map { "Matched \($0)" } ?? "Search: “\(source.query)”"
+                for label in [queryLabel, summary] {
+                    let line = NSMenuItem(title: label, action: nil, keyEquivalent: "")
+                    line.isEnabled = false
+                    details.addItem(line)
+                }
+                if source.hiddenCount > 0 {
+                    let line = NSMenuItem(title: "\(source.hiddenCount) unverified results hidden", action: nil, keyEquivalent: "")
+                    line.isEnabled = false
+                    details.addItem(line)
+                }
+                if canRetry || source.hasMore {
+                    let title = canRetry ? "Retry" : "Load More"
+                    let selector = canRetry ? #selector(retryArtworkSource(_:)) : #selector(loadMoreArtworkSource(_:))
+                    let action = details.addItem(withTitle: title, action: selector, keyEquivalent: "")
+                    action.target = self
+                    action.representedObject = source.provider.rawValue
+                    action.isEnabled = source.status != .loading && source.status != .queued
+                }
+                heading.submenu = details
+                menu.addItem(heading)
+            }
+        }
+        return menu
+    }
+
+    @objc private func resetArtworkSourcesToAutomatic(_ sender: Any?) {
+        guard artworkSession != nil else { return }
+        artworkSession?.selectedSources = []
+        updateArtworkScopeUI()
+        updateEmptyAndPagination()
+    }
+
+    @objc private func toggleArtworkSource(_ sender: NSMenuItem) {
+        guard var session = artworkSession,
+              let raw = sender.representedObject as? String,
+              let provider = RemoteProviderID(rawValue: raw),
+              FederatedArtworkSearch.supportedProviders.contains(provider) else { return }
+        if let index = session.selectedSources.firstIndex(of: provider) {
+            session.selectedSources.remove(at: index)
+        } else if session.selectedSources.count < Self.artworkSourceLimit {
+            session.selectedSources.append(provider)
+            session.theme = nil
+        }
+        artworkSession = session
+        updateArtworkScopeUI()
+        updateEmptyAndPagination()
     }
 
     @objc private func retryArtworkSource(_ sender: NSMenuItem) {
@@ -4448,7 +4604,18 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let count = currentItems.count
         if let artworkSession {
             window.title = "Artwork Search"
-            window.subtitle = artworkSession.snapshot.map { "“\($0.query)” · \(count.formatted()) works" } ?? ""
+            if let snapshot = artworkSession.snapshot {
+                let works = count == 1 ? "1 work" : "\(count.formatted()) works"
+                if let theme = artworkSession.submittedTheme {
+                    window.subtitle = "Theme: \(theme.rawValue) · \(works)"
+                } else {
+                    window.subtitle = "“\(snapshot.query)” · \(works)"
+                }
+            } else if !artworkSession.selectedSources.isEmpty {
+                window.subtitle = "\(artworkSession.selectedSources.count) of \(Self.artworkSourceLimit) sources selected"
+            } else {
+                window.subtitle = ""
+            }
             return
         }
         let wallpapers = count == 1 ? "1 wallpaper" : "\(count.formatted()) wallpapers"
@@ -4509,8 +4676,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             } else if artworkSession?.snapshot != nil {
                 emptyStateView.show(symbolName: "magnifyingglass", title: "No matching works", message: "Try another subject or check Sources for availability.")
             } else {
-                emptyStateView.show(symbolName: "magnifyingglass", title: "Explore artwork by subject",
-                                    message: "Search the toolbar or choose a theme.")
+                let message: String
+                if let selected = artworkSession?.selectedSources, !selected.isEmpty {
+                    let names = selected.map(\.displayName).joined(separator: ", ")
+                    message = "Search \(names) from the toolbar, or choose a curated theme."
+                } else {
+                    message = "Search for an artwork, artist or subject in the toolbar, or choose a curated theme."
+                }
+                emptyStateView.show(symbolName: "magnifyingglass", title: "Search for artwork",
+                                    message: message)
             }
             return
         }
@@ -4737,8 +4911,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     // Saved scaling choices are never rewritten: an old saved Fill can't be told from a deliberate one.
     static let helpText = """
-        Choose a Discover source in the sidebar and use the search field to search it. KDE Plasma and Pepper&Carrot \
-        filter smaller published wallpaper collections. Favorites and collections can keep wallpapers from different sources together.
+        Choose Explore → Search Across Sources to look for artwork across collections. Type your search and press Return, \
+        use Sources to choose up to three catalogues, or choose a curated theme. Wallpaper-ready only hides browse-only works.
+
+        Choose a Discover source in the sidebar to search it on its own. KDE Plasma and Pepper&Carrot filter smaller published \
+        wallpaper collections. Favorites and collections can keep wallpapers from different sources together.
 
         Openverse results are wide, large, non-mature Wikimedia Commons JPEGs reported as CC0 or public domain. Wallpier shows each \
         one's creator, source and reported license; Openverse doesn't verify licenses, so review the source page before reuse.
@@ -5161,7 +5338,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             guard let reference = selectedReference else { return false }
             return reference.provider?.isCatalog == true
                 ? CatalogLibrary.licensePage(for: reference) != nil : reference.licenseIsConsistent
-        case #selector(focusSearch(_:)): menuItem.title = "Search \(discoverName)"; return true
+        case #selector(focusSearch(_:)):
+            menuItem.title = artworkSession == nil ? "Search \(discoverName)" : "Search Artwork Across Sources"
+            return true
         case #selector(copy(_:)): return selectedCopyURL != nil
         case #selector(addToCollection(_:)): return selectedReference != nil && selectedReference?.isBrowseOnly != true
         case #selector(createCollection(_:)):

@@ -43,6 +43,7 @@ final class FederatedArtworkSearch {
         let acceptedCount: Int
         let hiddenCount: Int
         let hasMore: Bool
+        let appliedInterpretation: String?
     }
 
     struct Snapshot: Equatable {
@@ -52,24 +53,142 @@ final class FederatedArtworkSearch {
         var isSearching: Bool { sources.contains { $0.status == .queued || $0.status == .loading } }
     }
 
-    /// Literal searches select providers, but pass the original trimmed text to every adapter.
-    static func routes(for query: String) -> [Route] {
+    enum Facet: String, Equatable {
+        case subject, artist, geography, medium, style
+    }
+
+    struct Interpretation: Equatable {
+        let facets: [Facet]
+        let routes: [Route]
+    }
+
+    /// The picker and the session share this allowlist. Ordering is stable for keyboard navigation.
+    static let supportedProviders: [RemoteProviderID] = [
+        .portfolios, .morevna, .wesnoth, .revoyFramasoft, .zeroAD,
+        .nga, .saam, .met, .nasa
+    ]
+
+    /// Only small, in-code manifests participate in routing. Opening a large museum snapshot just
+    /// to choose sources would charge the first query for sources it might never search.
+    private struct Shelf {
+        let provider: RemoteProviderID
+        let artists: [String]
+        let terms: [String]
+    }
+
+    private static let shelves: [Shelf] = [
+        Shelf(provider: .portfolios, artists: PortfolioCatalogAdapter.records.map(\.artist),
+              terms: PortfolioCatalogAdapter.records.map(\.title)),
+        Shelf(provider: .morevna, artists: MorevnaCatalogAdapter.reviewed.map(\.creator.name),
+              terms: MorevnaCatalogAdapter.reviewed.flatMap { [$0.title] + $0.tags } + ["Morevna Project"]),
+        Shelf(provider: .wesnoth, artists: WesnothCatalogAdapter.reviewed.map(\.creator.name),
+              terms: WesnothCatalogAdapter.reviewed.map(\.title) + WesnothCatalogAdapter.tags + [WesnothCatalogAdapter.project]),
+        Shelf(provider: .revoyFramasoft, artists: [RevoyFramasoftCatalogAdapter.artist],
+              terms: RevoyFramasoftCatalogAdapter.works.map(\.title) + ["Framasoft", "illustration"]),
+        Shelf(provider: .zeroAD, artists: [], terms: ZeroADCatalogAdapter.shots.map(\.title) + ["screenshot", "0 A.D."])
+    ]
+
+    // English routing vocabulary. A hint selects suitable catalogues, never an alternate search
+    // string or a claim about what the publisher indexed on a particular record.
+    private static let media: Set<String> = [
+        "acrylic", "aquatint", "ceramic", "charcoal", "drawing", "engraving", "etching", "gouache",
+        "illustration", "ink", "lithograph", "lithography", "oil", "painting", "pastel", "photograph",
+        "photography", "poster", "print", "sculpture", "textile", "watercolor", "watercolour", "woodblock", "woodcut"
+    ]
+    private static let styles: Set<String> = [
+        "anime", "baroque", "cubism", "cubist", "expressionism", "fantasy", "gothic", "impressionism",
+        "impressionist", "modernism", "realism", "renaissance", "rococo", "surrealism", "surrealist"
+    ]
+    private static let places: Set<String> = [
+        "african", "american", "british", "chinese", "dutch", "egyptian", "english", "french",
+        "german", "greek", "indian", "italian", "japanese", "korean", "mexican", "persian",
+        "peruvian", "spanish", "edo", "fuji", "kyoto", "london", "paris", "rome", "tokyo", "venice"
+    ]
+    private static let countries: Set<String> = {
+        let english = Locale(identifier: "en_US_POSIX")
+        return Set(Locale.isoRegionCodes.compactMap { english.localizedString(forRegionCode: $0)?.lowercased() })
+    }()
+    private static let geographicWords = places.union(countries)
+    private static let museumArtists: Set<String> = [
+        "cassatt", "cézanne", "degas", "dürer", "gogh", "hiroshige", "hokusai",
+        "matisse", "monet", "picasso", "rembrandt", "whistler"
+    ]
+
+    static func interpret(_ query: String) -> Interpretation {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return [] }
-        let words = Set(term.lowercased().split(whereSeparator: { !$0.isLetter }))
-        let providers: [RemoteProviderID]
-        if !words.isDisjoint(with: ["space", "nebula", "galaxy", "moon", "lunar", "astronaut"]) {
-            providers = [.portfolios, .nasa, .saam]
-        } else if !words.isDisjoint(with: ["gothic", "architecture", "cathedral", "woodcut", "etching"]) {
-            providers = [.saam, .met, .nga]
-        } else if !words.isDisjoint(with: ["fantasy", "game", "castle"]) {
-            providers = [.portfolios, .wesnoth, .morevna]
-        } else if !words.isDisjoint(with: ["morevna", "anime", "animation", "background"]) {
-            providers = [.morevna, .portfolios, .saam]
-        } else {
-            providers = [.portfolios, .saam, .nga]
+        guard !term.isEmpty else { return Interpretation(facets: [], routes: []) }
+        let text = term.lowercased()
+        let words = Set(text.split(whereSeparator: { !$0.isLetter }).map(String.init))
+        func has(_ vocabulary: Set<String>) -> Bool { !words.isDisjoint(with: vocabulary) }
+        func matches(_ field: String) -> Bool { field.localizedStandardContains(term) }
+
+        var providers: [RemoteProviderID] = []
+        func add(_ provider: RemoteProviderID) {
+            if providers.count < 3, !providers.contains(provider) { providers.append(provider) }
         }
-        return providers.map { Route(provider: $0, query: term) }
+        // A full literal name, surname, title, or tag in a small publisher catalogue gives it a
+        // place ahead of broad catalogues. Match artist tokens as whole words to avoid calling
+        // a short fragment in a name an artist query.
+        let named = shelves.filter { shelf in
+            shelf.artists.contains { artist in
+                matches(artist) && !words.isEmpty &&
+                    words.isSubset(of: Set(artist.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)))
+            }
+        }
+        for shelf in named { add(shelf.provider) }
+        for shelf in shelves where shelf.terms.contains(where: matches) { add(shelf.provider) }
+
+        var facets: [Facet] = []
+        var remaining = words
+        func note(_ facet: Facet, tokens: Set<String>) {
+            guard !tokens.isEmpty else { return }
+            facets.append(facet)
+            remaining.subtract(tokens)
+        }
+        let knownArtist = has(museumArtists)
+        if !named.isEmpty || knownArtist {
+            // For a verified name all the input words belong to that name. A museum surname
+            // is a weaker cue; it may be accompanied by a medium or subject.
+            note(.artist, tokens: named.isEmpty ? words.intersection(museumArtists) : words)
+        }
+        let location = countries.contains(text) ? words : words.intersection(geographicWords)
+        note(.geography, tokens: location)
+        note(.medium, tokens: words.intersection(media))
+        var style = words.intersection(styles)
+        for phrase in ["art nouveau", "art deco"] where text.range(of: phrase, options: .diacriticInsensitive) != nil {
+            style.formUnion(phrase.split(separator: " ").map(String.init))
+        }
+        note(.style, tokens: style)
+        remaining.subtract(["a", "an", "and", "by", "in", "of", "on", "the", "with", "canvas", "paper"])
+        // With a known museum surname, a given name alone is not evidence of a subject.
+        if facets.isEmpty || (!remaining.isEmpty && !knownArtist) { facets.insert(.subject, at: 0) }
+
+        if has(["space", "nebula", "galaxy", "moon", "lunar", "astronaut", "saturn", "jupiter", "mars"]) { add(.nasa) }
+        // Preserve the live Met route for the print and architecture terms it served in Cycle IX.
+        if has(["gothic", "architecture", "cathedral", "woodcut", "etching"]) {
+            add(.saam)
+            add(.met)
+        }
+        add(.nga)
+        add(.saam)
+        return Interpretation(facets: facets, routes: providers.map { Route(provider: $0, query: term) })
+    }
+
+    static func routes(for query: String) -> [Route] { interpret(query).routes }
+
+    /// Only split a single medium at an edge. The other side stays a phrase, so a free-form
+    /// request never becomes a bag of interchangeable keywords.
+    static func ngaMediumFallback(for query: String) -> NGACorpus.MediumQuery? {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        guard (2...5).contains(words.count), words.filter({ media.contains($0.lowercased()) }).count == 1,
+              let first = words.first, let last = words.last else { return nil }
+        if media.contains(last.lowercased()) {
+            return NGACorpus.MediumQuery(medium: String(last), phrase: words.dropLast().joined(separator: " "))
+        }
+        if media.contains(first.lowercased()) {
+            return NGACorpus.MediumQuery(medium: String(first), phrase: words.dropFirst().joined(separator: " "))
+        }
+        return nil
     }
 
     typealias Fetch = (RemoteProviderID, CatalogSearchOptions, Int, CatalogPageProgress?) async throws -> RemoteSearchPage
@@ -113,17 +232,18 @@ final class FederatedArtworkSearch {
         var ids = Set<String>()
         var filteredCount = 0
         var upstreamHidden = 0
+        var appliedInterpretation: String?
         var attempt = UUID()
         var task: Task<Void, Never>?
         init(_ route: Route) { self.route = route }
         var state: SourceState {
             SourceState(provider: route.provider, query: route.query, status: status, acceptedCount: count,
                         hiddenCount: upstreamHidden + filteredCount,
-                        hasMore: status == .ready && (!pending.isEmpty || nextPage != nil))
+                        hasMore: status == .ready && (!pending.isEmpty || nextPage != nil),
+                        appliedInterpretation: appliedInterpretation)
         }
     }
 
-    private static let supported: Set<RemoteProviderID> = [.portfolios, .wesnoth, .morevna, .nga, .saam, .met, .nasa]
     private let fetch: Fetch
     private let now: () -> Date
     private var cooldowns: [RemoteProviderID: Date] = [:]
@@ -138,7 +258,10 @@ final class FederatedArtworkSearch {
 
     convenience init(library: CatalogLibrary) {
         self.init { provider, options, page, progress in
-            try await library.search(provider, query: options, page: page, onOrderedProgress: progress)
+            if provider == .nga, let fallback = Self.ngaMediumFallback(for: options.query) {
+                return try await library.searchNGA(options, page: page, mediumFallback: fallback)
+            }
+            return try await library.search(provider, query: options, page: page, onOrderedProgress: progress)
         }
     }
 
@@ -163,7 +286,7 @@ final class FederatedArtworkSearch {
         if !self.query.isEmpty {
             for route in requested ?? Self.routes(for: query) {
                 let text = route.query.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard Self.supported.contains(route.provider), !text.isEmpty, used.insert(route.provider).inserted else { continue }
+                guard Self.supportedProviders.contains(route.provider), !text.isEmpty, used.insert(route.provider).inserted else { continue }
                 let source = Source(Route(provider: route.provider, query: text))
                 if let until = cooldowns[route.provider], until > now() { source.status = .cooldown(until: until) }
                 sources.append(source)
@@ -227,6 +350,7 @@ final class FederatedArtworkSearch {
                     guard let self, let s, !Task.isCancelled, self.generation == epoch, s.attempt == attempt else { return }
                     _ = self.accept(result.wallpapers, for: s)
                     s.upstreamHidden += result.hiddenCount
+                    if let interpretation = result.appliedInterpretation { s.appliedInterpretation = interpretation }
                     s.nextPage = result.currentPage == page && result.hasMorePages ? page + 1 : nil
                     s.status = .ready
                     s.task = nil

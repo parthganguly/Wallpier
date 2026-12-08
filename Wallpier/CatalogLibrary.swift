@@ -238,6 +238,13 @@ final class CatalogLibrary {
         return try await adapter.search(query, page: page, transport: transport)
     }
 
+    /// Unified search may try a qualified title/maker and medium when the NGA literal misses.
+    /// The source's normal search field continues to use its original phrase matching.
+    func searchNGA(_ query: CatalogSearchOptions, page: Int, mediumFallback: NGACorpus.MediumQuery) async throws -> RemoteSearchPage {
+        guard page >= 1, let adapter = live[.nga] as? NGACatalogAdapter else { throw RemoteProviderError.unsupportedProvider }
+        return try await adapter.search(query, page: page, mediumFallback: mediumFallback)
+    }
+
     func checkedReference(for reference: WallpaperReference) async throws -> WallpaperReference {
         guard let provider = reference.provider, let adapter = live[provider], let transport = transports[provider] else {
             throw RemoteProviderError.unsupportedProvider

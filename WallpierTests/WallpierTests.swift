@@ -10157,6 +10157,53 @@ extension WallpierTests {
 
 extension WallpierTests {
     @MainActor
+    func testArtworkSearchAppliesSourceChoicesOnlyOnSubmission() async throws {
+        let root = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "Wallpier.ArtworkScope.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 1000, height: 640),
+                                                          appearance: .darkAqua, defaults: preferences) { _ in }
+        defer { window.close() }
+        controller.showArtworkSearch(nil)
+        controller.searchField.stringValue = "temple"
+
+        func source(_ id: RemoteProviderID) throws -> NSMenuItem {
+            try XCTUnwrap(controller.makeArtworkSourcesMenu().items.first { ($0.representedObject as? String) == id.rawValue })
+        }
+        func choose(_ id: RemoteProviderID) throws {
+            let choice = try source(id)
+            XCTAssertTrue(choice.isEnabled)
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(choice.action), to: choice.target, from: choice))
+        }
+        for id in [RemoteProviderID.zeroAD, .morevna, .wesnoth] { try choose(id) }
+        XCTAssertEqual(try source(.zeroAD).state, .on)
+        XCTAssertFalse(try source(.nasa).isEnabled)
+        XCTAssertFalse(controller.makeArtworkSourcesMenu().items.contains { $0.submenu != nil })
+        XCTAssertTrue(controller.visibleItemIdentitiesForTesting.isEmpty)
+
+        let search = try XCTUnwrap(controller.makeArtworkSourcesMenu().item(withTitle: "Search with These Sources"))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(search.action), to: search.target, from: search))
+        let temple = "\(RemoteProviderID.zeroAD.rawValue):roman-temple-colonnade"
+        for _ in 0..<100 {
+            if controller.visibleItemIdentitiesForTesting.contains(temple) { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let originalResults = controller.visibleItemIdentitiesForTesting
+        XCTAssertTrue(originalResults.contains(temple))
+        let active = controller.makeArtworkSourcesMenu().items.filter { $0.submenu != nil }
+        XCTAssertEqual(active.map(\.title), [RemoteProviderID.zeroAD, .morevna, .wesnoth].map(\.displayName))
+
+        try choose(.zeroAD)
+        let pending = controller.makeArtworkSourcesMenu()
+        XCTAssertNotNil(pending.item(withTitle: "Search with These Sources"))
+        XCTAssertEqual(pending.items.filter { $0.submenu != nil }.map(\.title), active.map(\.title))
+        XCTAssertEqual(controller.visibleItemIdentitiesForTesting, originalResults)
+        XCTAssertFalse(window.isVisible)
+    }
+
+    @MainActor
     func testArtworkSearchReusesGalleryAndReturnsToPreviousCollection() async throws {
         let root = try historyTestFolder()
         defer { try? FileManager.default.removeItem(at: root) }

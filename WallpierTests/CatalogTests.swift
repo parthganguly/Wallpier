@@ -894,6 +894,54 @@ extension WallpierTests {
         return try XCTUnwrap(NGACatalogAdapter.reference(for: work))
     }
 
+    @MainActor
+    func testArtworkMediumFallbackRequiresBothFieldsAndPreservesLiteralPages() async throws {
+        let query = "Venice watercolor"
+        let split = try XCTUnwrap(FederatedArtworkSearch.ngaMediumFallback(for: query))
+        XCTAssertEqual(FederatedArtworkSearch.ngaMediumFallback(for: "watercolor Venice"), split)
+        XCTAssertNil(FederatedArtworkSearch.ngaMediumFallback(for: "Venice watercolor oil"))
+        XCTAssertNil(FederatedArtworkSearch.ngaMediumFallback(for: "watercolor"))
+        let rows = [ngaWork("b", title: "Boats at Venice", medium: "watercolor on paper", width: 4, height: 2),
+                    ngaWork("a", title: "An Evening in Venice", medium: "watercolor", width: 4, height: 2),
+                    ngaWork("c", title: "Venice Canal", medium: "oil", width: 4, height: 2),
+                    ngaWork("d", title: "A Canal", medium: "watercolor", width: 4, height: 2)]
+        let corpus = try ngaCorpus(works: rows)
+        XCTAssertEqual(try corpus.page(query: query, creatorID: nil, number: 1, size: 1).total, 0)
+        let first = try corpus.page(query: query, creatorID: nil, number: 1, size: 1, mediumFallback: split)
+        XCTAssertTrue(first.usedMediumFallback)
+        XCTAssertEqual(first.total, 2)
+        XCTAssertEqual(first.works.map(\.id), ["a"])
+        XCTAssertEqual(try corpus.page(query: query, creatorID: nil, number: 2, size: 1, mediumFallback: split).works.map(\.id), ["b"])
+        let withLiteral = try ngaCorpus(works: rows + [ngaWork("late", title: "Venice Watercolor", width: 4, height: 2)])
+        XCTAssertEqual(try withLiteral.page(query: query, creatorID: nil, number: 1, size: 1, mediumFallback: split).works.map(\.id), ["late"])
+        XCTAssertEqual(try withLiteral.page(query: query, creatorID: nil, number: 2, size: 1, mediumFallback: split).works.count, 0)
+        let literalPage = try await NGACatalogAdapter(corpus: withLiteral).search(CatalogSearchOptions(query: query),
+                                                                               page: 1, mediumFallback: split)
+        XCTAssertNil(literalPage.appliedInterpretation)
+        let falseMedia = try ngaCorpus(works: [
+            ngaWork("pink", title: "Venice", medium: "pink chalk", width: 4, height: 2),
+            ngaWork("toile", title: "Venice", medium: "toile", width: 4, height: 2),
+            ngaWork("ink", title: "Venice", medium: "pen-and-ink", width: 4, height: 2)
+        ])
+        for (medium, expected) in [("ink", ["ink"]), ("oil", [])] {
+            let qualified = NGACorpus.MediumQuery(medium: medium, phrase: "Venice")
+            XCTAssertEqual(try falseMedia.page(query: "Venice " + medium, creatorID: nil, number: 1, size: 20,
+                                               mediumFallback: qualified).works.map(\.id), expected)
+        }
+        let engine = FederatedArtworkSearch { _, options, page, _ in
+            try await NGACatalogAdapter(corpus: corpus).search(options, page: page, mediumFallback: split)
+        }
+        let settled = expectation(description: "Qualified rows report exactly how they matched")
+        engine.start(query: query, sources: [.init(provider: .nga, query: query)]) { snapshot in
+            if !snapshot.isSearching {
+                XCTAssertEqual(snapshot.sources.first?.appliedInterpretation, "“Venice” · medium watercolor")
+                XCTAssertEqual(snapshot.sources.first?.query, query)
+                settled.fulfill()
+            }
+        }
+        await fulfillment(of: [settled], timeout: 3)
+    }
+
     func testCatalogNGACorpusDecodeShowsThePinnedSnapshot() throws {
         let id = "00007f61-4922-417b-8f27-893ea328206c"
         let corpus = try ngaCorpus(works: [
