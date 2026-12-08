@@ -11,7 +11,15 @@ import Foundation
 struct PortfolioCatalogAdapter: CatalogAdapter {
     let id: RemoteProviderID = .portfolios
     let endpoint = URL(string: "https://tysontan.com/gallery/")!
-    let hosts: Set<String> = ["tysontan.com", "www.offirmo.net", "raw.githubusercontent.com"]
+    let hosts: Set<String> = ["tysontan.com", "www.offirmo.net", "raw.githubusercontent.com", "naikomy.art"]
+
+    /// A publisher preview too heavy to be a tile (the only one published is a 2.68 MB PNG): its exact pin.
+    struct ExplicitPreview: Equatable {
+        let width: Int
+        let height: Int
+        let bytes: Int64
+        let sha256: String
+    }
 
     struct Record: Equatable {
         let id: String
@@ -31,10 +39,15 @@ struct PortfolioCatalogAdapter: CatalogAdapter {
         let height: Int
         let bytes: Int64
         let sha256: String
-        /// The artist's own preview JPEG, or the (small) original itself where none is published.
+        /// The artist's own preview JPEG, or the (small) original itself where none is published. With
+        /// `explicitPreview` set it is a heavy preview that is pinned but never loaded automatically.
         let thumbnail: String
         let tags: [String]
         let browseOnly: Bool
+        /// Set when `thumbnail` is a heavy publisher preview: the media policy then refuses it as a tile or
+        /// automatic preview, and only a request for exactly this pin may fetch it (see `explicitPreview(forMedia:)`).
+        /// Matching dimensions are not evidence that the preview is uncropped, so nothing here claims it.
+        var explicitPreview: ExplicitPreview?
     }
 
     private static let bySA = "https://creativecommons.org/licenses/by-sa/4.0/"
@@ -91,10 +104,30 @@ struct PortfolioCatalogAdapter: CatalogAdapter {
                   sha256: "e01acdf700da8e8a72eb34b197db3fcf81c6b811cb9d7c49da3a4582a5bfd9b0"),
         gameScene("flivver crash@2x", "Flivver Crash", artist: "Daeridanii", creatorID: "github.com/Daeridanii1",
                   artistURL: "https://github.com/Daeridanii1", file: "flivver crash@2x.png", height: 660, bytes: 784_101,
-                  sha256: "21f6d94a16ca7e46f8f5dd3978f8d9b71e195e0d4dcd03111ad99a83936f62df")
+                  sha256: "21f6d94a16ca7e46f8f5dd3978f8d9b71e195e0d4dcd03111ad99a83936f62df"),
+        // The artist's own "Free stuff" page grants the 4096×3072 PNG under CC BY-SA 4.0 with this exact attribution
+        // ("A dragon in the magic cave © 2023 by Sabra Naikomy"). Its only published preview is the 1500×1125,
+        // 2.68 MB "demo" PNG, which is never fetched automatically. The original (13.6 MB) is downloaded only on Set/Save.
+        Record(id: "dragon-cave", title: "A dragon in the magic cave", artist: "Sabra Naikomy", creatorID: "naikomy.art",
+               artistURL: "https://naikomy.art/en/", credit: "© 2023 Sabra Naikomy",
+               page: "https://naikomy.art/en/pages/free-stuff", license: "CC BY-SA", licenseURL: bySA,
+               original: "https://naikomy.art/static/free_stuff/dragon_in_magic_cave_naikomy_4096x3072_CCBYSA4.png",
+               width: 4096, height: 3072, bytes: 13_589_041,
+               sha256: "06060abfa1a7b73b4d83ad8a334216ca1ac4869080b33253e2362cfae203bd72",
+               thumbnail: "https://naikomy.art/en/static/illustration/dragon_in_magic_cave_naikomy_demo.png",
+               tags: ["fantasy", "illustration"], browseOnly: false,
+               explicitPreview: ExplicitPreview(
+                   width: 1500, height: 1125, bytes: 2_682_830,
+                   sha256: "c2d36abf6deb73a8cddad8519bf49b0bed8a59de52b430082c952aa067caf77a"))
     ]
 
     private static func record(_ id: String) -> Record? { records.first { $0.id == id } }
+
+    /// The pin for a record's heavy publisher preview when `url` is exactly that preview, else nil. Only a deliberate
+    /// preview request may use it; the tile and automatic preview paths never reach it (`allowsMedia` refuses it).
+    static func explicitPreview(forMedia url: URL) -> ExplicitPreview? {
+        records.first { $0.thumbnail == url.absoluteString }?.explicitPreview
+    }
 
     static func artistURL(for id: String) -> URL? {
         record(id).flatMap { URL(string: $0.artistURL) }
@@ -133,6 +166,8 @@ struct PortfolioCatalogAdapter: CatalogAdapter {
     // Each rule compares the exact reviewed string for that ID, so a shared host never opens up the rest of it.
     func allowsMedia(_ url: URL, id: String, original: Bool) -> Bool {
         guard let record = Self.record(id) else { return false }
+        // A heavy preview is never a tile: with a pin set, the only media this policy allows is the original.
+        if !original, record.explicitPreview != nil { return false }
         return url.absoluteString == (original ? record.original : record.thumbnail)
     }
 
@@ -142,4 +177,9 @@ struct PortfolioCatalogAdapter: CatalogAdapter {
     }
 
     func expectedSHA256(for id: String) -> String? { Self.record(id)?.sha256 }
+
+    func expectedByteCount(for id: String) -> Int64? {
+        guard let record = Self.record(id), record.explicitPreview != nil else { return nil }
+        return record.bytes
+    }
 }

@@ -219,6 +219,24 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private let downloadButton = NSButton()
     private let stageDownloadButton = DownloadPillButton()
     private enum ExportStatusAction { case cancel, reveal }
+    private struct ArtworkSearchSession {
+        let previousScroll: CGFloat
+        var selectedIdentity: String?
+        var snapshot: FederatedArtworkSearch.Snapshot?
+        var results: [WallpaperReference] = []
+        var refreshedReferences: [String: WallpaperReference] = [:]
+    }
+
+    private lazy var artworkSearch = FederatedArtworkSearch(library: catalogLibrary)
+    private var artworkSession: ArtworkSearchSession?
+    private var artworkDraft = ""
+    private let artworkSearchBar = SplitBar(spacing: 8)
+    private let artworkBack = NSButton(title: "Back", target: nil, action: nil)
+    private let artworkThemes = NSButton(title: "Themes", target: nil, action: nil)
+    private let artworkUsableOnly = NSButton(checkboxWithTitle: "Wallpaper-ready only", target: nil, action: nil)
+    private let artworkSources = NSButton(title: "Sources", target: nil, action: nil)
+    private let artworkSearchStatus = NSTextField(labelWithString: "")
+
     private var isSearching = false
     private var searchGeneration = UUID()
     private var resultOptions: DiscoverQuery?
@@ -742,14 +760,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         exploreCollectionButton.controlSize = .small
         exploreCollectionButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         collectionBar.leadingGroup.setViews([exploreCollectionButton], in: .leading)
+        configureArtworkSearchBar()
         let scopeSeparator = NSBox(); scopeSeparator.boxType = .separator
-        let scopeRows = NSStackView(views: [discoverBar, localBar, collectionBar, creatorBar])
+        let scopeRows = NSStackView(views: [discoverBar, localBar, collectionBar, creatorBar, artworkSearchBar])
         scopeRows.orientation = .vertical
         scopeRows.edgeInsets = NSEdgeInsets(top: 7, left: 14, bottom: 7, right: 14)
         scopeBar.setViews([scopeRows, scopeSeparator], in: .top)
         scopeBar.orientation = .vertical
         scopeBar.spacing = 0
-        for bar in [discoverBar, localBar, collectionBar, creatorBar] {
+        for bar in [discoverBar, localBar, collectionBar, creatorBar, artworkSearchBar] {
             bar.widthAnchor.constraint(equalTo: scopeRows.widthAnchor, constant: -28).isActive = true
         }
         [scopeRows, scopeSeparator].forEach { $0.widthAnchor.constraint(equalTo: scopeBar.widthAnchor).isActive = true }
@@ -1174,6 +1193,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private var currentItems: [BrowserItem] {
         // A creator view replaces whatever source opened it; every reload, selection and count reads this.
         if let creatorLevel { return creatorLevel.results.map(BrowserItem.remote) }
+        if let artworkSession { return artworkSession.results.map(BrowserItem.remote) }
         switch state.currentSource {
         case .discover: return remoteResults.map(BrowserItem.remote)
         case .local: return chosenImage.map { [BrowserItem.local($0)] } ?? localURLs.map(BrowserItem.local)
@@ -1226,12 +1246,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// Switches Discover's source. The other source's results, pages and failure are kept aside, untouched,
     /// and any request still running for it is cancelled by `selectSource`, so no result crosses sources.
     func showDiscover(provider: RemoteProviderID) {
+        let search = leaveArtworkSearch()
         if provider != state.discoverProvider {
             parkedSessions[state.discoverProvider] = DiscoverSession(
                 results: remoteResults, currentPage: currentPage, lastPage: lastPage, total: totalResults, hidden: hiddenResults,
-                options: resultOptions, scrollY: state.currentSource == .discover && creatorLevel == nil
-                    ? galleryScroll.contentView.bounds.origin.y : (creatorLevel?.parentScrollY ?? 0), errorText: searchErrorText,
-                selectedIdentity: state.currentSource == .discover ? (creatorLevel?.anchorIdentity ?? selectedReference?.identityKey) : nil)
+                options: resultOptions, scrollY: search?.previousScroll ?? (state.currentSource == .discover && creatorLevel == nil
+                    ? galleryScroll.contentView.bounds.origin.y : (creatorLevel?.parentScrollY ?? 0)), errorText: searchErrorText,
+                selectedIdentity: state.currentSource == .discover
+                    ? (search == nil ? creatorLevel?.anchorIdentity ?? selectedReference?.identityKey : state.selectedRemoteIdentity)
+                    : nil)
             let next = parkedSessions.removeValue(forKey: provider) ?? DiscoverSession()
             state.discoverProvider = provider
             remoteResults = next.results
@@ -1301,6 +1324,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func selectSource(_ source: LibrarySource, keepingChosenImage: Bool = false) {
+        leaveArtworkSearch()
         exploreCollectionPopover?.performClose(nil)
         if !keepingChosenImage, chosenImage != nil {
             chosenImage = nil   // Any other navigation ends the transient view and shows the real folder again.
@@ -1327,6 +1351,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private var currentSidebarItem: SidebarItem? {
+        guard artworkSession == nil else { return nil }
         switch state.currentSource {
         case .discover: return state.discoverProvider.sidebarItem
         case .local: return .local
@@ -1341,7 +1366,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     // MARK: - Search
 
     @objc func focusSearch(_ sender: Any?) {
-        if state.currentSource != .discover { selectSource(.discover) }
+        if artworkSession == nil, state.currentSource != .discover { selectSource(.discover) }
         if let searchToolbarItem, window?.toolbar?.isVisible == true { searchToolbarItem.beginSearchInteraction() }
         else { window?.makeFirstResponder(searchField) }
     }
@@ -1349,6 +1374,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     // A new search or filter replaces the results being browsed, so it returns to the gallery that shows them,
     // rather than leaving the preview to vanish and its wallpaper to change when the request completes.
     @objc func search(_ sender: Any?) {
+        if artworkSession != nil { submitArtworkSearch(); return }
         isViewerVisible = false
         let switchedSource = state.currentSource != .discover
         if switchedSource {
@@ -1366,7 +1392,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     func controlTextDidChange(_ notification: Notification) {
-        guard notification.object as? NSSearchField === searchField else { return }
+        guard notification.object as? NSSearchField === searchField, artworkSession == nil else { return }
         persistSearchOptions()
         invalidateSearch()
         // Typing elsewhere doesn't filter the folder or library: say where the search goes.
@@ -1577,7 +1603,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func resumeIncompleteCataloguePage() {
-        guard state.currentSource == .discover, creatorLevel == nil, hasIncompleteCataloguePage else { return }
+        guard artworkSession == nil, state.currentSource == .discover, creatorLevel == nil, hasIncompleteCataloguePage else { return }
         performSearch(page: 1, appending: true)
     }
 
@@ -1586,7 +1612,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     /// Loads the next Discover page when the user nears the end of the grid. A failed page waits
     /// a few seconds before scrolling can retry it, so an outage never turns into a request loop.
     /// Discover has result pages that aren't loaded yet: the loaded results aren't the whole set.
-    private var hasUnloadedResults: Bool { state.currentSource == .discover && creatorLevel == nil && currentPage < lastPage }
+    private var hasUnloadedResults: Bool { artworkSession == nil && state.currentSource == .discover && creatorLevel == nil && currentPage < lastPage }
     private var canLoadMoreResults: Bool {
         hasUnloadedResults && !isSearching && Date().timeIntervalSince(lastAppendFailure ?? .distantPast) > appendRetryCooldown
     }
@@ -1744,6 +1770,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private var originKey: String {
+        if artworkSession != nil { return "artwork-search" }
         switch state.currentSource {
         case .discover: return "discover:\(state.discoverProvider.rawValue)"
         case .local: return "local"
@@ -1754,6 +1781,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     /// What Back returns to, in the user's terms: the search they ran, Favorites, a collection or the folder.
     private var currentOriginName: String {
+        if artworkSession != nil { return "Artwork Search" }
         switch state.currentSource {
         case .discover:
             let query = draftQuery.trimmedQuery
@@ -1783,12 +1811,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         var level = CreatorLevel(originKey: originKey, provider: provider, creatorID: id, name: name, isAccount: isAccount,
                                  anchorIdentity: anchor.identityKey, anchorPageURL: destination,
                                  parentScrollY: galleryScroll.contentView.bounds.origin.y,
-                                 parentSelectionIdentity: state.selectedRemoteIdentity)
+                                 parentSelectionIdentity: artworkSession == nil ? state.selectedRemoteIdentity : artworkSession?.selectedIdentity)
         level.anchorTitle = anchor.displayTitle
         level.originName = currentOriginName
         if !isAccount, let cached = creatorCache[level.cacheKey] { apply(cached, to: &level) }
         creatorLevel = level
-        state.selectedRemoteIdentity = level.results.first?.identityKey
+        if artworkSession == nil { state.selectedRemoteIdentity = level.results.first?.identityKey }
         updateSourceUI()
         reloadCurrentSource()
         restoreScroll(0)
@@ -1835,7 +1863,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 if !request.isAccount { creatorCache[level.cacheKey] = page }
                 apply(page, to: &level)
                 creatorLevel = level
-                state.selectedRemoteIdentity = level.results.first?.identityKey
+                if artworkSession == nil { state.selectedRemoteIdentity = level.results.first?.identityKey }
                 updateSourceUI(); reloadCurrentSource()
             } catch is CancellationError {
                 return
@@ -1866,7 +1894,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         creatorTask?.cancel(); creatorGeneration = UUID()
         isViewerVisible = false
         creatorLevel = nil
-        state.selectedRemoteIdentity = level.parentSelectionIdentity
+        if artworkSession != nil { artworkSession?.selectedIdentity = level.parentSelectionIdentity }
+        else { state.selectedRemoteIdentity = level.parentSelectionIdentity }
         updateSourceUI()
         reloadCurrentSource()
         restoreScroll(level.parentScrollY)
@@ -1876,9 +1905,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     /// Esc, when nothing else owns it: leaves the creator view. The preview's own Esc is unchanged.
     private func handleEscape() -> Bool {
-        guard creatorLevel != nil else { return false }
-        closeCreator(nil)
-        return true
+        if creatorLevel != nil { closeCreator(nil); return true }
+        if artworkSession != nil { closeArtworkSearch(nil); return true }
+        return false
     }
 
     private func dropCreatorLevel() {
@@ -2577,11 +2606,16 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func updateReference(_ reference: WallpaperReference, cachedPath: String? = nil) {
         var updated = reference
-        let existing = remoteResults.first { $0.identityKey == reference.identityKey }
+        let existing = artworkSession?.results.first { $0.identityKey == reference.identityKey }
+            ?? remoteResults.first { $0.identityKey == reference.identityKey }
             ?? state.favorites.first { $0.identityKey == reference.identityKey }
             ?? state.collections.lazy.flatMap(\.wallpapers).first { $0.identityKey == reference.identityKey }
         updated.cachedLocalPath = cachedPath ?? existing?.cachedLocalPath ?? reference.cachedLocalPath
         if let cachedPath { updated.cachedLocalPath = cachedPath }
+        if let index = artworkSession?.results.firstIndex(where: { $0.identityKey == updated.identityKey }) {
+            artworkSession?.results[index] = updated
+            artworkSession?.refreshedReferences[updated.identityKey] = updated
+        }
         if let index = remoteResults.firstIndex(where: { $0.identityKey == updated.identityKey }) { remoteResults[index] = updated }
         if let index = creatorLevel?.results.firstIndex(where: { $0.identityKey == updated.identityKey }) { creatorLevel?.results[index] = updated }
         for (key, level) in parkedCreators {
@@ -2753,6 +2787,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func rememberSelection(_ item: BrowserItem) {
         selectionRevision += 1
+        if artworkSession != nil {
+            if creatorLevel != nil { creatorLevel?.selectedIdentity = item.identifier }
+            else { artworkSession?.selectedIdentity = item.identifier }
+            return
+        }
         switch item {
         case .local(let url): if chosenImage == nil { state.selectedImagePath = url.path }
         case .remote(let ref):
@@ -2764,6 +2803,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func restoreSelection() {
         guard !currentItems.isEmpty else { collectionView.selectionIndexPaths = []; updatePreview(for: nil); return }
+        if let artworkSession {
+            let identity = creatorLevel == nil ? artworkSession.selectedIdentity : creatorLevel?.selectedIdentity
+            selectItem(at: currentItems.firstIndex { $0.identifier == identity } ?? 0)
+            return
+        }
         let index: Int
         switch state.currentSource {
         case .local:
@@ -2875,6 +2919,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func loadRemotePreview(_ ref: WallpaperReference) {
         guard !defersCatalogueMedia(ref) else { return }
+        if ref.provider == .portfolios, PortfolioCatalogAdapter.explicitPreview(forMedia: ref.previewURL) != nil {
+            guard isViewerVisible, selectedItem?.identifier == ref.identityKey else { return }
+            remoteThumbnailProvider.requestExplicitPortfolioPreview(for: ref, maximumPixelSize: 1000) { [weak self] image in
+                guard let self, self.isViewerVisible, self.selectedItem?.identifier == ref.identityKey else { return }
+                if let image { self.showOnStage(image, fidelity: .lowResolution, identity: ref.identityKey) }
+                else if self.stageFidelity == .none { self.stageView.placeholder = .unavailable }
+            }
+            return
+        }
         guard let (url, fidelity) = ref.remotePreview else {
             if isViewerVisible, selectedItem?.identifier == ref.identityKey, stageFidelity == .none { stageView.placeholder = .unavailable }
             return
@@ -3502,6 +3555,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         }
 
         section("Artwork")
+        add("Search Across Sources…", #selector(showArtworkSearch(_:)))
         add(isViewerVisible ? "Back to Gallery" : "Preview on Desktop", #selector(toggleViewer(_:)),
             enabled: isViewerVisible || (selectedItem != nil && selectedItem?.isBrowseOnly != true))
         add("More Like This", #selector(showSimilarWorks(_:)),
@@ -3537,6 +3591,222 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         section("Sources")
         add("All Sources & Art Websites…", #selector(showSourceNavigator(_:)))
         return menu
+    }
+
+    // MARK: - Search across artwork sources
+
+    private static let artworkThemeChoices: [(String, FederatedArtworkSearch.Theme)] = [
+        ("Fantasy landscapes", .fantasy), ("Japanese landscapes", .japaneseLandscape),
+        ("Space exploration", .space), ("Gothic architecture", .architecture),
+        ("Animation artwork", .animation)
+    ]
+
+    private func configureArtworkSearchBar() {
+        for (button, action) in [(artworkBack, #selector(closeArtworkSearch(_:))),
+                                 (artworkThemes, #selector(showArtworkThemes(_:))),
+                                 (artworkUsableOnly, #selector(changeArtworkFilter(_:))),
+                                 (artworkSources, #selector(showArtworkSources(_:)))] {
+            button.controlSize = .small
+            button.target = self
+            button.action = action
+        }
+        for button in [artworkBack, artworkThemes, artworkSources] { button.setAccessibilityRole(.button) }
+        artworkUsableOnly.setAccessibilityRole(.checkBox)
+        artworkBack.setAccessibilityLabel("Back to previous source")
+        artworkThemes.setAccessibilityLabel("Choose an artwork theme")
+        artworkSources.setAccessibilityLabel("Artwork sources and search status")
+        artworkUsableOnly.toolTip = "Hide works Wallpier can only browse or link to"
+        artworkSearchStatus.setAccessibilityRole(.staticText)
+        artworkSearchStatus.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        artworkSearchStatus.textColor = .secondaryLabelColor
+        artworkSearchStatus.lineBreakMode = .byTruncatingTail
+        artworkSearchStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        artworkSearchBar.leadingGroup.setViews([artworkBack, artworkThemes, artworkUsableOnly], in: .leading)
+        artworkSearchBar.trailingGroup.setViews([artworkSearchStatus, artworkSources], in: .leading)
+        artworkSearchBar.trailingGroup.setVisibilityPriority(.detachOnlyIfNecessary, for: artworkSearchStatus)
+        artworkSearchBar.trailingGroup.setVisibilityPriority(.mustHold, for: artworkSources)
+        artworkSearchBar.isHidden = true
+    }
+
+    @objc func showArtworkSearch(_ sender: Any?) {
+        guard let window, window.attachedSheet == nil else { return }
+        guard artworkSession == nil else { focusSearch(sender); return }
+        let previousScroll = creatorLevel?.parentScrollY ?? galleryScroll.contentView.bounds.origin.y
+        if let level = creatorLevel { state.selectedRemoteIdentity = level.parentSelectionIdentity; dropCreatorLevel() }
+        exploreCollectionPopover?.performClose(nil)
+        sourceNavigatorPopover.performClose(nil)
+        similarWorksPopover.performClose(nil)
+        rotationPopover.performClose(nil)
+        searchTask?.cancel()
+        searchGeneration = UUID()
+        searchTask = nil
+        isSearching = false
+        isViewerVisible = false
+        endPreviewSession()
+        remoteThumbnailProvider.reset()
+        artworkSession = ArtworkSearchSession(previousScroll: previousScroll)
+        searchField.stringValue = artworkDraft
+        searchField.placeholderString = "Search artwork across sources"
+        searchField.toolTip = "Search artwork across selected sources (⌘F). Press Return to search."
+        searchField.setAccessibilityHelp("Search across selected artwork sources, or choose a theme.")
+        artworkSearchStatus.stringValue = ""
+        artworkSources.isEnabled = false
+        updateSourceUI()
+        reloadCurrentSource()
+        showStatus("", isError: false)
+        focusSearch(sender)
+    }
+
+    @discardableResult
+    private func leaveArtworkSearch() -> ArtworkSearchSession? {
+        guard let session = artworkSession else { return nil }
+        artworkDraft = searchField.stringValue
+        if creatorLevel != nil { dropCreatorLevel() }
+        artworkSession = nil
+        artworkSearch.cancel()
+        searchField.stringValue = draftQuery.queryText
+        configureSearchField()
+        return session
+    }
+
+    @objc private func closeArtworkSearch(_ sender: Any?) {
+        guard let session = leaveArtworkSearch() else { return }
+        isViewerVisible = false
+        endPreviewSession()
+        remoteThumbnailProvider.reset()
+        updateSourceUI(revealSidebar: true)
+        reloadCurrentSource()
+        restoreScroll(session.previousScroll)
+        resumeIncompleteCataloguePage()
+        window?.makeFirstResponder(collectionView)
+    }
+
+    @objc private func showArtworkThemes(_ sender: NSButton) {
+        let menu = NSMenu(title: "Artwork Themes")
+        for (index, choice) in Self.artworkThemeChoices.enumerated() {
+            let item = menu.addItem(withTitle: choice.0, action: #selector(chooseArtworkTheme(_:)), keyEquivalent: "")
+            item.tag = index
+            item.target = self
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    }
+
+    @objc private func chooseArtworkTheme(_ sender: NSMenuItem) {
+        guard Self.artworkThemeChoices.indices.contains(sender.tag) else { return }
+        let (title, theme) = Self.artworkThemeChoices[sender.tag]
+        searchField.stringValue = title
+        submitArtworkSearch(theme: theme)
+    }
+
+    private func submitArtworkSearch(theme: FederatedArtworkSearch.Theme? = nil) {
+        guard artworkSession != nil else { return }
+        let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        if creatorLevel != nil { dropCreatorLevel() }
+        isViewerVisible = false
+        endPreviewSession()
+        remoteThumbnailProvider.reset()
+        artworkSession?.selectedIdentity = nil
+        artworkSession?.refreshedReferences = [:]
+        updateSourceUI()
+        let deliver: (FederatedArtworkSearch.Snapshot) -> Void = { [weak self] in self?.applyArtworkSearch($0) }
+        if let theme { artworkSearch.start(theme: theme, onUpdate: deliver) }
+        else { artworkSearch.start(query: query, onUpdate: deliver) }
+    }
+
+    @objc private func changeArtworkFilter(_ sender: Any?) {
+        if let snapshot = artworkSession?.snapshot { applyArtworkSearch(snapshot) }
+    }
+
+    private func applyArtworkSearch(_ snapshot: FederatedArtworkSearch.Snapshot) {
+        guard let session = artworkSession else { return }
+        let usableOnly = artworkUsableOnly.state == .on
+        let results = snapshot.results
+            .map { session.refreshedReferences[$0.identityKey] ?? $0 }
+            .filter { !usableOnly || (!$0.blocksUse && CatalogLibrary.canUse($0)) }
+        artworkSession?.snapshot = snapshot
+        artworkSession?.results = results
+        artworkSources.isEnabled = !snapshot.sources.isEmpty
+        let count = results.count == 1 ? "1 work" : "\(results.count) works"
+        let unavailable = snapshot.sources.filter {
+            switch $0.status {
+            case .failed, .cooldown: return true
+            default: return false
+            }
+        }.count
+        let status = snapshot.isSearching ? "\(count) · Searching" : unavailable > 0 ? "\(count) · \(unavailable) unavailable" : count
+        artworkSearchStatus.stringValue = status
+        artworkSearchStatus.toolTip = status
+        if session.snapshot?.isSearching == true, !snapshot.isSearching {
+            NSAccessibility.post(element: artworkSearchStatus, notification: .announcementRequested,
+                                 userInfo: [.announcement: status])
+        }
+        guard creatorLevel == nil else { return }
+        if !session.results.isEmpty, results.starts(with: session.results) {
+            let changes = session.results.count..<results.count
+            if !changes.isEmpty {
+                collectionView.insertItems(at: Set(changes.map { IndexPath(item: $0, section: 0) }))
+            }
+        } else if results != session.results {
+            collectionView.reloadData()
+            restoreSelection()
+        }
+        updateEmptyAndPagination()
+        updateControlAvailability()
+    }
+
+    @objc private func showArtworkSources(_ sender: NSButton) {
+        guard let snapshot = artworkSession?.snapshot else { return }
+        let menu = NSMenu(title: "Artwork Sources")
+        for source in snapshot.sources {
+            let heading = NSMenuItem(title: source.provider.displayName, action: nil, keyEquivalent: "")
+            let details = NSMenu(title: source.provider.displayName)
+            details.autoenablesItems = false
+            let summary: String
+            let canRetry: Bool
+            switch source.status {
+            case .queued: summary = "Waiting to search"; canRetry = false
+            case .loading: summary = "Searching"; canRetry = false
+            case .ready: summary = "\(source.acceptedCount) results"; canRetry = false
+            case .failed(let message): summary = message; canRetry = true
+            case .cooldown(let until):
+                summary = "Try again after \(until.formatted(date: .omitted, time: .shortened))"
+                canRetry = until <= Date()
+            }
+            for label in ["Search: “\(source.query)”", summary] {
+                let line = NSMenuItem(title: label, action: nil, keyEquivalent: "")
+                line.isEnabled = false
+                details.addItem(line)
+            }
+            if source.hiddenCount > 0 {
+                let line = NSMenuItem(title: "\(source.hiddenCount) unverified results hidden", action: nil, keyEquivalent: "")
+                line.isEnabled = false
+                details.addItem(line)
+            }
+            if canRetry || source.hasMore {
+                let title = canRetry ? "Retry" : "Load More"
+                let selector = canRetry ? #selector(retryArtworkSource(_:)) : #selector(loadMoreArtworkSource(_:))
+                let action = details.addItem(withTitle: title, action: selector, keyEquivalent: "")
+                action.target = self
+                action.representedObject = source.provider.rawValue
+                action.isEnabled = source.status != .loading && source.status != .queued
+            }
+            heading.submenu = details
+            menu.addItem(heading)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    }
+
+    @objc private func retryArtworkSource(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let provider = RemoteProviderID(rawValue: raw) {
+            artworkSearch.retry(provider)
+        }
+    }
+
+    @objc private func loadMoreArtworkSource(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let provider = RemoteProviderID(rawValue: raw) {
+            artworkSearch.loadMore(provider)
+        }
     }
 
     @objc func showExplore(_ sender: Any?) {
@@ -4128,11 +4398,13 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         // The creator view's header stands in for the bar of whatever it covers.
         updateCreatorBar()
         let creatorShown = creatorLevel != nil
-        discoverBar.isHidden = state.currentSource != .discover || creatorShown
-        localBar.isHidden = state.currentSource != .local || state.folderPath == nil || creatorShown
-        collectionBar.isHidden = state.currentSource != .collections || selectedCollection == nil || creatorShown
+        let searchingArtwork = artworkSession != nil
+        discoverBar.isHidden = state.currentSource != .discover || creatorShown || searchingArtwork
+        localBar.isHidden = state.currentSource != .local || state.folderPath == nil || creatorShown || searchingArtwork
+        collectionBar.isHidden = state.currentSource != .collections || selectedCollection == nil || creatorShown || searchingArtwork
         creatorBar.isHidden = !creatorShown
-        scopeBar.isHidden = (discoverBar.isHidden && localBar.isHidden && collectionBar.isHidden && creatorBar.isHidden) || !viewerView.isHidden
+        artworkSearchBar.isHidden = !searchingArtwork || creatorShown
+        scopeBar.isHidden = (discoverBar.isHidden && localBar.isHidden && collectionBar.isHidden && creatorBar.isHidden && artworkSearchBar.isHidden) || !viewerView.isHidden
         // Hidden bars leave layout by anchoring the gallery to the titlebar instead, never by pinning a zero height.
         guard galleryArea.superview === contentRoot else { return }
         if scopeBar.isHidden {
@@ -4168,6 +4440,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             return
         }
         let count = currentItems.count
+        if let artworkSession {
+            window.title = "Artwork Search"
+            window.subtitle = artworkSession.snapshot.map { "“\($0.query)” · \(count.formatted()) works" } ?? ""
+            return
+        }
         let wallpapers = count == 1 ? "1 wallpaper" : "\(count.formatted()) wallpapers"
         switch state.currentSource {
         case .discover:
@@ -4220,6 +4497,17 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         updateWindowTitle()
         defer { updateContentVisibility() }
         guard currentItems.isEmpty else { emptyStateView.isHidden = true; return }
+        if artworkSession != nil, creatorLevel == nil {
+            if artworkSession?.snapshot?.isSearching == true {
+                emptyStateView.show(symbolName: nil, title: "Searching across sources…", message: "")
+            } else if artworkSession?.snapshot != nil {
+                emptyStateView.show(symbolName: "magnifyingglass", title: "No matching works", message: "Try another subject or check Sources for availability.")
+            } else {
+                emptyStateView.show(symbolName: "magnifyingglass", title: "Explore artwork by subject",
+                                    message: "Search the toolbar or choose a theme.")
+            }
+            return
+        }
         if let level = creatorLevel {
             let museum = level.provider.displayName
             if level.isAccount {
@@ -4365,7 +4653,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         updatePreviewNavigation()
         // An empty gallery shows its own spinner; the bar's is for work behind visible content.
         updateExportControls()
-        let busy = !canMutate || exportTask != nil || ((isSearching || isLoadingFolder) && !currentItems.isEmpty)
+        let busy = !canMutate || exportTask != nil
+            || ((isSearching || isLoadingFolder || artworkSession?.snapshot?.isSearching == true) && !currentItems.isEmpty)
         if busy { busyIndicator.startAnimation(nil) } else { busyIndicator.stopAnimation(nil) }
         busyIndicator.isHidden = !busy
 
@@ -4708,7 +4997,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             if ref.isBrowseOnly, state.currentSource == .favorites, state.isFavorite(ref) {
                 add("Remove from Favorites", #selector(toggleFavorite(_:)))
             }
-            if state.currentSource == .collections, let collection = selectedCollection {
+            if artworkSession == nil, state.currentSource == .collections, let collection = selectedCollection {
                 add("Remove from “\(collection.name)”", #selector(removeFromCollection(_:)))
             }
             if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
@@ -4960,6 +5249,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 item.setCaption(card, style: .text)
                 return item
             }
+            if ref.provider == .portfolios, PortfolioCatalogAdapter.explicitPreview(forMedia: ref.previewURL) != nil {
+                item.setCaption([ref.displayTitle, ref.catalog?.credit, "Open Desktop Preview to see the image"]
+                                    .compactMap { $0 }.joined(separator: "\n"), style: .text)
+                return item
+            }
             guard !defersCatalogueMedia(ref), let url = ref.galleryThumbnailURL(large: pixels > 340) else {
                 item.setThumbnail(nil); return item
             }
@@ -4983,7 +5277,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .local(let url): return url.pathExtension.uppercased()
         case .remote(let ref):
             let maker = ref.provider == .cma ? ref.cmaCredit(preferring: creatorLevel?.cmaCreatorID) : ref.displayCreator
-            let mixed = (state.currentSource == .favorites || state.currentSource == .collections) && creatorLevel == nil
+            let mixed = (artworkSession != nil || state.currentSource == .favorites || state.currentSource == .collections) && creatorLevel == nil
             let tail = mixed ? ref.providerName : ref.cmaDateText
             let parts = [maker, tail].compactMap { $0 }.filter { !$0.isEmpty }
             return parts.isEmpty ? ref.providerName : parts.joined(separator: " · ")

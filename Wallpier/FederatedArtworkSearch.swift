@@ -20,10 +20,10 @@ final class FederatedArtworkSearch {
         /// These are editorial starting points. Expose each literal provider query in the UI.
         var routes: [Route] {
             switch self {
-            case .fantasy: return [.init(provider: .portfolios, query: "fantasy"), .init(provider: .wesnoth, query: "landscape"), .init(provider: .morevna, query: "Marya Morevna")]
+            case .fantasy: return [.init(provider: .portfolios, query: "dragon"), .init(provider: .wesnoth, query: "landscape"), .init(provider: .morevna, query: "background")]
             case .space: return [.init(provider: .portfolios, query: "Sagittarius"), .init(provider: .nasa, query: "space exploration"), .init(provider: .nga, query: "moon")]
-            case .architecture: return [.init(provider: .saam, query: "Gothic"), .init(provider: .met, query: "Gothic architecture"), .init(provider: .nga, query: "Gothic")]
-            case .japaneseLandscape: return [.init(provider: .saam, query: "Hiroshige"), .init(provider: .nga, query: "Mount Fuji")]
+            case .architecture: return [.init(provider: .saam, query: "cathedral"), .init(provider: .met, query: "Gothic architecture"), .init(provider: .nga, query: "Gothic")]
+            case .japaneseLandscape: return [.init(provider: .saam, query: "Mt. Fuji"), .init(provider: .nga, query: "Hiroshige")]
             case .landscape: return [.init(provider: .wesnoth, query: "landscape"), .init(provider: .nga, query: "landscape"), .init(provider: .saam, query: "landscape")]
             case .animation: return [.init(provider: .morevna, query: "anime"), .init(provider: .portfolios, query: "animation"), .init(provider: .saam, query: "animation")]
             }

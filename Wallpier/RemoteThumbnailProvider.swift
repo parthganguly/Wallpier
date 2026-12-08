@@ -20,6 +20,7 @@ class RemoteThumbnailProvider {
     private var pinnedTasks: [String: Task<Void, Never>] = [:]
     private lazy var morevnaTransport = CatalogTransport(hosts: [MorevnaCatalogAdapter.host])
     private lazy var wesnothTransport = CatalogTransport(hosts: [WesnothCatalogAdapter.host])
+    private lazy var portfolioPreviewTransport = CatalogTransport(hosts: ["naikomy.art"])
     private var completions: [String: [(NSImage?) -> Void]] = [:]
     // CMA's CDN stalls when many thumbnail tasks run at once, so only its tasks are queued
     // and at most a couple are ever resumed concurrently.
@@ -47,6 +48,7 @@ class RemoteThumbnailProvider {
 
     /// False for a pinned 0 A.D. WebP preview this Mac cannot decode: no request is made and the caller keeps its placeholder.
     func canLoad(_ url: URL) -> Bool {
+        if url.host?.lowercased() == "naikomy.art" { return false }
         if url.host?.lowercased() == MorevnaCatalogAdapter.host {
             return MorevnaCatalogAdapter.rendition(for: url) != nil
         }
@@ -111,9 +113,26 @@ class RemoteThumbnailProvider {
         maximumPixelSize: Int = 420,
         completion: @escaping (NSImage?) -> Void
     ) {
+        requestThumbnail(for: url, maximumPixelSize: maximumPixelSize, explicitPortfolioPin: nil, completion: completion)
+    }
+
+    func requestExplicitPortfolioPreview(for reference: WallpaperReference, maximumPixelSize: Int,
+                                         completion: @escaping (NSImage?) -> Void) {
+        guard reference.provider == .portfolios, CatalogLibrary.canUse(reference),
+              let pin = PortfolioCatalogAdapter.explicitPreview(forMedia: reference.previewURL) else {
+            completion(nil)
+            return
+        }
+        requestThumbnail(for: reference.previewURL, maximumPixelSize: maximumPixelSize,
+                         explicitPortfolioPin: pin, completion: completion)
+    }
+
+    private func requestThumbnail(for url: URL, maximumPixelSize: Int,
+                                  explicitPortfolioPin: PortfolioCatalogAdapter.ExplicitPreview?,
+                                  completion: @escaping (NSImage?) -> Void) {
         // A CMA address that isn't a valid media URL (including a saved one) is never requested.
         if CMAURLPolicy.isCMAHost(url), !CMAURLPolicy.isImageHostURL(url) { completion(nil); return }
-        if !canLoad(url) { completion(nil); return }
+        if explicitPortfolioPin == nil, !canLoad(url) { completion(nil); return }
         let key = "\(url.absoluteString)#\(maximumPixelSize)" as NSString
         let discoveryKey: NSString? = ["api.nga.gov", SAAMCatalogAdapter.idsHost].contains(url.host?.lowercased())
             ? url.absoluteString as NSString : nil
@@ -130,6 +149,20 @@ class RemoteThumbnailProvider {
             return
         }
         completions[key as String] = [completion]
+        if let pin = explicitPortfolioPin {
+            let transport = portfolioPreviewTransport
+            pinnedTasks[key as String] = Task { [weak self] in
+                let result = try? await Self.loadPinnedThumbnail(url: url, bytes: pin.bytes, mime: "image/png",
+                                                                 size: maximumPixelSize, transport: transport) { file in
+                    guard let size = CatalogLibrary.originalSize(file),
+                          size.width == pin.width, size.height == pin.height else { return false }
+                    return try WallpaperHistoryStore.sha256(of: file) == pin.sha256
+                }
+                self?.finish(key: key, urlKey: nil, generation: requestGeneration, result: result)
+            }
+            lock.unlock()
+            return
+        }
         if let rendition = MorevnaCatalogAdapter.rendition(for: url) {
             let transport = morevnaTransport
             pinnedTasks[key as String] = Task { [weak self] in

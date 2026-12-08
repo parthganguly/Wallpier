@@ -26,6 +26,8 @@ Wallpier lists four backgrounds by Nikolai Mamashev and four illustrations by An
 
 Wallpier’s Battle for Wesnoth source lists three story landscapes published by the Wesnoth project: Castle Landscape by Kathrin Polikeit (Kitty), and Hills Landscape and Mountains Landscape by Emilien Rotival (LordBob). The original JPEGs come directly from the pinned pre-conversion revision. The publisher’s per-file EXIF update records GPL-2.0-or-later and the individual credits. Wallpier bundles no copies of these images. [Exact historical source](https://github.com/wesnoth/wesnoth/tree/d865cd6aba70022767c904b427e95e40f51883e1/data/core/images/story) · [Per-file credit history](https://github.com/wesnoth/wesnoth/commit/033012219e737f8c1bca288e16700a8795e67117) · [Wesnoth artwork copyright](https://wiki.wesnoth.org/Wesnoth:Copyrights) · [GPL v2 text](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)
 
+Artist Portfolios lists *A dragon in the magic cave*, © 2023 Sabra Naikomy, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Wallpier fetches the artist’s full-size PNG only when requested, and the pinned publisher demo only in Desktop Preview. [Artist’s original and licence notice](https://naikomy.art/en/pages/free-stuff)
+
 References to these providers identify their sources and imply no endorsement.
 
 ## Test fixtures

@@ -323,7 +323,7 @@ extension WallpierTests {
         let adapter = PortfolioCatalogAdapter()
         let records = PortfolioCatalogAdapter.records
         XCTAssertEqual(Set(records.map(\.id)).count, records.count)
-        XCTAssertEqual(records.filter { !$0.browseOnly }.count, 5)
+        XCTAssertEqual(records.filter { !$0.browseOnly }.count, 6)
         for record in records {
             for text in [record.original, record.thumbnail, record.page, record.artistURL, record.licenseURL] {
                 let url = try XCTUnwrap(URL(string: text), text)
@@ -377,7 +377,53 @@ extension WallpierTests {
         XCTAssertTrue(adapter.allowsPage(try url(waves.artistURL), id: "waves"))
         XCTAssertFalse(adapter.allowsPage(try url(parasol.page), id: "waves"))
         XCTAssertFalse(adapter.allowsPage(try url("https://www.offirmo.net/"), id: "adventurers"))
-        XCTAssertEqual(adapter.hosts, ["tysontan.com", "www.offirmo.net", "raw.githubusercontent.com"])
+        XCTAssertEqual(adapter.hosts, ["tysontan.com", "www.offirmo.net", "raw.githubusercontent.com", "naikomy.art"])
+    }
+
+    func testCatalogPortfoliosNaikomyDemoIsNeverAnAutomaticTile() async throws {
+        let adapter = PortfolioCatalogAdapter()
+        let record = try XCTUnwrap(PortfolioCatalogAdapter.records.first { $0.id == "dragon-cave" })
+        let original = try XCTUnwrap(URL(string: record.original))
+        let demo = try XCTUnwrap(URL(string: record.thumbnail))
+        // The grant: exact CC BY-SA 4.0 original, artist credit, the artist's own page, and the native pins.
+        XCTAssertEqual(record.artist, "Sabra Naikomy")
+        XCTAssertEqual(record.credit, "© 2023 Sabra Naikomy")
+        XCTAssertEqual([record.width, record.height, Int(record.bytes)], [4096, 3072, 13_589_041])
+        XCTAssertEqual(record.sha256, "06060abfa1a7b73b4d83ad8a334216ca1ac4869080b33253e2362cfae203bd72")
+        let pin = try XCTUnwrap(record.explicitPreview)
+        XCTAssertEqual([pin.width, pin.height, Int(pin.bytes)], [1500, 1125, 2_682_830])
+        XCTAssertEqual(pin.sha256, "c2d36abf6deb73a8cddad8519bf49b0bed8a59de52b430082c952aa067caf77a")
+        let reference = PortfolioCatalogAdapter.reference(for: record)
+        XCTAssertEqual(reference.licenseDescription, "CC BY-SA 4.0")
+        XCTAssertNil(reference.useRestriction)
+        XCTAssertFalse(reference.isBrowseOnly)
+        XCTAssertNotNil(CatalogLibrary.sourcePage(for: reference))
+
+        // The original is the only media the policy allows; the demo is no tile, no large preview and no original.
+        XCTAssertTrue(adapter.allowsMedia(original, id: record.id, original: true))
+        XCTAssertFalse(adapter.allowsMedia(demo, id: record.id, original: false))
+        XCTAssertFalse(adapter.allowsMedia(original, id: record.id, original: false))
+        XCTAssertFalse(adapter.allowsMedia(demo, id: record.id, original: true))
+        XCTAssertNil(reference.galleryThumbnailURL(large: false))
+        XCTAssertNil(reference.galleryThumbnailURL(large: true))
+        XCTAssertNil(reference.remotePreview)
+        // A deliberate preview request can still find the exact pin, and only for exactly that address.
+        XCTAssertEqual(PortfolioCatalogAdapter.explicitPreview(forMedia: demo), pin)
+        XCTAssertNil(PortfolioCatalogAdapter.explicitPreview(forMedia: original))
+        XCTAssertNil(PortfolioCatalogAdapter.explicitPreview(forMedia: try XCTUnwrap(URL(string: demo.absoluteString + "?x=1"))))
+        // Records without a heavy preview keep their tiles.
+        let waves = PortfolioCatalogAdapter.reference(for: try XCTUnwrap(PortfolioCatalogAdapter.records.first { $0.id == "waves" }))
+        XCTAssertNotNil(waves.galleryThumbnailURL(large: false))
+
+        // Pages and local search.
+        XCTAssertTrue(adapter.allowsPage(try XCTUnwrap(URL(string: record.page)), id: record.id))
+        XCTAssertTrue(adapter.allowsPage(try XCTUnwrap(URL(string: record.artistURL)), id: record.id))
+        let library = CatalogLibrary(client: CatalogFixtureClient())
+        let found = try await library.search(.portfolios, query: CatalogSearchOptions(query: "magic cave"), page: 1)
+        XCTAssertEqual(found.wallpapers.map(\.wallpaperID), ["dragon-cave"])
+        let creator = try XCTUnwrap(found.wallpapers.first?.catalog?.creator)
+        let byNaikomy = try await library.search(.portfolios, query: CatalogSearchOptions(query: "", creator: creator), page: 1)
+        XCTAssertEqual(byNaikomy.wallpapers.map(\.wallpaperID), ["dragon-cave"])
     }
 
     func testCatalogPortfoliosPivotCreditAndBrowseOnly() async throws {
