@@ -5,13 +5,14 @@ Wallpier is a native macOS wallpaper browser and setter built with Swift and App
 ## What you can do
 
 - Browse local images, search artwork sources, explore an artist’s works, or jump to a source or collection with Command-K. Some catalogues provide official links for browsing.
+- Choose **Explore → Search Across Sources** to find artwork by title, creator or subject. Use **Sources** to choose up to three catalogues for the next search, or **Themes** for curated starting points. **Wallpaper-ready only** limits the gallery to eligible works.
 - Preview the selected display’s shape with Fit, Fill or Center. Crop proofing uses a verified original when available.
 - Apply a wallpaper per display, rotate from a local folder or collection, and undo supported changes. Eligible downloaded originals are retained while needed for active wallpaper or history.
 - Export eligible original images and, optionally, save a companion file with portable credit.
 
 ## Requirements
 
-The deployment target is **macOS 12 Monterey** with Swift 5 language mode. The app builds for Intel and Apple silicon. Local development evidence covers Intel macOS Ventura 13.7.8 with Xcode 15.2. The reviewed CI list contains 242 deterministic tests, including state recovery, provider rules, artwork retention and mocked wallpaper changes. It runs on Intel and Apple silicon macOS 15 with Xcode 16.4. See [CONTRIBUTING.md](CONTRIBUTING.md) for physical desktop and operating-system qualification.
+The deployment target is **macOS 12 Monterey** with Swift 5 language mode. The app builds for Intel and Apple silicon. Local development evidence covers Intel macOS Ventura 13.7.8 with Xcode 15.2. The reviewed CI list contains 289 deterministic tests, including state recovery, provider rules, artwork search, artwork retention and mocked wallpaper changes. It runs on Intel and Apple silicon macOS 15. See [CONTRIBUTING.md](CONTRIBUTING.md) for physical desktop and operating-system qualification.
 
 ## Build from source
 

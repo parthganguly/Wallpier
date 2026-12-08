@@ -4,6 +4,7 @@ import os.log
 
 class RemoteThumbnailProvider {
     private let cache = NSCache<NSString, NSImage>()
+    private let latestByURL = NSCache<NSString, NSImage>()
     private let session: URLSession
     private let decodeQueue: OperationQueue = {
         let queue = OperationQueue()
@@ -16,6 +17,11 @@ class RemoteThumbnailProvider {
     private let logger = Logger(subsystem: "com.parth.Wallpier", category: "RemoteThumbnails")
     private var generation = 0
     private var tasks: [String: URLSessionDataTask] = [:]
+    private var pinnedTasks: [String: Task<Void, Never>] = [:]
+    private lazy var morevnaTransport = CatalogTransport(hosts: [MorevnaCatalogAdapter.host])
+    private lazy var wesnothTransport = CatalogTransport(hosts: [WesnothCatalogAdapter.host])
+    private lazy var portfolioPreviewTransport = CatalogTransport(hosts: ["naikomy.art"])
+    private lazy var towerPreviewTransport = CatalogTransport(hosts: ["files.silverwing.one"])
     private var completions: [String: [(NSImage?) -> Void]] = [:]
     // CMA's CDN stalls when many thumbnail tasks run at once, so only its tasks are queued
     // and at most a couple are ever resumed concurrently.
@@ -43,6 +49,16 @@ class RemoteThumbnailProvider {
 
     /// False for a pinned 0 A.D. WebP preview this Mac cannot decode: no request is made and the caller keeps its placeholder.
     func canLoad(_ url: URL) -> Bool {
+        if url.host?.lowercased() == "naikomy.art" { return false }
+        if url.host?.lowercased() == "files.silverwing.one" {
+            return PortfolioCatalogAdapter.automaticPreview(forMedia: url) != nil
+        }
+        if url.host?.lowercased() == MorevnaCatalogAdapter.host {
+            return MorevnaCatalogAdapter.rendition(for: url) != nil
+        }
+        if WesnothCatalogAdapter.ownsMediaPath(url) {
+            return WesnothCatalogAdapter.reviewedWork(forMedia: url) != nil
+        }
         guard CatalogLibrary.allowsWebPPreview(url) else { return true }
         return webPDecodeOverride ?? Self.systemDecodesWebP
     }
@@ -65,24 +81,35 @@ class RemoteThumbnailProvider {
         session = URLSession(configuration: configuration, delegate: redirects, delegateQueue: nil)
         cache.countLimit = 100
         cache.totalCostLimit = 32 * 1_024 * 1_024
+        latestByURL.countLimit = 24
+        latestByURL.totalCostLimit = 8 * 1_024 * 1_024
     }
 
     deinit {
         session.invalidateAndCancel()
+        pinnedTasks.values.forEach { $0.cancel() }
     }
 
     func reset() {
         lock.lock()
         generation += 1
         let currentTasks = Array(tasks.values)
+        let currentPinnedTasks = Array(pinnedTasks.values)
         tasks.removeAll()
+        pinnedTasks.removeAll()
         completions.removeAll()
         pendingCMATasks.removeAll()
         activeCMACount = 0
         lock.unlock()
         currentTasks.forEach { $0.cancel() }
+        currentPinnedTasks.forEach { $0.cancel() }
         decodeQueue.cancelAllOperations()
         cache.removeAllObjects()
+    }
+
+    /// Returns an already-decoded thumbnail from the in-memory cache without starting any network or disk work.
+    func cachedImage(for url: URL) -> NSImage? {
+        latestByURL.object(forKey: url.absoluteString as NSString)
     }
 
     func requestThumbnail(
@@ -90,10 +117,29 @@ class RemoteThumbnailProvider {
         maximumPixelSize: Int = 420,
         completion: @escaping (NSImage?) -> Void
     ) {
+        requestThumbnail(for: url, maximumPixelSize: maximumPixelSize, explicitPortfolioPin: nil, completion: completion)
+    }
+
+    func requestExplicitPortfolioPreview(for reference: WallpaperReference, maximumPixelSize: Int,
+                                         completion: @escaping (NSImage?) -> Void) {
+        guard reference.provider == .portfolios, CatalogLibrary.canUse(reference),
+              let pin = PortfolioCatalogAdapter.explicitPreview(forMedia: reference.previewURL) else {
+            completion(nil)
+            return
+        }
+        requestThumbnail(for: reference.previewURL, maximumPixelSize: maximumPixelSize,
+                         explicitPortfolioPin: pin, completion: completion)
+    }
+
+    private func requestThumbnail(for url: URL, maximumPixelSize: Int,
+                                  explicitPortfolioPin: PortfolioCatalogAdapter.PreviewPin?,
+                                  completion: @escaping (NSImage?) -> Void) {
         // A CMA address that isn't a valid media URL (including a saved one) is never requested.
         if CMAURLPolicy.isCMAHost(url), !CMAURLPolicy.isImageHostURL(url) { completion(nil); return }
-        if !canLoad(url) { completion(nil); return }
+        if explicitPortfolioPin == nil, !canLoad(url) { completion(nil); return }
         let key = "\(url.absoluteString)#\(maximumPixelSize)" as NSString
+        let discoveryKey: NSString? = ["api.nga.gov", SAAMCatalogAdapter.idsHost].contains(url.host?.lowercased())
+            ? url.absoluteString as NSString : nil
         if let cached = cache.object(forKey: key) {
             completion(cached)
             return
@@ -107,6 +153,47 @@ class RemoteThumbnailProvider {
             return
         }
         completions[key as String] = [completion]
+        if let pin = explicitPortfolioPin ?? PortfolioCatalogAdapter.automaticPreview(forMedia: url) {
+            let transport = explicitPortfolioPin == nil ? towerPreviewTransport : portfolioPreviewTransport
+            pinnedTasks[key as String] = Task { [weak self] in
+                let result = try? await Self.loadPinnedThumbnail(url: url, bytes: pin.bytes, mime: "image/png",
+                                                                 size: maximumPixelSize, transport: transport) { file in
+                    guard let size = CatalogLibrary.originalSize(file),
+                          size.width == pin.width, size.height == pin.height else { return false }
+                    return try WallpaperHistoryStore.sha256(of: file) == pin.sha256
+                }
+                self?.finish(key: key, urlKey: nil, generation: requestGeneration, result: result)
+            }
+            lock.unlock()
+            return
+        }
+        if let rendition = MorevnaCatalogAdapter.rendition(for: url) {
+            let transport = morevnaTransport
+            pinnedTasks[key as String] = Task { [weak self] in
+                let result = try? await Self.loadPinnedThumbnail(url: url, bytes: rendition.bytes, mime: rendition.mimeType,
+                                                                 size: maximumPixelSize, transport: transport) { file in
+                    try WallpaperHistoryStore.sha256(of: file) == rendition.sha256
+                }
+                self?.finish(key: key, urlKey: nil, generation: requestGeneration, result: result)
+            }
+            lock.unlock()
+            return
+        }
+        if let work = WesnothCatalogAdapter.reviewedWork(forMedia: url) {
+            let transport = wesnothTransport
+            pinnedTasks[key as String] = Task { [weak self] in
+                let result = try? await Self.loadPinnedThumbnail(url: url, bytes: work.bytes, mime: "image/jpeg",
+                                                                 size: maximumPixelSize, transport: transport) { file in
+                    guard WesnothCatalogAdapter.hasJPEGMarkers(file),
+                          let dimensions = CatalogLibrary.originalSize(file),
+                          dimensions.width == work.width, dimensions.height == work.height else { return false }
+                    return try CatalogLibrary.hasGitBlobIdentity(work.blobSHA1, size: Int(work.bytes), file: file)
+                }
+                self?.finish(key: key, urlKey: nil, generation: requestGeneration, result: result)
+            }
+            lock.unlock()
+            return
+        }
         lock.unlock()
 
         let request = Self.thumbnailRequest(for: url)
@@ -126,7 +213,7 @@ class RemoteThumbnailProvider {
             guard error == nil,
                   let response = response as? HTTPURLResponse,
                   let data, Self.accepts(response, for: url, byteCount: data.count) else {
-                self.finish(key: key, generation: requestGeneration, result: nil)
+                self.finish(key: key, urlKey: discoveryKey, generation: requestGeneration, result: nil)
                 return
             }
 
@@ -139,7 +226,7 @@ class RemoteThumbnailProvider {
                 if result == nil {
                     self.logger.error("Could not decode remote thumbnail at \(url.absoluteString, privacy: .public)")
                 }
-                self.finish(key: key, generation: requestGeneration, result: result)
+                self.finish(key: key, urlKey: discoveryKey, generation: requestGeneration, result: result)
             }
         }
 
@@ -162,6 +249,19 @@ class RemoteThumbnailProvider {
         if isCMACDN { startNextCMATasks() }
     }
 
+    private static func loadPinnedThumbnail(url: URL, bytes: Int64, mime: String, size: Int,
+                                            transport: CatalogTransport,
+                                            validate: (URL) throws -> Bool) async throws -> (image: NSImage, cost: Int)? {
+        let (file, response) = try await transport.download(from: url, maximumBytes: bytes, accept: mime, revalidate: false)
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard response.mimeType?.lowercased() == mime,
+              let sizeOnDisk = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              Int64(sizeOnDisk) == bytes, try validate(file) else { throw RemoteProviderError.mediaRejected }
+        try Task.checkCancellation()
+        let data = try Data(contentsOf: file)
+        return autoreleasepool { makeThumbnail(data: data, maximumPixelSize: size, catalog: true) }
+    }
+
     /// Resumes queued CMA tasks, highest priority first, while a concurrency slot is free.
     private func startNextCMATasks() {
         lock.lock()
@@ -178,13 +278,17 @@ class RemoteThumbnailProvider {
         }
     }
 
-    private func finish(key: NSString, generation: Int, result: (image: NSImage, cost: Int)?) {
+    private func finish(key: NSString, urlKey: NSString?, generation: Int, result: (image: NSImage, cost: Int)?) {
         OperationQueue.main.addOperation { [weak self] in
             guard let self else { return }
             self.lock.lock()
             guard self.generation == generation else { self.lock.unlock(); return }
+            self.pinnedTasks.removeValue(forKey: key as String)
             let callbacks = self.completions.removeValue(forKey: key as String) ?? []
-            if let result { self.cache.setObject(result.image, forKey: key, cost: result.cost) }
+            if let result {
+                self.cache.setObject(result.image, forKey: key, cost: result.cost)
+                if let urlKey { self.latestByURL.setObject(result.image, forKey: urlKey, cost: result.cost) }
+            }
             self.lock.unlock()
             callbacks.forEach { $0(result?.image) }
         }

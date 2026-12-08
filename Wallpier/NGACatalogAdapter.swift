@@ -67,17 +67,25 @@ struct NGACatalogAdapter: CatalogAdapter {
     }
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
+        try await search(options, page: page, mediumFallback: nil)
+    }
+
+    func search(_ options: CatalogSearchOptions, page: Int, mediumFallback: NGACorpus.MediumQuery?) async throws -> RemoteSearchPage {
         // A request superseded before its task runs need not initialize the shared snapshot.
         try Task.checkCancellation()
         let currentPage = max(1, page)
         let size = 20
         let result = try corpus?.page(query: options.trimmedQuery, creatorID: options.creator?.id,
-                                  number: currentPage, size: size)
+                                      number: currentPage, size: size, mediumFallback: mediumFallback)
         let total = result?.total ?? 0
         let wallpapers = result?.works.compactMap(Self.reference(for:)) ?? []
-        return RemoteSearchPage(wallpapers: wallpapers, currentPage: currentPage,
+        var page = RemoteSearchPage(wallpapers: wallpapers, currentPage: currentPage,
                                 lastPage: max(1, (total + size - 1) / size), total: total,
                                 rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil))
+        if !wallpapers.isEmpty, result?.usedMediumFallback == true, let mediumFallback {
+            page.appliedInterpretation = "“\(mediumFallback.phrase)” · medium \(mediumFallback.medium)"
+        }
+        return page
     }
 
     func refresh(_ reference: WallpaperReference, transport: CatalogTransport) async throws -> WallpaperReference {
@@ -114,6 +122,36 @@ struct NGACorpus: Equatable {
     struct Artist: Equatable {
         let id: String
         let name: String
+    }
+
+    struct MediumQuery: Equatable {
+        let medium: String
+        let phrase: String
+
+        func matches(_ work: Work) -> Bool {
+            guard containsMedium(in: work.medium) || containsMedium(in: work.classification) else { return false }
+            // A subject may appear in a historical maker's name ("Master of the Small
+            // Landscapes"). A creator qualifies only through the complete published name.
+            return work.title?.localizedStandardContains(phrase) == true ||
+                work.artists.contains { $0.name.localizedCaseInsensitiveCompare(phrase) == .orderedSame }
+        }
+
+        // Catalogue media can have punctuation ("pen-and-ink") and multiple words. Check
+        // boundaries on both sides so "ink" in "pink" and "oil" in "toile" cannot qualify.
+        private func containsMedium(in field: String?) -> Bool {
+            guard let field, !medium.isEmpty else { return false }
+            var start = field.startIndex
+            while start < field.endIndex,
+                  let match = field.range(of: medium, options: [.caseInsensitive, .diacriticInsensitive],
+                                          range: start..<field.endIndex) {
+                let before = field[..<match.lowerBound].last
+                let after = field[match.upperBound...].first
+                if before?.isLetter != true && before?.isNumber != true &&
+                    after?.isLetter != true && after?.isNumber != true { return true }
+                start = match.upperBound
+            }
+            return false
+        }
     }
 
     struct Work: Equatable {
@@ -174,14 +212,25 @@ struct NGACorpus: Equatable {
         self.rowsByArtist = rowsByArtist
     }
 
-    func page(query: String, creatorID: String?, number: Int, size: Int) throws -> (works: [Work], total: Int) {
+    func page(query: String, creatorID: String?, number: Int, size: Int,
+              mediumFallback: MediumQuery? = nil) throws -> (works: [Work], total: Int, usedMediumFallback: Bool) {
         let candidates = creatorID.map { rowsByArtist[$0] ?? [] } ?? Array(works.indices)
-        let matches = query.isEmpty ? candidates : try candidates.filter { row in
+        var alternatives: [Int] = []
+        var foundLiteral = false
+        let literal = query.isEmpty ? candidates : try candidates.filter { row in
             try Task.checkCancellation()
-            return works[row].matches(query)
+            if works[row].matches(query) {
+                foundLiteral = true
+                return true
+            }
+            // Keep potential fallback rows only until we find the first literal match anywhere
+            // in the catalogue. One pass preserves literal priority across every result page.
+            if !foundLiteral, mediumFallback?.matches(works[row]) == true { alternatives.append(row) }
+            return false
         }
+        let matches = literal.isEmpty ? alternatives : literal
         let total = matches.count
-        guard total > 0, number - 1 <= (total - 1) / size else { return ([], total) }
+        guard total > 0, number - 1 <= (total - 1) / size else { return ([], total, false) }
         let start = (number - 1) * size
         let end = min(start + size, total)
 
@@ -199,7 +248,7 @@ struct NGACorpus: Equatable {
             }
         }
         if prefix.count > end { try prefix.sort(by: precedes) }
-        return (prefix[start..<end].map { works[$0] }, total)
+        return (prefix[start..<end].map { works[$0] }, total, literal.isEmpty)
     }
 
     private func precedes(_ lhs: Int, _ rhs: Int) throws -> Bool {
