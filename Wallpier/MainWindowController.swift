@@ -223,6 +223,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let previousScroll: CGFloat
         var selectedIdentity: String?
         var snapshot: FederatedArtworkSearch.Snapshot?
+        var theme: FederatedArtworkSearch.Theme?
         var results: [WallpaperReference] = []
         var refreshedReferences: [String: WallpaperReference] = [:]
     }
@@ -1374,7 +1375,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     // A new search or filter replaces the results being browsed, so it returns to the gallery that shows them,
     // rather than leaving the preview to vanish and its wallpaper to change when the request completes.
     @objc func search(_ sender: Any?) {
-        if artworkSession != nil { submitArtworkSearch(); return }
+        if let artworkSession { submitArtworkSearch(theme: artworkSession.theme); return }
         isViewerVisible = false
         let switchedSource = state.currentSource != .discover
         if switchedSource {
@@ -1392,7 +1393,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     func controlTextDidChange(_ notification: Notification) {
-        guard notification.object as? NSSearchField === searchField, artworkSession == nil else { return }
+        guard notification.object as? NSSearchField === searchField else { return }
+        if artworkSession != nil { artworkSession?.theme = nil; return }
         persistSearchOptions()
         invalidateSearch()
         // Typing elsewhere doesn't filter the folder or library: say where the search goes.
@@ -3235,6 +3237,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     /// Delete key and ⌘⌫: removes the selection from the favorites or collection being viewed.
     @objc func removeSelected(_ sender: Any?) {
+        guard artworkSession == nil else { return }
         switch state.currentSource {
         case .favorites where selectedReference != nil: toggleFavorite(sender)
         case .collections where selectedReference != nil: removeFromCollection(sender)
@@ -3243,6 +3246,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private var currentList: MemberList? {
+        guard artworkSession == nil else { return nil }
         switch state.currentSource {
         case .favorites: return .favorites
         case .collections: return state.selectedCollectionID.map(MemberList.collection)
@@ -3654,7 +3658,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         updateSourceUI()
         reloadCurrentSource()
         showStatus("", isError: false)
-        focusSearch(sender)
+        if window.isVisible { focusSearch(sender) }
     }
 
     @discardableResult
@@ -3699,9 +3703,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func submitArtworkSearch(theme: FederatedArtworkSearch.Theme? = nil) {
-        guard artworkSession != nil else { return }
+        guard let session = artworkSession else { return }
         let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
+        if session.snapshot?.isSearching == true, session.snapshot?.query == query, session.theme == theme { return }
+        artworkSession?.theme = theme
         if creatorLevel != nil { dropCreatorLevel() }
         isViewerVisible = false
         endPreviewSession()
@@ -4839,7 +4845,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if let id = (sender as? NSMenuItem)?.representedObject as? UUID {
             return state.collections.first { $0.id == id }
         }
-        return state.currentSource == .collections ? selectedCollection : nil
+        return artworkSession == nil && state.currentSource == .collections ? selectedCollection : nil
     }
 
     @objc func showExploreCollection(_ sender: Any?) {
@@ -5149,7 +5155,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             if menuItem.keyEquivalent == "o" {
                 menuItem.title = selectedReference.map { "Open on \($0.sourceDisplayName)" } ?? (selectedItem != nil ? "Show in Finder" : "Open on \(discoverName)")
             }
-            return selectedItem != nil || (state.currentSource == .discover && state.discoverProvider.isCatalog)
+            return selectedItem != nil
+                || (artworkSession == nil && state.currentSource == .discover && state.discoverProvider.isCatalog)
         case #selector(openLicense(_:)):
             guard let reference = selectedReference else { return false }
             return reference.provider?.isCatalog == true

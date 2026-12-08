@@ -10157,6 +10157,38 @@ extension WallpierTests {
 
 extension WallpierTests {
     @MainActor
+    func testArtworkSearchReusesGalleryAndReturnsToPreviousCollection() async throws {
+        let root = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "Wallpier.ArtworkSearch.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 1000, height: 640),
+                                                          appearance: .aqua, defaults: preferences) { state in
+            state.currentSource = .collections
+        }
+        defer { window.close() }
+        let previousRows = controller.visibleItemIdentitiesForTesting
+        let previousSelection = controller.selectedIdentityForTesting
+        XCTAssertFalse(previousRows.isEmpty)
+
+        controller.showArtworkSearch(nil)
+        XCTAssertTrue(controller.visibleItemIdentitiesForTesting.isEmpty)
+        XCTAssertEqual(controller.searchField.placeholderString, "Search artwork across sources")
+        controller.searchField.stringValue = "dragon"
+        controller.search(nil)
+        for _ in 0..<200 {
+            if controller.visibleItemIdentitiesForTesting.contains("portfolios:dragon-cave") { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(controller.visibleItemIdentitiesForTesting.contains("portfolios:dragon-cave"))
+        controller.showCollections(nil)
+        XCTAssertEqual(controller.visibleItemIdentitiesForTesting, previousRows)
+        XCTAssertEqual(controller.selectedIdentityForTesting, previousSelection)
+        XCTAssertFalse(window.isVisible)
+    }
+
+    @MainActor
     func testExploreButtonHasNativeRoleAndContemporaryRoutes() throws {
         let root = try historyTestFolder()
         defer { try? FileManager.default.removeItem(at: root) }

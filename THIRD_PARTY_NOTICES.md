@@ -28,6 +28,8 @@ Wallpier’s Battle for Wesnoth source lists three story landscapes published by
 
 Artist Portfolios lists *A dragon in the magic cave*, © 2023 Sabra Naikomy, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Wallpier fetches the artist’s full-size PNG only when requested, and the pinned publisher demo only in Desktop Preview. [Artist’s original and licence notice](https://naikomy.art/en/pages/free-stuff)
 
+Artist Portfolios also lists four logo-free wallpaper illustrations for *A Dragon and the Tower*, © 2026 Sabra Naikomy, with the publisher’s [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) grant. The app requests the publisher’s 640 × 480 PNGs for browsing and the full-size 4,096 × 3,072 wallpaper PNGs on demand. [Project wallpaper gallery and credits](https://silverwing.one/pages/adatt.html)
+
 References to these providers identify their sources and imply no endorsement.
 
 ## Test fixtures

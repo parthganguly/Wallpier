@@ -323,7 +323,7 @@ extension WallpierTests {
         let adapter = PortfolioCatalogAdapter()
         let records = PortfolioCatalogAdapter.records
         XCTAssertEqual(Set(records.map(\.id)).count, records.count)
-        XCTAssertEqual(records.filter { !$0.browseOnly }.count, 6)
+        XCTAssertEqual(records.filter { !$0.browseOnly }.count, 10)
         for record in records {
             for text in [record.original, record.thumbnail, record.page, record.artistURL, record.licenseURL] {
                 let url = try XCTUnwrap(URL(string: text), text)
@@ -377,7 +377,7 @@ extension WallpierTests {
         XCTAssertTrue(adapter.allowsPage(try url(waves.artistURL), id: "waves"))
         XCTAssertFalse(adapter.allowsPage(try url(parasol.page), id: "waves"))
         XCTAssertFalse(adapter.allowsPage(try url("https://www.offirmo.net/"), id: "adventurers"))
-        XCTAssertEqual(adapter.hosts, ["tysontan.com", "www.offirmo.net", "raw.githubusercontent.com", "naikomy.art"])
+        XCTAssertEqual(adapter.hosts, ["tysontan.com", "www.offirmo.net", "raw.githubusercontent.com", "naikomy.art", "files.silverwing.one"])
     }
 
     func testCatalogPortfoliosNaikomyDemoIsNeverAnAutomaticTile() async throws {
@@ -423,7 +423,30 @@ extension WallpierTests {
         XCTAssertEqual(found.wallpapers.map(\.wallpaperID), ["dragon-cave"])
         let creator = try XCTUnwrap(found.wallpapers.first?.catalog?.creator)
         let byNaikomy = try await library.search(.portfolios, query: CatalogSearchOptions(query: "", creator: creator), page: 1)
-        XCTAssertEqual(byNaikomy.wallpapers.map(\.wallpaperID), ["dragon-cave"])
+        XCTAssertEqual(byNaikomy.wallpapers.map(\.wallpaperID), ["dragon-cave", "dragon-tower-landscape_day",
+                                                                 "dragon-tower-landscape_night", "dragon-tower-solarscale_1",
+                                                                 "dragon-tower-solarscale_2"])
+    }
+
+    func testCatalogPortfoliosTowerUsesExactLogoFreePublisherRenditions() throws {
+        let records = PortfolioCatalogAdapter.records.filter { $0.id.hasPrefix("dragon-tower-") }
+        XCTAssertEqual(records.count, 4)
+        let thumbnails = RemoteThumbnailProvider(memoryOnly: true)
+        for record in records {
+            let reference = PortfolioCatalogAdapter.reference(for: record)
+            let thumbnail = try XCTUnwrap(reference.galleryThumbnailURL(large: false))
+            let pin = try XCTUnwrap(PortfolioCatalogAdapter.automaticPreview(forMedia: thumbnail))
+            XCTAssertEqual([reference.width, reference.height], [4096, 3072])
+            XCTAssertEqual([pin.width, pin.height], [640, 480])
+            XCTAssertLessThan(pin.bytes, 600_000)
+            XCTAssertTrue(reference.originalURL.path.hasSuffix("/no_logo/4096x3072.png"))
+            XCTAssertTrue(thumbnails.canLoad(thumbnail))
+            XCTAssertFalse(thumbnails.canLoad(reference.originalURL))
+            XCTAssertNil(PortfolioCatalogAdapter.explicitPreview(forMedia: thumbnail))
+            XCTAssertEqual(reference.licenseDescription, "CC BY-SA 4.0")
+            XCTAssertEqual(reference.catalog?.credit, "© 2026 Sabra Naikomy · A Dragon and the Tower")
+            XCTAssertTrue(CatalogLibrary.canUse(reference))
+        }
     }
 
     func testCatalogPortfoliosPivotCreditAndBrowseOnly() async throws {

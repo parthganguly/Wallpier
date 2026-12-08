@@ -21,6 +21,7 @@ class RemoteThumbnailProvider {
     private lazy var morevnaTransport = CatalogTransport(hosts: [MorevnaCatalogAdapter.host])
     private lazy var wesnothTransport = CatalogTransport(hosts: [WesnothCatalogAdapter.host])
     private lazy var portfolioPreviewTransport = CatalogTransport(hosts: ["naikomy.art"])
+    private lazy var towerPreviewTransport = CatalogTransport(hosts: ["files.silverwing.one"])
     private var completions: [String: [(NSImage?) -> Void]] = [:]
     // CMA's CDN stalls when many thumbnail tasks run at once, so only its tasks are queued
     // and at most a couple are ever resumed concurrently.
@@ -49,6 +50,9 @@ class RemoteThumbnailProvider {
     /// False for a pinned 0 A.D. WebP preview this Mac cannot decode: no request is made and the caller keeps its placeholder.
     func canLoad(_ url: URL) -> Bool {
         if url.host?.lowercased() == "naikomy.art" { return false }
+        if url.host?.lowercased() == "files.silverwing.one" {
+            return PortfolioCatalogAdapter.automaticPreview(forMedia: url) != nil
+        }
         if url.host?.lowercased() == MorevnaCatalogAdapter.host {
             return MorevnaCatalogAdapter.rendition(for: url) != nil
         }
@@ -128,7 +132,7 @@ class RemoteThumbnailProvider {
     }
 
     private func requestThumbnail(for url: URL, maximumPixelSize: Int,
-                                  explicitPortfolioPin: PortfolioCatalogAdapter.ExplicitPreview?,
+                                  explicitPortfolioPin: PortfolioCatalogAdapter.PreviewPin?,
                                   completion: @escaping (NSImage?) -> Void) {
         // A CMA address that isn't a valid media URL (including a saved one) is never requested.
         if CMAURLPolicy.isCMAHost(url), !CMAURLPolicy.isImageHostURL(url) { completion(nil); return }
@@ -149,8 +153,8 @@ class RemoteThumbnailProvider {
             return
         }
         completions[key as String] = [completion]
-        if let pin = explicitPortfolioPin {
-            let transport = portfolioPreviewTransport
+        if let pin = explicitPortfolioPin ?? PortfolioCatalogAdapter.automaticPreview(forMedia: url) {
+            let transport = explicitPortfolioPin == nil ? towerPreviewTransport : portfolioPreviewTransport
             pinnedTasks[key as String] = Task { [weak self] in
                 let result = try? await Self.loadPinnedThumbnail(url: url, bytes: pin.bytes, mime: "image/png",
                                                                  size: maximumPixelSize, transport: transport) { file in
