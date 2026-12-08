@@ -636,6 +636,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         exploreButton.title = "Explore"
         exploreButton.imagePosition = .imageLeading
         exploreButton.toolTip = "Explore artwork, artists, collections and sources"
+        exploreButton.setAccessibilityRole(.button)
         exploreButton.setAccessibilityHelp("Open the Explore menu")
         configureToolbarButton(sourceNavigatorButton, symbol: "rectangle.3.group", label: "Go to Source", action: #selector(showSourceNavigator(_:)))
         if sourceNavigatorButton.image == nil {

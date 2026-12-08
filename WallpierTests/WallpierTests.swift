@@ -10156,6 +10156,28 @@ extension WallpierTests {
 // MARK: - Batch III: Quick Source Navigator (⌘K) for native sources, collections & external art websites
 
 extension WallpierTests {
+    @MainActor
+    func testExploreButtonHasNativeRoleAndContemporaryRoutes() throws {
+        let root = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "Wallpier.Explore.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 1000, height: 640),
+                                                          appearance: .aqua, defaults: preferences) { _ in }
+        defer { window.close() }
+
+        XCTAssertEqual(controller.exploreButton.accessibilityRole(), .button)
+        XCTAssertEqual(controller.exploreButton.accessibilityLabel(), "Explore")
+        let menu = controller.makeExploreMenu()
+        for provider in [RemoteProviderID.morevna, .wesnoth] {
+            let item = try XCTUnwrap(menu.items.first { $0.representedObject as? String == provider.rawValue })
+            XCTAssertEqual(item.action, #selector(MainWindowController.showCatalog(_:)))
+            XCTAssertTrue(item.isEnabled)
+        }
+        XCTAssertFalse(window.isVisible)
+    }
+
     func testSourceNavigatorModelCoversAllNativeAndExternalSourcesTruthfully() throws {
         let eveningID = UUID()
         let quietID = UUID()
