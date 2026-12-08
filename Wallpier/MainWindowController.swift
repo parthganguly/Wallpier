@@ -25,6 +25,7 @@ private func labeled(_ caption: String, _ control: NSView) -> NSStackView {
 
 private extension NSToolbarItem.Identifier {
     static let viewMode = Self("com.parth.Wallpier.viewMode")
+    static let explore = Self("com.parth.Wallpier.explore")
     static let sourceNavigator = Self("com.parth.Wallpier.sourceNavigator")
     static let rotation = Self("com.parth.Wallpier.rotation")
     static let undoWallpaper = Self("com.parth.Wallpier.undo")
@@ -386,6 +387,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     // Toolbar, source navigator, rotation and undo
     let viewModeControl = NSSegmentedControl()
+    let exploreButton = NSButton()
     let sourceNavigatorButton = NSButton()
     private let sourceNavigatorController = SourceNavigatorPopoverController()
     private(set) lazy var sourceNavigatorPopover = makeSourceNavigatorPopover()
@@ -630,6 +632,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         viewModeControl.setAccessibilityLabel("View mode")
         viewModeControl.selectedSegment = 0
         viewModeControl.target = self; viewModeControl.action = #selector(viewModeChanged(_:))
+        configureToolbarButton(exploreButton, symbol: "safari", label: "Explore", action: #selector(showExplore(_:)))
+        exploreButton.title = "Explore"
+        exploreButton.imagePosition = .imageLeading
+        exploreButton.toolTip = "Explore artwork, artists, collections and sources"
+        exploreButton.setAccessibilityHelp("Open the Explore menu")
         configureToolbarButton(sourceNavigatorButton, symbol: "rectangle.3.group", label: "Go to Source", action: #selector(showSourceNavigator(_:)))
         if sourceNavigatorButton.image == nil {
             sourceNavigatorButton.image = NSImage(systemSymbolName: "list.bullet", accessibilityDescription: "Go to Source")
@@ -3476,6 +3483,67 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     /// Unified Quick Source Navigator (⌘K): jumps to Library, Collections, native Discover sources, or external art websites.
+    func makeExploreMenu() -> NSMenu {
+        let menu = NSMenu(title: "Explore")
+        menu.autoenablesItems = false
+
+        func section(_ title: String) {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            let heading = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            heading.isEnabled = false
+            menu.addItem(heading)
+        }
+        func add(_ title: String, _ action: Selector, enabled: Bool = true, representedObject: Any? = nil) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = representedObject
+            item.isEnabled = enabled
+        }
+
+        section("Artwork")
+        add(isViewerVisible ? "Back to Gallery" : "Preview on Desktop", #selector(toggleViewer(_:)),
+            enabled: isViewerVisible || (selectedItem != nil && selectedItem?.isBrowseOnly != true))
+        add("More Like This", #selector(showSimilarWorks(_:)),
+            enabled: selectedReference.map(SimilarWorks.supportsExploration) == true)
+
+        section("Artists")
+        if creatorLevel != nil {
+            add("Back from Artist", #selector(closeCreator(_:)))
+        } else if let creator = pivotCreator {
+            add("More by \(creator.name)", #selector(showCreator(_:)))
+        } else if let account = pivotAccount {
+            add("More from \(account.name)", #selector(showCreator(_:)))
+        }
+        add("Artist Portfolios", #selector(showCatalog(_:)), representedObject: RemoteProviderID.portfolios.rawValue)
+
+        section("Collections")
+        add("Show Collections", #selector(showCollections(_:)))
+        let collection = collectionToExplore(nil)
+        add(collection.map { "Explore “\($0.name)”" } ?? "Explore This Collection", #selector(showExploreCollection(_:)),
+            enabled: collection != nil, representedObject: collection?.id)
+        if let reference = selectedReference, !reference.isBrowseOnly, canPersistChanges {
+            let collections = NSMenu(title: "Add to Collection")
+            populateCollectionMenu(collections)
+            let addTo = NSMenuItem(title: collections.title, action: nil, keyEquivalent: "")
+            addTo.submenu = collections
+            menu.addItem(addTo)
+        }
+
+        section("Contemporary Artwork")
+        for provider in [RemoteProviderID.morevna, .wesnoth, .pepper, .revoyFramasoft] {
+            add(provider.displayName, #selector(showCatalog(_:)), representedObject: provider.rawValue)
+        }
+        section("Sources")
+        add("All Sources & Art Websites…", #selector(showSourceNavigator(_:)))
+        return menu
+    }
+
+    @objc func showExplore(_ sender: Any?) {
+        guard let window, window.attachedSheet == nil else { return }
+        let anchor = exploreButton.window === window ? exploreButton : (window.contentView ?? exploreButton)
+        makeExploreMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 4), in: anchor)
+    }
+
     @objc func showSourceNavigator(_ sender: Any?) {
         guard let window, window.attachedSheet == nil else { return }
         exploreCollectionPopover?.performClose(nil)
@@ -4947,7 +5015,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     // MARK: - Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarSeparator, .viewMode, .flexibleSpace, .sourceNavigator, .rotation, .undoWallpaper, .search]
+        [.toggleSidebar, .sidebarSeparator, .viewMode, .flexibleSpace, .explore, .sourceNavigator, .rotation, .undoWallpaper, .search]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -4969,6 +5037,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             guard let splitView = splitViewController?.splitView else { return nil }
             return NSTrackingSeparatorToolbarItem(identifier: itemIdentifier, splitView: splitView, dividerIndex: 0)
         case .viewMode: return viewItem(viewModeControl, label: "View")
+        case .explore: return viewItem(exploreButton, label: "Explore")
         case .sourceNavigator: return viewItem(sourceNavigatorButton, label: "Sources")
         case .rotation: return viewItem(rotationButton, label: "Rotation")
         case .undoWallpaper: return viewItem(undoButton, label: "Undo")
