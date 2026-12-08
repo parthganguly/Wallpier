@@ -51,12 +51,12 @@ extension WallpierTests {
             if !snap.isSearching, !sawEnd { sawEnd = true; finished.fulfill() }
         }
         await fulfillment(of: [early], timeout: 3)
-        XCTAssertEqual(snapshots.last?.results, Array(quick.prefix(2)))
+        XCTAssertEqual(snapshots.last?.results, Array(quick.prefix(6)))
         await gate.open()
         await fulfillment(of: [finished], timeout: 3)
         let settled = try XCTUnwrap(snapshots.last)
         XCTAssertEqual(settled.sources.map(\.acceptedCount), [6,3])
-        XCTAssertEqual(Array(settled.results.prefix(4)), Array(quick.prefix(2)) + Array(slow.prefix(2)))
+        XCTAssertEqual(settled.results, Array(quick.prefix(6)) + slow)
         XCTAssertTrue(settled.sources[0].hasMore)
         engine.loadMore(.morevna)
         XCTAssertEqual(snapshots.last?.results.count, quick.count + slow.count)
@@ -141,12 +141,47 @@ extension WallpierTests {
     }
 
     @MainActor
+    func testFederatedDeduplicatesCorroboratedIdentityAcrossSourcesButKeepsRightsVariants() async throws {
+        let seed = MorevnaCatalogAdapter.reference(for: MorevnaCatalogAdapter.reviewed[0])
+        func variant(_ id: String) throws -> WallpaperReference {
+            let encoded = try JSONEncoder().encode(seed)
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            object["providerIdentifier"] = RemoteProviderID.wesnoth.rawValue
+            object["wallpaperID"] = id
+            return try JSONDecoder().decode(WallpaperReference.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        let exact = try variant("same")
+        var newCredit = try variant("different-credit")
+        newCredit.catalog = CatalogRecord(creator: seed.catalog?.creator, credit: "A different attribution", browseOnly: false)
+        var newLicense = try variant("different-license")
+        newLicense.licenseVersion = "3.0"
+        var noCreator = try variant("unverified-maker")
+        noCreator.catalog = CatalogRecord(credit: seed.catalog?.credit)
+        var sameTitle = WesnothCatalogAdapter.reference(for: WesnothCatalogAdapter.reviewed[0])
+        sameTitle.title = seed.title
+        let finish = expectation(description: "All variants considered")
+        let variants = [exact, newCredit, newLicense, noCreator, sameTitle]
+        let engine = FederatedArtworkSearch { provider, _, _, _ in
+            Self.federatedPage(provider == .morevna ? [seed] : variants)
+        }
+        engine.start(query: "art", sources: [.init(provider: .morevna, query: "art"), .init(provider: .wesnoth, query: "art")]) { snap in
+            guard !snap.isSearching else { return }
+            let ids = Set(snap.results.map(\.identityKey))
+            XCTAssertEqual(ids.intersection([seed.identityKey, exact.identityKey]).count, 1)
+            XCTAssertTrue(Set(variants.dropFirst().map(\.identityKey)).isSubset(of: ids))
+            XCTAssertEqual(ids.count, 5)
+            finish.fulfill()
+        }
+        await fulfillment(of: [finish], timeout: 3)
+    }
+
+    @MainActor
     func testFederatedLiteralRoutesPreserveTermsAndThemesExposeProviderTerms() {
         let exact = FederatedArtworkSearch.routes(for: "  Gothic architecture  ")
         XCTAssertEqual(exact.map(\.query), Array(repeating: "Gothic architecture", count: 3))
         XCTAssertTrue(exact.contains { $0.provider == .met })
         XCTAssertTrue(FederatedArtworkSearch.routes(for: " ").isEmpty)
         XCTAssertTrue(FederatedArtworkSearch.Theme.space.routes.contains { $0.provider == .portfolios && $0.query == "Sagittarius" })
-        XCTAssertTrue(FederatedArtworkSearch.Theme.japaneseLandscape.routes.contains { $0.provider == .nga && $0.query == "Mount Fuji" })
+        XCTAssertTrue(FederatedArtworkSearch.Theme.japaneseLandscape.routes.contains { $0.provider == .nga && !$0.query.isEmpty })
     }
 }

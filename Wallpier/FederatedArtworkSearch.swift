@@ -74,7 +74,32 @@ final class FederatedArtworkSearch {
 
     typealias Fetch = (RemoteProviderID, CatalogSearchOptions, Int, CatalogPageProgress?) async throws -> RemoteSearchPage
 
-    private struct Asset: Hashable { let page: URL; let original: URL }
+    /// Links alone cannot establish that two publishers describe the same licensed work.
+    /// Incomplete attribution, different licenses, and page-only references remain distinct.
+    private struct PublishedWork: Hashable {
+        let page, original, licensePage, license, creator, credit: String
+        let version: String?
+
+        init?(_ ref: WallpaperReference) {
+            guard let catalog = ref.catalog, !catalog.browseOnly,
+                  let artist = catalog.creator?.name, let credit = catalog.credit,
+                  let license = ref.license, let licenseURL = ref.licenseURL,
+                  [artist, credit, license].allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+                  CatalogURL.isHTTPS(ref.sourcePageURL), CatalogURL.isHTTPS(ref.originalURL), CatalogURL.isHTTPS(licenseURL),
+                  ref.sourcePageURL.absoluteString != ref.originalURL.absoluteString else { return nil }
+            page = ref.sourcePageURL.absoluteString
+            original = ref.originalURL.absoluteString
+            licensePage = licenseURL.absoluteString
+            self.license = license
+            version = ref.licenseVersion
+            creator = artist
+            self.credit = credit
+        }
+    }
+    private struct Candidate {
+        let reference: WallpaperReference
+        let work: PublishedWork?
+    }
 
     private final class Source {
         let route: Route
@@ -84,9 +109,8 @@ final class FederatedArtworkSearch {
         var count = 0
         var early = 2
         var target = 6
-        var pending: ArraySlice<WallpaperReference> = []
+        var pending: ArraySlice<Candidate> = []
         var ids = Set<String>()
-        var assets = Set<Asset>()
         var filteredCount = 0
         var upstreamHidden = 0
         var attempt = UUID()
@@ -105,6 +129,8 @@ final class FederatedArtworkSearch {
     private var cooldowns: [RemoteProviderID: Date] = [:]
     private var sources: [Source] = []
     private var results: [WallpaperReference] = []
+    private var visibleWorks = Set<PublishedWork>()
+    private var running = Set<UUID>()
     private var query = ""
     private var filter = Filter.all
     private var update: ((Snapshot) -> Void)?
@@ -175,19 +201,22 @@ final class FederatedArtworkSearch {
         for s in sources { s.task?.cancel() }
         sources.removeAll()
         results.removeAll()
+        visibleWorks.removeAll()
         update = nil
     }
 
     private func pump() {
         let epoch = generation
-        var active = sources.filter { $0.status == .loading }.count
         for s in sources where s.status == .queued {
-            guard active < 2 else { break }
+            guard running.count < 2 else { break }
             s.status = .loading
             s.attempt = UUID()
             let attempt = s.attempt, route = s.route, page = s.page, fetch = self.fetch
-            active += 1
+            running.insert(attempt)
             s.task = Task { [weak self, weak s] in
+                // A cancelled decoder or network client can take time to unwind. Keep its slot
+                // until it actually returns, even when a replacement search is already queued.
+                defer { self?.finished(attempt, epoch: epoch) }
                 guard !Task.isCancelled else { return }
                 let progress: CatalogPageProgress = { [weak self, weak s] rows, _ in
                     guard let self, let s, self.generation == epoch, s.attempt == attempt, s.status == .loading else { return }
@@ -201,7 +230,6 @@ final class FederatedArtworkSearch {
                     s.nextPage = result.currentPage == page && result.hasMorePages ? page + 1 : nil
                     s.status = .ready
                     s.task = nil
-                    self.pump()
                 } catch {
                     guard let self, let s, !Task.isCancelled, self.generation == epoch, s.attempt == attempt else { return }
                     if case RemoteProviderError.rateLimited(let interval) = error {
@@ -211,11 +239,15 @@ final class FederatedArtworkSearch {
                         s.status = .cooldown(until: until)
                     } else { s.status = .failed(error.localizedDescription) }
                     s.task = nil
-                    self.pump()
                 }
             }
         }
         publish()
+    }
+
+    private func finished(_ attempt: UUID, epoch: UUID) {
+        running.remove(attempt)
+        if update != nil, generation == epoch || sources.contains(where: { $0.status == .queued }) { pump() }
     }
 
     private func accept(_ rows: [WallpaperReference], for source: Source) -> Bool {
@@ -223,32 +255,34 @@ final class FederatedArtworkSearch {
         for ref in rows where ref.provider == source.route.provider && source.ids.insert(ref.identityKey).inserted {
             changed = true
             if filter == .usableOnly, !CatalogLibrary.canUse(ref) { source.filteredCount += 1; continue }
-            // The same maker/title may identify many different works. Collapse alternate IDs
-            // only for an identical record page AND distinct original URL within one provider.
-            if ref.sourcePageURL != ref.originalURL,
-               !source.assets.insert(Asset(page: ref.sourcePageURL, original: ref.originalURL)).inserted { continue }
-            source.pending.append(ref)
+            source.pending.append(Candidate(reference: ref, work: PublishedWork(ref)))
         }
         return changed
     }
 
     private func publish() {
-        // Reserve room for every still-running provider. On settlement, interleave their
-        // buffered continuations in route order. Previously visible rows never move.
-        let waiting = sources.contains { $0.status == .queued || $0.status == .loading }
-        func drain(to limit: KeyPath<Source, Int>) {
+        // Rotate the first tranche between ready buffers. A settled source can immediately
+        // supply its remaining rows up to its own quota, even while a sibling is still loading.
+        func pruneVisible(_ source: Source) {
+            while let work = source.pending.first?.work, visibleWorks.contains(work) { source.pending.removeFirst() }
+        }
+        func drain(earlyOnly: Bool) {
             var appended: Bool
             repeat {
                 appended = false
-                for s in sources where s.count < s[keyPath: limit] && !s.pending.isEmpty {
-                    results.append(s.pending.removeFirst())
+                for s in sources {
+                    pruneVisible(s)
+                    let limit = earlyOnly || s.status == .loading || s.status == .queued ? s.early : s.target
+                    guard s.count < limit, let candidate = s.pending.popFirst() else { continue }
+                    if let work = candidate.work { visibleWorks.insert(work) }
+                    results.append(candidate.reference)
                     s.count += 1
                     appended = true
                 }
             } while appended
         }
-        drain(to: \.early)
-        if !waiting { drain(to: \.target) }
+        drain(earlyOnly: true)
+        drain(earlyOnly: false)
         update?(Snapshot(query: query, results: results, sources: sources.map(\.state)))
     }
 }
