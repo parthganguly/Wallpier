@@ -22,7 +22,7 @@ Artwork fetched from providers keeps the source’s rights and conditions. The r
 
 Wallpier includes the metadata for 68 screenshots drawn from the official 0 A.D. gallery, as reviewed on December 4, 2026. Wildfire Games publishes the screenshots under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) and receives credit on each record. Originals and previews are fetched on request from the publisher. [Official gallery](https://play0ad.com/media/screenshots/) · [Wildfire Games press kit](https://play0ad.com/press/)
 
-Wallpier also lists four backgrounds by Nikolai Mamashev from the Morevna Project’s official gallery, reviewed December 7, 2026. Each work retains its creator, publisher, item page, and [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) credit. Wallpier fetches publisher-provided PNG renditions for browsing and the verified full-resolution PNG when requested. [Gallery and licence grant](https://morevnaproject.org/anime/gallery/) · [Backgrounds catalogue](https://morevnaproject.org/anime/gallery/backgrounds/)
+Wallpier lists four backgrounds by Nikolai Mamashev and four illustrations by Anastasia Mayzhegisheva from the Morevna Project’s official gallery. Each work retains its artist, publisher, item page, and [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) credit. Wallpier fetches separate publisher renditions for browsing and the verified full-size published PNG or JPEG when requested. [Gallery and licence grant](https://morevnaproject.org/anime/gallery/) · [Backgrounds](https://morevnaproject.org/anime/gallery/backgrounds/) · [Artworks](https://morevnaproject.org/artwork-category/artworks/)
 
 References to these providers identify their sources and imply no endorsement.
 

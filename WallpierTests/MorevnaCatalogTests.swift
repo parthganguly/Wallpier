@@ -5,7 +5,9 @@ import XCTest
 
 extension WallpierTests {
     private static let morevnaUploads = "https://morevnaproject.org/wp-content/uploads/2024/03/"
-    private static let morevnaIDs = ["bar-burning-1", "bar-burning-2", "laboratory", "ruins-of-a-scientific-research-institute-0"]
+    private static let morevnaBackgroundIDs = ["bar-burning-1", "bar-burning-2", "laboratory", "ruins-of-a-scientific-research-institute-0"]
+    private static let morevnaArtworkIDs = ["inner-light", "truth", "morevna-evening", "two-souls"]
+    private static let morevnaIDs = morevnaBackgroundIDs + morevnaArtworkIDs
 
     /// A real PNG, so a stand-in manifest can pin its true length and digest without any network.
     private static func morevnaPNG(width: Int, height: Int) throws -> Data {
@@ -32,11 +34,11 @@ extension WallpierTests {
     }
 
     func testMorevnaPinsTheFourVerifiedOriginalsWithRetainedArtistAndLicence() throws {
-        let works = MorevnaCatalogAdapter.reviewed
-        XCTAssertEqual(works.map(\.id), Self.morevnaIDs, "the pinned order, four works only")
+        let works = MorevnaCatalogAdapter.reviewed.filter { $0.creator == MorevnaCatalogAdapter.creator }
+        XCTAssertEqual(works.map(\.id), Self.morevnaBackgroundIDs, "previous background order")
         XCTAssertEqual(works.map { [$0.width, $0.height] }, [[7550, 3072], [6474, 4005], [4698, 2638], [2950, 1623]])
         XCTAssertEqual(works.map(\.bytes), [6_112_900, 7_894_442, 3_667_745, 1_618_606])
-        XCTAssertEqual(works.map(\.file), ["bar-hq.png", "bar-top.png", "lab.png", "134-fon-0.png"])
+        XCTAssertEqual(works.map(\.file), ["2024/03/bar-hq.png", "2024/03/bar-top.png", "2024/03/lab.png", "2024/03/134-fon-0.png"])
         for work in works {
             let reference = MorevnaCatalogAdapter.reference(for: work)
             XCTAssertEqual(reference.sourcePageURL.absoluteString, "https://morevnaproject.org/artwork/\(work.id)/")
@@ -59,6 +61,33 @@ extension WallpierTests {
             XCTAssertNil(MorevnaCatalogAdapter().entry(excluded), excluded)
         }
         XCTAssertEqual(MorevnaCatalogAdapter().hosts, ["morevnaproject.org"])
+    }
+
+    func testMorevnaIllustrationsHaveSeparateCreatorAndPinnedRasterTypes() throws {
+        let adapter = MorevnaCatalogAdapter()
+        let illustrations = adapter.works.filter { $0.creator == MorevnaCatalogAdapter.illustrator }
+        XCTAssertEqual(illustrations.map(\.id), Self.morevnaArtworkIDs)
+        XCTAssertEqual(illustrations.map(\.mimeType), ["image/png", "image/png", "image/png", "image/jpeg"])
+        for work in illustrations {
+            let ref = MorevnaCatalogAdapter.reference(for: work)
+            XCTAssertEqual(ref.catalog?.credit, "Anastasia Mayzhegisheva · Morevna Project")
+            XCTAssertEqual(ref.licenseDescription, "CC BY 4.0")
+            XCTAssertTrue(CatalogLibrary.canUse(ref))
+            XCTAssertEqual(work.thumbnail?.mimeType, work.mimeType)
+            XCTAssertEqual(work.preview?.mimeType, work.mimeType)
+            XCTAssertFalse(adapter.allowsMedia(ref.originalURL, id: work.id, original: false))
+        }
+        let twoSouls = try XCTUnwrap(adapter.entry("two-souls"))
+        let refs = MorevnaCatalogAdapter.reference(for: twoSouls)
+        let original = MorevnaCatalogAdapter.originalURL(for: twoSouls)
+        let exactPage = """
+            <a href="https://morevnaproject.org/artist/anastasia-mayzhegisheva/">Anastasia Mayzhegisheva</a>
+            <a href="\(original.absoluteString)">Image</a>
+            """
+        XCTAssertTrue(MorevnaCatalogAdapter.pageConfirms(exactPage, work: twoSouls))
+        XCTAssertFalse(MorevnaCatalogAdapter.pageConfirms(exactPage.replacingOccurrences(of: "anastasia-mayzhegisheva",
+                                                                                        with: "nikolai-mamashev"), work: twoSouls))
+        XCTAssertNotEqual(refs.originalURL, refs.thumbnailURL)
     }
 
     func testMorevnaFailsClosedWhileADigestIsPending() {
@@ -131,7 +160,7 @@ extension WallpierTests {
         let adapter = MorevnaCatalogAdapter()
         let all = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: transport)
         XCTAssertEqual(all.wallpapers.map(\.wallpaperID), Self.morevnaIDs)
-        XCTAssertEqual(all.total, 4)
+        XCTAssertEqual(all.total, Self.morevnaIDs.count)
         XCTAssertFalse(all.hasMorePages)
         let lab = try await adapter.search(CatalogSearchOptions(query: "laborat"), page: 1, transport: transport)
         XCTAssertEqual(lab.wallpapers.map(\.wallpaperID), ["laboratory"])
@@ -139,6 +168,9 @@ extension WallpierTests {
         XCTAssertTrue(second.wallpapers.isEmpty)
         let own = try await adapter.search(CatalogSearchOptions(query: "", creator: MorevnaCatalogAdapter.creator), page: 1, transport: transport)
         XCTAssertEqual(own.total, 4)
+        let illustrations = try await adapter.search(
+            CatalogSearchOptions(query: "marya morevna", creator: MorevnaCatalogAdapter.illustrator), page: 1, transport: transport)
+        XCTAssertEqual(illustrations.wallpapers.map(\.wallpaperID), Self.morevnaArtworkIDs)
         let other = try await adapter.search(
             CatalogSearchOptions(query: "", creator: CatalogCreator(id: "david-revoy", name: "David Revoy")), page: 1, transport: transport)
         XCTAssertTrue(other.wallpapers.isEmpty, "a pivot to another creator shows nothing")

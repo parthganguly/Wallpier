@@ -194,9 +194,9 @@ class RemoteThumbnailProvider {
     private static func loadMorevnaThumbnail(_ rendition: MorevnaCatalogAdapter.Rendition, size: Int,
                                               transport: CatalogTransport) async throws -> (image: NSImage, cost: Int)? {
         let (file, response) = try await transport.download(from: rendition.url, maximumBytes: rendition.bytes,
-                                                            accept: "image/png", revalidate: false)
+                                                            accept: rendition.mimeType, revalidate: false)
         defer { try? FileManager.default.removeItem(at: file) }
-        guard response.mimeType?.lowercased() == "image/png" else { throw RemoteProviderError.mediaRejected }
+        guard response.mimeType?.lowercased() == rendition.mimeType else { throw RemoteProviderError.mediaRejected }
         let data = try Data(contentsOf: file)
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         guard Int64(data.count) == rendition.bytes, digest == rendition.sha256 else {
