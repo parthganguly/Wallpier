@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import ImageIO
 import os.log
 
@@ -18,8 +17,9 @@ class RemoteThumbnailProvider {
     private let logger = Logger(subsystem: "com.parth.Wallpier", category: "RemoteThumbnails")
     private var generation = 0
     private var tasks: [String: URLSessionDataTask] = [:]
-    private var morevnaTasks: [String: Task<Void, Never>] = [:]
+    private var pinnedTasks: [String: Task<Void, Never>] = [:]
     private lazy var morevnaTransport = CatalogTransport(hosts: [MorevnaCatalogAdapter.host])
+    private lazy var wesnothTransport = CatalogTransport(hosts: [WesnothCatalogAdapter.host])
     private var completions: [String: [(NSImage?) -> Void]] = [:]
     // CMA's CDN stalls when many thumbnail tasks run at once, so only its tasks are queued
     // and at most a couple are ever resumed concurrently.
@@ -50,6 +50,9 @@ class RemoteThumbnailProvider {
         if url.host?.lowercased() == MorevnaCatalogAdapter.host {
             return MorevnaCatalogAdapter.rendition(for: url) != nil
         }
+        if WesnothCatalogAdapter.ownsMediaPath(url) {
+            return WesnothCatalogAdapter.reviewedWork(forMedia: url) != nil
+        }
         guard CatalogLibrary.allowsWebPPreview(url) else { return true }
         return webPDecodeOverride ?? Self.systemDecodesWebP
     }
@@ -78,22 +81,22 @@ class RemoteThumbnailProvider {
 
     deinit {
         session.invalidateAndCancel()
-        morevnaTasks.values.forEach { $0.cancel() }
+        pinnedTasks.values.forEach { $0.cancel() }
     }
 
     func reset() {
         lock.lock()
         generation += 1
         let currentTasks = Array(tasks.values)
-        let currentMorevnaTasks = Array(morevnaTasks.values)
+        let currentPinnedTasks = Array(pinnedTasks.values)
         tasks.removeAll()
-        morevnaTasks.removeAll()
+        pinnedTasks.removeAll()
         completions.removeAll()
         pendingCMATasks.removeAll()
         activeCMACount = 0
         lock.unlock()
         currentTasks.forEach { $0.cancel() }
-        currentMorevnaTasks.forEach { $0.cancel() }
+        currentPinnedTasks.forEach { $0.cancel() }
         decodeQueue.cancelAllOperations()
         cache.removeAllObjects()
     }
@@ -129,8 +132,26 @@ class RemoteThumbnailProvider {
         completions[key as String] = [completion]
         if let rendition = MorevnaCatalogAdapter.rendition(for: url) {
             let transport = morevnaTransport
-            morevnaTasks[key as String] = Task { [weak self] in
-                let result = try? await Self.loadMorevnaThumbnail(rendition, size: maximumPixelSize, transport: transport)
+            pinnedTasks[key as String] = Task { [weak self] in
+                let result = try? await Self.loadPinnedThumbnail(url: url, bytes: rendition.bytes, mime: rendition.mimeType,
+                                                                 size: maximumPixelSize, transport: transport) { file in
+                    try WallpaperHistoryStore.sha256(of: file) == rendition.sha256
+                }
+                self?.finish(key: key, urlKey: nil, generation: requestGeneration, result: result)
+            }
+            lock.unlock()
+            return
+        }
+        if let work = WesnothCatalogAdapter.reviewedWork(forMedia: url) {
+            let transport = wesnothTransport
+            pinnedTasks[key as String] = Task { [weak self] in
+                let result = try? await Self.loadPinnedThumbnail(url: url, bytes: work.bytes, mime: "image/jpeg",
+                                                                 size: maximumPixelSize, transport: transport) { file in
+                    guard WesnothCatalogAdapter.hasJPEGMarkers(file),
+                          let dimensions = CatalogLibrary.originalSize(file),
+                          dimensions.width == work.width, dimensions.height == work.height else { return false }
+                    return try CatalogLibrary.hasGitBlobIdentity(work.blobSHA1, size: Int(work.bytes), file: file)
+                }
                 self?.finish(key: key, urlKey: nil, generation: requestGeneration, result: result)
             }
             lock.unlock()
@@ -191,18 +212,16 @@ class RemoteThumbnailProvider {
         if isCMACDN { startNextCMATasks() }
     }
 
-    private static func loadMorevnaThumbnail(_ rendition: MorevnaCatalogAdapter.Rendition, size: Int,
-                                              transport: CatalogTransport) async throws -> (image: NSImage, cost: Int)? {
-        let (file, response) = try await transport.download(from: rendition.url, maximumBytes: rendition.bytes,
-                                                            accept: rendition.mimeType, revalidate: false)
+    private static func loadPinnedThumbnail(url: URL, bytes: Int64, mime: String, size: Int,
+                                            transport: CatalogTransport,
+                                            validate: (URL) throws -> Bool) async throws -> (image: NSImage, cost: Int)? {
+        let (file, response) = try await transport.download(from: url, maximumBytes: bytes, accept: mime, revalidate: false)
         defer { try? FileManager.default.removeItem(at: file) }
-        guard response.mimeType?.lowercased() == rendition.mimeType else { throw RemoteProviderError.mediaRejected }
-        let data = try Data(contentsOf: file)
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        guard Int64(data.count) == rendition.bytes, digest == rendition.sha256 else {
-            throw RemoteProviderError.mediaRejected
-        }
+        guard response.mimeType?.lowercased() == mime,
+              let sizeOnDisk = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              Int64(sizeOnDisk) == bytes, try validate(file) else { throw RemoteProviderError.mediaRejected }
         try Task.checkCancellation()
+        let data = try Data(contentsOf: file)
         return autoreleasepool { makeThumbnail(data: data, maximumPixelSize: size, catalog: true) }
     }
 
@@ -227,7 +246,7 @@ class RemoteThumbnailProvider {
             guard let self else { return }
             self.lock.lock()
             guard self.generation == generation else { self.lock.unlock(); return }
-            self.morevnaTasks.removeValue(forKey: key as String)
+            self.pinnedTasks.removeValue(forKey: key as String)
             let callbacks = self.completions.removeValue(forKey: key as String) ?? []
             if let result {
                 self.cache.setObject(result.image, forKey: key, cost: result.cost)

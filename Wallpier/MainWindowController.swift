@@ -1246,7 +1246,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             : state.discoverProvider == .blenderArchive ? "Search the Blender snapshot"
             : state.discoverProvider == .revoyFramasoft ? "Search the Framasoft illustrations"
             : state.discoverProvider == .zeroAD ? "Search the 0 A.D. screenshots"
-            : state.discoverProvider == .morevna ? "Search the Morevna backgrounds"
+            : state.discoverProvider == .morevna ? "Search the Morevna artwork"
+            : state.discoverProvider == .wesnoth ? "Search the Wesnoth story landscapes"
             : state.discoverProvider == .flickr ? "Filter recent Flickr art"
             : state.discoverProvider == .locFreeToUse ? LOCCatalogAdapter.searchLabel()
             : state.discoverProvider.filtersPublishedCatalog
@@ -1266,6 +1267,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .revoyFramasoft: searchField.setAccessibilityHelp(RevoyFramasoftCatalogAdapter.snapshotDescription)
         case .zeroAD: searchField.setAccessibilityHelp(ZeroADCatalogAdapter.snapshotDescription)
         case .morevna: searchField.setAccessibilityHelp(MorevnaCatalogAdapter.snapshotDescription)
+        case .wesnoth: searchField.setAccessibilityHelp(WesnothCatalogAdapter.snapshotDescription)
         case .weasyl: searchField.setAccessibilityHelp("Searches titles, uploader accounts and tags in Weasyl’s public frontpage")
         case .flickr: searchField.setAccessibilityHelp("Filters Flickr’s own public tagged recent-upload feeds on this Mac; Flickr itself is never searched")
         case .saam:
@@ -1708,7 +1710,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private static func creatorPivot(for reference: WallpaperReference) -> CatalogCreator? {
         if reference.isBrowseOnly, reference.provider != .tysonTan, reference.provider != .artic { return nil }
         if let cma = reference.cmaPivot { return CatalogCreator(id: String(cma.id), name: cma.name) }
-        guard let provider = reference.provider, [.met, .wellcome, .portfolios, .rijksmuseum, .endlessSky, .nga, .tysonTan, .artic].contains(provider),
+        guard let provider = reference.provider, [.met, .wellcome, .portfolios, .rijksmuseum, .endlessSky, .nga, .tysonTan, .artic, .morevna, .wesnoth].contains(provider),
               let creator = reference.catalog?.creator, !creator.id.isEmpty,
               !DisplayText.clean(creator.name).isEmpty else { return nil }
         return CatalogCreator(id: creator.id, name: DisplayText.creator(creator.name))
@@ -4512,7 +4514,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             let members = Set(current.wallpapers.map(\.identityKey))
             let exemplars = references.filter { members.contains($0.identityKey) }
             let scan = Task.detached(priority: .userInitiated) {
-                try SimilarWorks.collectionSuggestions(for: exemplars, excluding: members)
+                let museum = try SimilarWorks.collectionSuggestions(for: exemplars, excluding: members)
+                let contemporaryExemplars = exemplars.filter(SimilarWorks.supportsContemporary)
+                let contemporary = try SimilarWorks.contemporaryCollectionSuggestions(for: contemporaryExemplars, excluding: members)
+                return museum + contemporary.map { SimilarWorks.CollectionSuggestion(reference: $0.reference, reason: $0.reason) }
             }
             return try await withTaskCancellationHandler {
                 try await scan.value
@@ -4543,7 +4548,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     @objc func showSimilarWorks(_ sender: Any?) {
-        guard let window, window.attachedSheet == nil, let seed = selectedReference, SimilarWorks.supports(seed) else { return }
+        guard let window, window.attachedSheet == nil, let seed = selectedReference, SimilarWorks.supportsExploration(seed) else { return }
         exploreCollectionPopover?.performClose(nil)
         if similarWorksPopover.isShown { similarWorksPopover.performClose(sender); return }
         presentSimilarWorks(for: seed, in: window)
@@ -4554,6 +4559,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         sourceNavigatorPopover.performClose(nil)
         rotationPopover.performClose(nil)
         similarWorksController.begin(for: seed, returnToCollection: returnToCollection)
+        similarWorksController.framingDisplayPixelSize = selectedScreen.map { screen in
+            CGSize(width: screen.frame.width * screen.backingScaleFactor, height: screen.frame.height * screen.backingScaleFactor)
+        }
         similarWorksController.creatorForReference = { [weak self] reference in
             guard let self, creatorLevel == nil else { return nil }
             return Self.creatorPivot(for: reference)
@@ -4574,7 +4582,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             ? moreButton : window.contentView ?? moreButton
         similarWorksPopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
 
-        let scan = Task.detached(priority: .userInitiated) { try SimilarWorks.suggestions(for: seed) }
+        let scan = Task.detached(priority: .userInitiated) {
+            try SimilarWorks.suggestions(for: seed, lens: SimilarWorks.initialLens(for: seed))
+        }
         similarWorksTask = Task { [weak self] in
             let suggestions = await withTaskCancellationHandler {
                 (try? await scan.value) ?? []
@@ -4588,7 +4598,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     func addSimilarWork(_ reference: WallpaperReference, to id: UUID) -> SimilarWorkSaveResult {
-        guard canPersistChanges, SimilarWorks.supports(reference), CatalogLibrary.canUse(reference),
+        guard canPersistChanges, SimilarWorks.supportsExploration(reference), CatalogLibrary.canUse(reference),
               let collection = state.collections.first(where: { $0.id == id }) else { return .unavailable }
         guard !collection.wallpapers.contains(where: { $0.identityKey == reference.identityKey }) else { return .alreadyInCollection }
         return setMembership(reference, in: .collection(id), at: collection.wallpapers.count, member: true, addition: true)
@@ -4614,7 +4624,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             menu.addItem(.separator())
         }
         if let ref = selectedReference {
-            if SimilarWorks.supports(ref) { add("More Like This", #selector(showSimilarWorks(_:))) }
+            if SimilarWorks.supportsExploration(ref) { add("More Like This", #selector(showSimilarWorks(_:))) }
             if let creator = pivotCreator { add("More by \(creator.name)", #selector(showCreator(_:))) }
             if let account = pivotAccount { add("More from \(account.name)", #selector(showCreator(_:))) }
             if creatorLevel != nil { add("Back to Gallery", #selector(closeCreator(_:))) }
@@ -4754,7 +4764,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             else { menuItem.title = "More by Creator" }
             return pivotCreator != nil || pivotAccount != nil
         case #selector(showSimilarWorks(_:)):
-            return selectedReference.map(SimilarWorks.supports) == true && window?.attachedSheet == nil
+            return selectedReference.map(SimilarWorks.supportsExploration) == true && window?.attachedSheet == nil
         case #selector(showExploreCollection(_:)):
             return collectionToExplore(menuItem) != nil && window?.attachedSheet == nil
         case #selector(closeCreator(_:)): return creatorLevel != nil

@@ -10,12 +10,14 @@ enum SimilarWorks {
         case technique
         case historical
         case visual
+        case publishedDetails
 
         var badgeTitle: String {
             switch self {
             case .technique: return "Technique"
             case .historical: return "Experimental · Historical"
             case .visual: return "Visual · Bounded"
+            case .publishedDetails: return "Published Details"
             }
         }
 
@@ -24,6 +26,7 @@ enum SimilarWorks {
             case .technique: return "Catalogue-wide technique match from published museum medium"
             case .historical: return "Experimental catalogue-wide historical match from published museum date"
             case .visual: return "Bounded visual match from current-session encountered thumbnails"
+            case .publishedDetails: return "Related by published artwork details"
             }
         }
     }
@@ -32,12 +35,14 @@ enum SimilarWorks {
         case sharedMedium
         case sameDecade
         case boundedVisual
+        case publishedDetails
 
         var kind: CandidateKind {
             switch self {
             case .sharedMedium: return .technique
             case .sameDecade: return .historical
             case .boundedVisual: return .visual
+            case .publishedDetails: return .publishedDetails
             }
         }
 
@@ -48,6 +53,7 @@ enum SimilarWorks {
             case .sharedMedium: return "Shared Medium"
             case .sameDecade: return "Same Decade"
             case .boundedVisual: return "Visual"
+            case .publishedDetails: return "Published Details"
             }
         }
 
@@ -57,6 +63,8 @@ enum SimilarWorks {
                 return "Catalogue-wide metadata · Exact printmaking terms in NGA & SAAM medium records."
             case .sameDecade:
                 return "Historical context · Experimental · Shared decades from NGA and Smithsonian catalogue records."
+            case .publishedDetails:
+                return "Published creators, characters and categories in reviewed contemporary artwork."
             case .boundedVisual:
                 return "Current-session thumbnails only · Coarse tone & framing across up to \(SimilarWorks.maximumVisualCandidates) encountered thumbnails; no extra downloads."
             }
@@ -67,6 +75,7 @@ enum SimilarWorks {
             case .sharedMedium: return "Looking for matching printmaking techniques…"
             case .sameDecade: return "Looking for works from the same decade…"
             case .boundedVisual: return "Comparing current-session thumbnails…"
+            case .publishedDetails: return "Looking for shared published details…"
             }
         }
 
@@ -74,6 +83,7 @@ enum SimilarWorks {
             switch self {
             case .sharedMedium: return "No matching printmaking technique was found in the two museum catalogues."
             case .sameDecade: return "No matching decade was found in the two museum catalogues."
+            case .publishedDetails: return "No matching details were found in the reviewed contemporary works."
             case .boundedVisual: return "No visual matches in this session’s encountered thumbnails yet. Browse works in NGA or SAAM first—this lens never downloads extra images."
             }
         }
@@ -409,24 +419,28 @@ enum SimilarWorks {
         let sharedDecades: [Decade]
         let sharedArtForm: ArtForm?
         let visualMatch: VisualMatch?
+        let contemporary: ContemporarySuggestion?
 
         init(reference: WallpaperReference, sharedTechniques: [Technique],
              sharedDecades: [Decade] = [], sharedArtForm: ArtForm? = nil,
-             visualMatch: VisualMatch? = nil) {
+             visualMatch: VisualMatch? = nil, contemporary: ContemporarySuggestion? = nil) {
             self.reference = reference
             self.sharedTechniques = sharedTechniques
             self.sharedDecades = sharedDecades
             self.sharedArtForm = sharedArtForm
             self.visualMatch = visualMatch
+            self.contemporary = contemporary
         }
 
         var candidateKind: CandidateKind {
+            if contemporary != nil { return .publishedDetails }
             if !sharedTechniques.isEmpty { return .technique }
             if visualMatch != nil { return .visual }
             return .historical
         }
 
         var reason: String {
+            if let contemporary { return contemporary.reason }
             if !sharedTechniques.isEmpty {
                 return "Shared medium · " + sharedTechniques.map(\.rawValue).joined(separator: ", ")
             }
@@ -458,6 +472,14 @@ enum SimilarWorks {
 
     static func supports(_ reference: WallpaperReference) -> Bool {
         reference.provider == .nga || reference.provider == .saam
+    }
+
+    static func supportsExploration(_ reference: WallpaperReference) -> Bool {
+        supports(reference) || supportsContemporary(reference)
+    }
+
+    static func initialLens(for reference: WallpaperReference) -> Lens {
+        supportsContemporary(reference) ? .publishedDetails : .sharedMedium
     }
 
     private static func seedRecord(for seed: WallpaperReference) -> SeedRecord? {
@@ -506,6 +528,11 @@ enum SimilarWorks {
     static func suggestions(for seed: WallpaperReference, lens: Lens,
                             excluding: Set<String> = [],
                             visualImage: ((WallpaperReference) -> NSImage?)? = nil) throws -> [Suggestion] {
+        if lens == .publishedDetails {
+            return try contemporarySuggestions(for: [seed], excluding: excluding).map {
+                Suggestion(reference: $0.reference, sharedTechniques: [], contemporary: $0)
+            }
+        }
         guard supports(seed) else { return [] }
         try Task.checkCancellation()
         guard let seedRecord = seedRecord(for: seed), !seedRecord.makers.isEmpty else { return [] }
@@ -514,6 +541,7 @@ enum SimilarWorks {
         let seedDecades: [Decade]
         let seedVisual: VisualSignature?
         switch lens {
+        case .publishedDetails: return []
         case .sharedMedium:
             seedTechniques = Technique.inMedium(seedRecord.medium)
             guard !seedTechniques.isEmpty else { return [] }
@@ -542,6 +570,7 @@ enum SimilarWorks {
             let names: Set<String>
             var visualDistance = 0.0
             switch lens {
+            case .publishedDetails: return
             case .sharedMedium:
                 let shared = Technique.inMedium(medium, lookingFor: seedTechniques)
                 guard !shared.isEmpty else { return }
@@ -613,6 +642,7 @@ enum SimilarWorks {
                 let a = first.suggestion, b = second.suggestion
                 if a.reference.isBrowseOnly != b.reference.isBrowseOnly { return !a.reference.isBrowseOnly }
                 switch lens {
+                case .publishedDetails: break
                 case .sharedMedium:
                     if a.sharedTechniques.count != b.sharedTechniques.count { return a.sharedTechniques.count > b.sharedTechniques.count }
                 case .sameDecade:
@@ -706,7 +736,7 @@ final class SimilarWorksViewController: NSViewController {
     private let returnToStartButton = NSButton(title: "Return to Start", target: nil, action: nil)
     private let trailLabel = NSTextField(labelWithString: "")
     private let subtitle = NSTextField(labelWithString: "")
-    private let lensControl = NSSegmentedControl(labels: SimilarWorks.Lens.allCases.map(\.title),
+    private let lensControl = NSSegmentedControl(labels: SimilarWorks.Lens.allCases.filter { $0 != .publishedDetails }.map(\.title),
                                                  trackingMode: .selectOne, target: nil, action: nil)
     private let methodBanner = NSView()
     private let method = NSTextField(wrappingLabelWithString: "")
@@ -744,6 +774,7 @@ final class SimilarWorksViewController: NSViewController {
     var canFollowFurther: Bool { currentDepth < SimilarWorks.maximumFollowSteps }
     var canGoBack: Bool { trail.count > 1 || returnToCollection != nil }
     private var returnToCollection: (() -> Void)?
+    var framingDisplayPixelSize: CGSize?
     var creatorForReference: ((WallpaperReference) -> CatalogCreator?)?
     var openCreator: ((WallpaperReference, CatalogCreator) -> Void)?
     private var priorTrailIdentities: Set<String> { Set(trail.dropLast().map(\.seed.identityKey)) }
@@ -808,7 +839,7 @@ final class SimilarWorksViewController: NSViewController {
 
         lensControl.controlSize = .small
         lensControl.segmentDistribution = .fillEqually
-        lensControl.selectedSegment = selectedLens.rawValue
+        lensControl.selectedSegment = selectedLens == .publishedDetails ? -1 : selectedLens.rawValue
         lensControl.target = self
         lensControl.action = #selector(changeLens(_:))
         lensControl.setAccessibilityLabel("Discovery lens")
@@ -889,14 +920,14 @@ final class SimilarWorksViewController: NSViewController {
         super.viewDidAppear()
         rebuildKeyViewLoop()
         if let window = view.window {
-            if window.initialFirstResponder == nil {
+            if window.initialFirstResponder == nil, !lensControl.isHidden {
                 window.initialFirstResponder = lensControl
             }
-            if let target = pendingFocusTarget {
+            if let target = pendingFocusTarget, !lensControl.isHidden || canGoBack || !rowFocusableControls.isEmpty {
                 applyFocus(for: target)
                 pendingFocusTarget = nil
             } else if !isFirstResponderInsideView(in: window) {
-                window.makeFirstResponder(lensControl)
+                applyFocus(for: .initial)
             }
         }
     }
@@ -931,8 +962,9 @@ final class SimilarWorksViewController: NSViewController {
         self.returnToCollection = returnToCollection
         lensTask?.cancel()
         lensTask = nil
-        selectedLens = .sharedMedium
-        trail = [TrailStop(seed: seed, lens: .sharedMedium, arrivedVia: nil)]
+        selectedLens = SimilarWorks.initialLens(for: seed)
+        lensControl.isHidden = selectedLens == .publishedDetails
+        trail = [TrailStop(seed: seed, lens: selectedLens, arrivedVia: nil)]
         currentCollections = []
         currentThumbnails = nil
         cachedSuggestions = [:]
@@ -944,7 +976,7 @@ final class SimilarWorksViewController: NSViewController {
         pendingFocusTarget = .initial
         updateHeaderForCurrentStop()
         updateMethodLabel(for: selectedLens)
-        lensControl.selectedSegment = selectedLens.rawValue
+        lensControl.selectedSegment = selectedLens == .publishedDetails ? -1 : selectedLens.rawValue
         clearRows()
         updateStatus(selectedLens.loadingMessage)
     }
@@ -954,7 +986,7 @@ final class SimilarWorksViewController: NSViewController {
         currentThumbnails = thumbnails
         didReceiveInitialShow = true
         if let rootSeed = trail.first?.seed {
-            let rootKey = CacheKey(seedIdentity: rootSeed.identityKey, lens: .sharedMedium, excluded: [])
+            let rootKey = CacheKey(seedIdentity: rootSeed.identityKey, lens: SimilarWorks.initialLens(for: rootSeed), excluded: [])
             cachedSuggestions[rootKey] = suggestions
         }
 
@@ -1002,7 +1034,7 @@ final class SimilarWorksViewController: NSViewController {
     func follow(_ suggestion: SimilarWorks.Suggestion) {
         _ = view
         let nextSeed = suggestion.reference
-        guard canFollowFurther, SimilarWorks.supports(nextSeed),
+        guard canFollowFurther, SimilarWorks.supportsExploration(nextSeed),
               !allTrailIdentities.contains(nextSeed.identityKey) else { return }
         lensTask?.cancel()
         lensTask = nil
@@ -1019,10 +1051,10 @@ final class SimilarWorksViewController: NSViewController {
         updateHeaderForCurrentStop()
         updateDecadeToolTip(for: nextSeed)
         updateMethodLabel(for: selectedLens)
-        lensControl.selectedSegment = selectedLens.rawValue
+        lensControl.selectedSegment = selectedLens == .publishedDetails ? -1 : selectedLens.rawValue
         clearRows()
         if let window = view.window {
-            window.makeFirstResponder(canGoBack ? backButton : lensControl)
+            window.makeFirstResponder(canGoBack ? backButton : (lensControl.isHidden ? nil : lensControl))
         }
         let key = CacheKey(seedIdentity: nextSeed.identityKey, lens: selectedLens, excluded: priorTrailIdentities)
         if didReceiveInitialShow, let cached = cachedSuggestions[key], !(selectedLens == .boundedVisual && cached.isEmpty) {
@@ -1063,10 +1095,10 @@ final class SimilarWorksViewController: NSViewController {
         updateHeaderForCurrentStop()
         updateDecadeToolTip(for: stop.seed)
         updateMethodLabel(for: selectedLens)
-        lensControl.selectedSegment = selectedLens.rawValue
+        lensControl.selectedSegment = selectedLens == .publishedDetails ? -1 : selectedLens.rawValue
         clearRows()
         if let window = view.window {
-            window.makeFirstResponder(canGoBack ? backButton : lensControl)
+            window.makeFirstResponder(canGoBack ? backButton : (lensControl.isHidden ? nil : lensControl))
         }
         let key = CacheKey(seedIdentity: stop.seed.identityKey, lens: selectedLens, excluded: priorTrailIdentities)
         if didReceiveInitialShow, let cached = cachedSuggestions[key], !(selectedLens == .boundedVisual && cached.isEmpty) {
@@ -1094,7 +1126,7 @@ final class SimilarWorksViewController: NSViewController {
     private func updateMethodLabel(for lens: SimilarWorks.Lens) {
         method.stringValue = lens.methodDescription
         switch lens {
-        case .sharedMedium:
+        case .sharedMedium, .publishedDetails:
             method.textColor = Theme.inkSecondary
         case .sameDecade:
             method.textColor = Theme.accentText
@@ -1103,7 +1135,7 @@ final class SimilarWorksViewController: NSViewController {
         }
         view.effectiveAppearance.performAsCurrentDrawingAppearance {
             switch lens {
-            case .sharedMedium:
+            case .sharedMedium, .publishedDetails:
                 methodBanner.layer?.backgroundColor = Theme.inkPrimary.withAlphaComponent(0.035).cgColor
                 methodBanner.layer?.borderColor = Theme.hairlineColor.cgColor
             case .sameDecade:
@@ -1117,6 +1149,7 @@ final class SimilarWorksViewController: NSViewController {
     }
 
     private func updateDecadeToolTip(for seed: WallpaperReference) {
+        guard selectedLens != .publishedDetails else { return }
         let seedDecades = SimilarWorks.decades(for: seed)
         let decadeTip = seedDecades.isEmpty
             ? "Catalogue-wide historical metadata (Experimental): works by other artists from the same published decade"
@@ -1323,7 +1356,7 @@ final class SimilarWorksViewController: NSViewController {
             actions.spacing = 5
 
             var rowFollowButton: NSButton?
-            if canFollowFurther, SimilarWorks.supports(ref), !visited.contains(ref.identityKey) {
+            if canFollowFurther, SimilarWorks.supportsExploration(ref), !visited.contains(ref.identityKey) {
                 let followButton = SimilarWorkFollowButton(title: "Follow", target: self, action: #selector(followButtonClicked(_:)))
                 followButton.setAccessibilityRole(.button)
                 followButton.bezelStyle = .inline
@@ -1409,7 +1442,14 @@ final class SimilarWorksViewController: NSViewController {
                 actions.addArrangedSubview(add)
                 rowFocusableControls.append(add)
             }
-            let text = NSStackView(views: [title, credit, evidenceRow, actions])
+            var details: [NSView] = [title, credit, evidenceRow]
+            if let size = framingDisplayPixelSize, let framing = suggestion.contemporary?.framing(for: size) {
+                let cue = NSTextField(wrappingLabelWithString: "Display framing · \(framing.fitSummary) · \(framing.fillSummary)")
+                cue.font = .systemFont(ofSize: 10.5)
+                cue.textColor = Theme.inkSecondary
+                details.append(cue)
+            }
+            let text = NSStackView(views: details + [actions])
             text.orientation = .vertical
             text.alignment = .leading
             text.spacing = 2
@@ -1428,7 +1468,7 @@ final class SimilarWorksViewController: NSViewController {
             }
             rows.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
-            for subview in [title, credit, evidenceRow] {
+            for subview in details {
                 subview.widthAnchor.constraint(lessThanOrEqualTo: text.widthAnchor).isActive = true
             }
         }
@@ -1451,7 +1491,7 @@ final class SimilarWorksViewController: NSViewController {
             if backButton.isEnabled, !backButton.isHidden { controls.append(backButton) }
             if returnToStartButton.isEnabled, !returnToStartButton.isHidden { controls.append(returnToStartButton) }
         }
-        controls.append(lensControl)
+        if !lensControl.isHidden { controls.append(lensControl) }
         controls.append(contentsOf: rowFocusableControls.filter { !$0.isHidden })
         guard !controls.isEmpty else { return }
         for index in controls.indices {
@@ -1461,18 +1501,18 @@ final class SimilarWorksViewController: NSViewController {
 
     private func applyFocus(for target: FocusTarget) {
         guard let window = view.window else { return }
-        let fallback: NSView = canGoBack ? backButton : lensControl
-        let destination: NSView
+        let fallback: NSView? = canGoBack ? backButton : (lensControl.isHidden ? nil : lensControl)
+        let destination: NSView?
         switch target {
         case .initial:
-            destination = lensControl
+            destination = lensControl.isHidden ? pendingFirstActionControl ?? fallback : lensControl
         case .followedStop:
             destination = pendingFirstFollowControl ?? pendingFirstActionControl ?? fallback
         case .restoredStop:
             destination = pendingRestoredFocusControl ?? pendingFirstFollowControl ?? pendingFirstActionControl ?? fallback
         }
         window.makeFirstResponder(destination)
-        if destination.isDescendant(of: rows) {
+        if let destination, destination.isDescendant(of: rows) {
             destination.scrollToVisible(destination.bounds.insetBy(dx: -8, dy: -12))
         }
     }
@@ -1520,6 +1560,12 @@ final class SimilarWorksViewController: NSViewController {
             textColor = Theme.accentText
             fillColor = Theme.accentText.withAlphaComponent(0.10)
             borderColor = Theme.accentText.withAlphaComponent(0.32)
+            pillFont = .systemFont(ofSize: 9.5, weight: .semibold)
+        case .publishedDetails:
+            pillTitle = "Published Details"
+            textColor = Theme.inkPrimary
+            fillColor = Theme.inkPrimary.withAlphaComponent(0.06)
+            borderColor = Theme.hairlineColor
             pillFont = .systemFont(ofSize: 9.5, weight: .semibold)
         case .visual:
             pillTitle = "Session Thumbnails"
@@ -1570,6 +1616,9 @@ final class SimilarWorksViewController: NSViewController {
     }
 
     private func conciseEvidenceDetail(for suggestion: SimilarWorks.Suggestion) -> String {
+        if let contemporary = suggestion.contemporary {
+            return contemporary.reason.replacingOccurrences(of: "\n", with: " · ")
+        }
         if !suggestion.sharedTechniques.isEmpty {
             return suggestion.sharedTechniques.map(\.rawValue).joined(separator: ", ")
         }
@@ -1815,7 +1864,7 @@ final class ExploreCollectionViewController: NSViewController {
         existingIdentities = Set(collection.wallpapers.map(\.identityKey))
         selectedExemplars = []; savedIdentities = []; unavailableIdentities = []; renderedSuggestions = []
         var seen: Set<String> = []
-        eligibleExemplars = collection.wallpapers.filter { SimilarWorks.supports($0) && seen.insert($0.identityKey).inserted }
+        eligibleExemplars = collection.wallpapers.filter { SimilarWorks.supportsExploration($0) && seen.insert($0.identityKey).inserted }
         shownExemplarCount = 0
         let count = collection.wallpapers.count
         subtitle.stringValue = "“\(collection.name)” · \(count == 1 ? "1 work" : "\(count) works")"
@@ -1841,13 +1890,13 @@ final class ExploreCollectionViewController: NSViewController {
     private func showExemplarPicker() {
         cancelInFlightQuery()
         mode = .pickExemplars; renderedSuggestions = []; backButton.isHidden = true; setFooterVisible(true)
-        methodLabel.stringValue = "Pick 2–4 works to explore NGA and Smithsonian American Art catalogue metadata."
+        methodLabel.stringValue = "Pick 2–4 works. Choose at least two museum works or two works from reviewed contemporary sources."
         clearRows()
 
         guard currentCollection != nil else { updateStatus("No collection selected."); updateExemplarControls(); return }
         appendExemplarRows(upTo: max(Self.exemplarPageSize, shownExemplarCount))
         let canPick = eligibleExemplars.count >= Self.exemplarRange.lowerBound
-        updateStatus(canPick ? "" : "Add at least two works from NGA or Smithsonian American Art to explore this collection.")
+        updateStatus(canPick ? "" : "Add two supported works from museums or reviewed contemporary sources to explore this collection.")
         updateExemplarControls(); rebuildKeyViewLoop(); focusFirstControl()
     }
 
@@ -1933,11 +1982,23 @@ final class ExploreCollectionViewController: NSViewController {
         guard let collection = currentCollection else { return }
         let exemplars = collection.wallpapers.filter { selectedExemplars.contains($0.identityKey) }
         guard Self.exemplarRange.contains(exemplars.count) else { return }
+        let museumCount = exemplars.filter(SimilarWorks.supports).count
+        let contemporaryCount = exemplars.filter(SimilarWorks.supportsContemporary).count
+        guard museumCount >= 2 || contemporaryCount >= 2 else {
+            updateStatus("Choose two museum works or two reviewed contemporary works.")
+            return
+        }
         cancelInFlightQuery()
         guard let loader = loadSuggestions else { updateStatus("Collection exploration is unavailable right now."); return }
 
         mode = .loading; backButton.isHidden = false; setFooterVisible(false); clearRows()
-        methodLabel.stringValue = "NGA and Smithsonian American Art catalogue metadata · \(exemplars.count) selected works"
+        if museumCount >= 2, contemporaryCount >= 2 {
+            methodLabel.stringValue = "Museum catalogue metadata and published contemporary artwork details"
+        } else if contemporaryCount >= 2 {
+            methodLabel.stringValue = "Published contemporary artwork details · \(contemporaryCount) selected works"
+        } else {
+            methodLabel.stringValue = "NGA and Smithsonian American Art catalogue metadata · \(museumCount) selected works"
+        }
         updateStatus("Looking for related works from \(exemplars.count) exemplars…")
         rebuildKeyViewLoop()
         focusFirstControl()
@@ -1965,7 +2026,7 @@ final class ExploreCollectionViewController: NSViewController {
         renderedSuggestions = suggestions
 
         if suggestions.isEmpty {
-            updateStatus("No matching works found in bundled NGA & SAAM catalogues for these \(exemplarCount) exemplars. Try different exemplars.")
+            updateStatus("No matching works found for these \(exemplarCount) exemplars in the supported catalogues. Try different exemplars.")
             rebuildKeyViewLoop(); focusFirstControl(); announce(status.stringValue); return
         }
 
@@ -1989,7 +2050,7 @@ final class ExploreCollectionViewController: NSViewController {
                 add.representedReference = ref; configureAddButton(add, for: ref, collectionName: collection.name)
                 actions.addArrangedSubview(add); addButtons[ref.identityKey] = add; rowFocusableControls.append(add)
             }
-            if openSimilarWorks != nil, SimilarWorks.supports(ref) {
+            if openSimilarWorks != nil, SimilarWorks.supportsExploration(ref) {
                 let similar = ExploreWorkButton(title: "More Like This", target: self, action: #selector(openSimilarWorksClicked(_:)))
                 styleInlineButton(similar, action: #selector(openSimilarWorksClicked(_:)), axLabel: "More Like This for \(ref.displayTitle)")
                 similar.representedReference = ref

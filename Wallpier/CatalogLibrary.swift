@@ -194,7 +194,7 @@ final class CatalogLibrary {
             OpenGameArtCatalogAdapter(), RijksCatalogAdapter(), LOCCatalogAdapter(), EndlessSkyCatalogAdapter(),
             NGACatalogAdapter(), WeasylCatalogAdapter(), FlickrFeedAdapter(), TysonTanCatalogAdapter(),
             SAAMCatalogAdapter(), ArticCatalogAdapter(), BlenderArchiveCatalogAdapter(),
-            RevoyFramasoftCatalogAdapter(), ZeroADCatalogAdapter(), MorevnaCatalogAdapter()
+            RevoyFramasoftCatalogAdapter(), ZeroADCatalogAdapter(), MorevnaCatalogAdapter(), WesnothCatalogAdapter()
         ]
         return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
     }
@@ -268,7 +268,7 @@ final class CatalogLibrary {
               Self.canUse(current) else {
             throw RemoteProviderError.catalogOriginalIneligible
         }
-        let maximumBytes = provider == .morevna
+        let maximumBytes = provider == .morevna || provider == .wesnoth
             ? adapter.expectedByteCount(for: current.wallpaperID) ?? Self.maximumOriginalBytes
             : Self.maximumOriginalBytes
         let (file, response) = try await transport.download(from: current.originalURL, maximumBytes: maximumBytes,

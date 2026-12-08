@@ -12,7 +12,7 @@ enum SourceNavigation {
         Group(title: "Museums & Archives", providers: [.cma, .met, .wellcome, .rijksmuseum, .locFreeToUse, .nga, .saam, .artic]),
         Group(title: "Photography & Space", providers: [.openverse, .inaturalist, .nasa]),
         Group(title: "Artist Communities", providers: [.weasyl, .flickr, .tysonTan, .revoyFramasoft]),
-        Group(title: "Wallpapers & Digital", providers: [.wallhaven, .plasma, .pepper, .portfolios, .opengameart, .endlessSky, .blenderArchive, .zeroAD, .morevna])
+        Group(title: "Wallpapers & Digital", providers: [.wallhaven, .plasma, .pepper, .portfolios, .opengameart, .endlessSky, .blenderArchive, .zeroAD, .morevna, .wesnoth])
     ]
 
     /// Browser-only sites: opened in the user's browser, never fetched by Wallpier.
@@ -295,7 +295,7 @@ extension RemoteProviderID {
         case .cma, .locFreeToUse, .tysonTan, .portfolios, .opengameart, .blenderArchive:
             return .mixedImagesAndLinks
         case .wallhaven, .openverse, .met, .wellcome, .rijksmuseum, .nga, .saam,
-             .inaturalist, .nasa, .plasma, .pepper, .revoyFramasoft, .endlessSky, .zeroAD, .morevna:
+             .inaturalist, .nasa, .plasma, .pepper, .revoyFramasoft, .endlessSky, .zeroAD, .morevna, .wesnoth:
             return .nativeImages
         }
     }
@@ -313,7 +313,7 @@ extension RemoteProviderID {
         case .endlessSky: return "sparkles"
         case .pepper, .opengameart, .revoyFramasoft: return "paintbrush"
         case .blenderArchive, .morevna: return "film"
-        case .zeroAD: return "gamecontroller"
+        case .zeroAD, .wesnoth: return "gamecontroller"
         case .inaturalist: return "leaf"
         case .nasa: return "sparkles"
         case .portfolios: return "person.crop.square"

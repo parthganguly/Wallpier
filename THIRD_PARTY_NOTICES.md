@@ -24,6 +24,8 @@ Wallpier includes the metadata for 68 screenshots drawn from the official 0 A.D.
 
 Wallpier lists four backgrounds by Nikolai Mamashev and four illustrations by Anastasia Mayzhegisheva from the Morevna Project’s official gallery. Each work retains its artist, publisher, item page, and [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) credit. Wallpier fetches separate publisher renditions for browsing and the verified full-size published PNG or JPEG when requested. [Gallery and licence grant](https://morevnaproject.org/anime/gallery/) · [Backgrounds](https://morevnaproject.org/anime/gallery/backgrounds/) · [Artworks](https://morevnaproject.org/artwork-category/artworks/)
 
+Wallpier’s Battle for Wesnoth source lists three story landscapes published by the Wesnoth project: Castle Landscape by Kathrin Polikeit (Kitty), and Hills Landscape and Mountains Landscape by Emilien Rotival (LordBob). The original JPEGs come directly from the pinned pre-conversion revision. The publisher’s per-file EXIF update records GPL-2.0-or-later and the individual credits. Wallpier bundles no copies of these images. [Exact historical source](https://github.com/wesnoth/wesnoth/tree/d865cd6aba70022767c904b427e95e40f51883e1/data/core/images/story) · [Per-file credit history](https://github.com/wesnoth/wesnoth/commit/033012219e737f8c1bca288e16700a8795e67117) · [Wesnoth artwork copyright](https://wiki.wesnoth.org/Wesnoth:Copyrights) · [GPL v2 text](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)
+
 References to these providers identify their sources and imply no endorsement.
 
 ## Test fixtures
