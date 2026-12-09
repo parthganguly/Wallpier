@@ -96,6 +96,8 @@ def check_release_fault(receipt, root, executable_sha, variant):
         raise ValueError("The observer did not report the packaged executable and expected fixture")
     if not attached(root, receipt, "windowImage", "windowSHA256"):
         raise ValueError("Missing screenshot from the packaged application")
+    if not attached(root, receipt, "cardImage", "cardSHA256"):
+        raise ValueError("Missing screenshot of the measured fixture card")
     cards = receipt.get("cards") or []
     if len(cards) != 1 or cards[0].get("title") != "Wallpier Gallery Control":
         raise ValueError("Invalid fixture or an unobserved gallery; cannot evaluate the injected fault")

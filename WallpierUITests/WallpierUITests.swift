@@ -70,45 +70,41 @@ final class WallpierUITests: XCTestCase {
         let window = app.windows.firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 15))
         let query = window.descendants(matching: .any).matching(identifier: "wallpier-artwork-card")
-        let card = query.firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 15))
-        XCTAssertEqual(query.count, 1)
+        // AppKit can expose the same collection item through both a group and its collection wrapper.
+        let card = query.matching(NSPredicate(format: "label == %@", "Wallpier Gallery Control")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 15), "Visible card labels: \(query.allElementsBoundByAccessibilityElement.map(\.label))")
         XCTAssertTrue(card.frame.intersects(window.frame))
         // XCTest does not expose the custom AX group value on every runner. The generated image's
         // RGB gradient is measured directly in the observed card, independent of thumbnail metadata.
         let deadline = Date().addingTimeInterval(9)
-        var image = Data()
+        var cardImage = Data()
         var paintedSamples = 0
         repeat {
-            image = window.screenshot().pngRepresentation
-            paintedSamples = try galleryFixtureSamples(in: image, card: card.frame, window: window.frame)
+            cardImage = card.screenshot().pngRepresentation
+            paintedSamples = try galleryFixtureSamples(in: cardImage)
             if paintedSamples < 30 { RunLoop.current.run(until: Date().addingTimeInterval(0.35)) }
         } while paintedSamples < 30 && Date() < deadline
+        let image = window.screenshot().pngRepresentation
         let imageName = "window.png"
+        let cardImageName = "card.png"
         try image.write(to: root.appendingPathComponent(imageName), options: .withoutOverwriting)
+        try cardImage.write(to: root.appendingPathComponent(cardImageName), options: .withoutOverwriting)
         let receipt: [String: Any] = [
             "fixture": "local-release-gallery", "executableSHA256": expectedSHA,
             "windowImage": imageName, "windowSHA256": sha256(image),
+            "cardImage": cardImageName, "cardSHA256": sha256(cardImage),
             "cards": [["title": card.label, "paintedSamples": paintedSamples]]
         ]
         try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
             .write(to: root.appendingPathComponent("gallery.json"), options: .withoutOverwriting)
     }
 
-    private func galleryFixtureSamples(in data: Data, card: CGRect, window: CGRect) throws -> Int {
+    private func galleryFixtureSamples(in data: Data) throws -> Int {
         let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
-        let region = card.intersection(window)
-        let sx = CGFloat(bitmap.pixelsWide) / window.width
-        let sy = CGFloat(bitmap.pixelsHigh) / window.height
-        let x0 = max(0, Int((region.minX - window.minX) * sx))
-        let y0 = max(0, Int((region.minY - window.minY) * sy))
-        let x1 = min(bitmap.pixelsWide, Int((region.maxX - window.minX) * sx))
-        let y1 = min(bitmap.pixelsHigh, Int((region.maxY - window.minY) * sy))
-        XCTAssertTrue(x1 - x0 >= 32 && y1 - y0 >= 32, "Fixture card has no measurable area")
-        guard x1 > x0, y1 > y0 else { return 0 }
+        XCTAssertTrue(bitmap.pixelsWide >= 32 && bitmap.pixelsHigh >= 32, "Fixture card has no measurable area")
         var samples = 0
-        for y in stride(from: y0, to: y1, by: 4) {
-            for x in stride(from: x0, to: x1, by: 4) {
+        for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+            for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
                 guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
                 if abs(pixel.redComponent * 255 - 60) <= 14, abs(pixel.blueComponent * 255 - 190) <= 14 {
                     samples += 1
