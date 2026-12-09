@@ -404,9 +404,9 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
            abs(Double(height) * Double(rendition.pin.width) / Double(width) - Double(rendition.pin.height)) > 1 {
             return (thumbnail, .croppedThumbnail)
         }
-        // 0 A.D.'s published 640×360 previews disagree with some originals' proportions, so they never claim the framing.
+        // The published 0 A.D. and Pepper&Carrot previews can differ from the original's proportions.
         if provider != .wallhaven {
-            let fidelity: PreviewFidelity = provider == .zeroAD ? .croppedThumbnail : .lowResolution
+            let fidelity: PreviewFidelity = provider == .zeroAD || provider == .pepper ? .croppedThumbnail : .lowResolution
             return galleryThumbnailURL(large: true).map { ($0, fidelity) }
         }
         guard width > 0, height > 0 else { return (previewURL, .croppedThumbnail) }

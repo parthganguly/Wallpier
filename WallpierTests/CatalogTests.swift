@@ -2248,6 +2248,8 @@ extension WallpierTests {
             if let previous = prefixes.last { XCTAssertTrue(prefix.starts(with: previous)) }
             XCTAssertNil(total)
             XCTAssertTrue(prefix.allSatisfy { $0.catalog?.credit == "David Revoy" && $0.license == "CC BY" })
+            XCTAssertTrue(prefix.allSatisfy { $0.remotePreview?.fidelity == .croppedThumbnail },
+                          "Publisher previews cannot proof the original's crop")
             prefixes.append(prefix)
         }
         XCTAssertEqual(try XCTUnwrap(prefixes.first).map(\.wallpaperID), Array(ids[1..<4]))
