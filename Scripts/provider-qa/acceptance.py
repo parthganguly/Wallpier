@@ -99,12 +99,13 @@ def check_release_fault(receipt, root, executable_sha, variant):
     cards = receipt.get("cards") or []
     if len(cards) != 1 or cards[0].get("title") != "Wallpier Gallery Control":
         raise ValueError("Invalid fixture or an unobserved gallery; cannot evaluate the injected fault")
-    rendered, text_cards, unavailable = card_counts(cards)
-    noticed = (rendered == 0 and text_cards == 0 and unavailable == 1
-               and cards[0].get("value") == "Artwork unavailable")
-    passed = rendered == 1 if variant == "control" else noticed
+    painted = cards[0].get("paintedSamples")
+    if not isinstance(painted, int) or painted < 0:
+        raise ValueError("Missing measured fixture pixels")
+    rendered = int(painted >= 30)
+    passed = rendered == 1 if variant == "control" else painted == 0
     return {"verdict": "pass" if passed else "fail", "variant": variant,
-            "rendered": rendered, "text": text_cards, "not_rendered": unavailable}
+            "rendered": rendered, "not_rendered": 1 - rendered, "paintedSamples": painted}
 
 
 def check_preview(receipt, root, revision, executable_sha, title):
