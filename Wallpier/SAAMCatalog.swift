@@ -78,6 +78,9 @@ enum SAAMCatalog {
         /// The published high-resolution JPEG's own pixel size — never the DAMS master's.
         var width: Int
         var height: Int
+        /// The museum's own published subject headings (`indexedStructured.topic`), verbatim and in source order,
+        /// e.g. `Rivers`, `Boats and boating`. Absent (nil) when the record publishes none, so older bundles decode.
+        var topics: [String]? = nil
 
         enum CodingKeys: String, CodingKey {
             case artworkID = "id"
@@ -92,6 +95,7 @@ enum SAAMCatalog {
             case medium
             case width = "w"
             case height = "h"
+            case topics = "t"
         }
 
         /// Every published string the search covers: title, maker names, types, medium, dates.
@@ -103,6 +107,36 @@ enum SAAMCatalog {
 
         func matches(_ loweredToken: String) -> Bool {
             searchTerms.contains { term in !term.isEmpty && term.localizedCaseInsensitiveContains(loweredToken) }
+        }
+
+        /// The weakest match across all query words. Whole direct words rank before subjects and fragments.
+        func rank(_ tokens: [SearchWord]) -> Int? {
+            let fields = searchTerms
+            var worst = 0
+            for token in tokens {
+                let direct = fields.contains { !$0.isEmpty && $0.localizedCaseInsensitiveContains(token.raw) }
+                if let word = token.folded {
+                    if direct, fields.contains(where: { SAAMCatalog.hasWord(word, in: $0) }) { continue }
+                    // Short connective words must match a direct field.
+                    if word.count >= 3, (topics ?? []).contains(where: { SAAMCatalog.hasWord(word, in: $0) }) {
+                        worst = max(worst, 1)
+                        continue
+                    }
+                }
+                guard direct else { return nil }
+                worst = 2
+            }
+            return worst
+        }
+    }
+
+    struct SearchWord {
+        let raw: String
+        let folded: String?
+
+        init(_ raw: String) {
+            self.raw = raw
+            folded = SAAMCatalog.queryWord(raw)
         }
     }
 
@@ -156,6 +190,26 @@ enum SAAMCatalog {
         }
     }
 
+    // MARK: - Whole-word matching
+
+    private static let foldOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+
+    private static func words(_ text: String) -> [String] {
+        text.folding(options: foldOptions, locale: nil).split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+
+    /// A typed word reduced to one folded word, or nil when it is empty or holds several (`o'keeffe`, `1967.56.27`).
+    static func queryWord(_ token: String) -> String? {
+        let parts = words(token)
+        return parts.count == 1 ? parts[0] : nil
+    }
+
+    /// True when `text` has a whole word equal to `word` or to its plain plural (`flower` → `Flowers`, `bush` → `Bushes`).
+    static func hasWord(_ word: String, in text: String) -> Bool {
+        guard text.range(of: word, options: foldOptions) != nil else { return false }
+        return words(text).contains { $0 == word || $0 == word + "s" || $0 == word + "es" }
+    }
+
     // MARK: - EDAN record mapping
 
     /// The pieces of an EDAN `edanmdm` record the mapping reads. Undeclared JSON keys are ignored; a declared
@@ -187,10 +241,12 @@ enum SAAMCatalog {
         struct Indexed: Decodable {
             var date: [String]?
             var objectType: [String]?
+            var topic: [String]?
 
             enum CodingKeys: String, CodingKey {
                 case date
                 case objectType = "object_type"
+                case topic
             }
         }
 
@@ -314,10 +370,13 @@ enum SAAMCatalog {
         let indexedTypes = (content.indexedStructured?.objectType ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let types = uniqued(freeTypes + indexedTypes)
+        let topics = uniqued((content.indexedStructured?.topic ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
 
         let entry = Entry(artworkID: artworkID, recordID: recordID, idsID: image.idsID, title: title,
                           makers: makers, credit: credit, date: date, decades: decades, types: types,
-                          medium: medium, width: image.width, height: image.height)
+                          medium: medium, width: image.width, height: image.height,
+                          topics: topics.isEmpty ? nil : topics)
         return (entry, published.count > 1 ? "kept the first of \(published.count) published images" : nil)
     }
 
