@@ -2773,15 +2773,16 @@ private final class ActiveApp {
             key.setIntegerValueField(.eventSourceUserData, value: batchID)
             NSApp.postEvent(NSEvent(cgEvent: key)!, atStart: false)
         }
-        // A slow event ahead of these keys can consume the normal settle interval. Wait for the
-        // actual key events to pass through NSApp before evaluating the command's result.
+        // AppKit can consume key-up while tracking a control. Require delivery of each key-down,
+        // then drain the queue before evaluating the command's result.
+        let expected = keys.filter { $0.type == .keyDown }.count
         var dispatched = 0
         pump(2, afterDispatch: { event in
-            if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == batchID {
+            if event.type == .keyDown, event.cgEvent?.getIntegerValueField(.eventSourceUserData) == batchID {
                 dispatched += 1
             }
-        }) { dispatched == keys.count }
-        XCTAssertEqual(dispatched, keys.count, "ENVIRONMENT: synthetic keyboard events were not dispatched (\(environment))",
+        }) { dispatched == expected }
+        XCTAssertEqual(dispatched, expected, "ENVIRONMENT: synthetic key-down events were not dispatched (\(environment))",
                        file: file, line: line)
         pump()
     }

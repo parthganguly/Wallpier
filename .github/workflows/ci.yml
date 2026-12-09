@@ -65,6 +65,8 @@ jobs:
             -parallel-testing-enabled NO -enableCodeCoverage NO \
             -only-testing:WallpierTests/WallpierTests/testReturnSearchesOnlyWithSearchFocusAndNeverAppliesWallpaper \
             -only-testing:WallpierTests/WallpierTests/testActivatedReturnSpaceArrowsAndEscapeKeepTheirMeanings \
+            -only-testing:WallpierTests/WallpierTests/testApplyBarKeepsSetDisplayAndScalingVisibleEverywhere \
+            -only-testing:WallpierTests/WallpierTests/testPreviewButtonsAndKeysShareOneNavigationPathInCompleteSources \
             CODE_SIGNING_ALLOWED=NO test-without-building
 
   release-audit:
