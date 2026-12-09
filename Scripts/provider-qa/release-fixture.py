@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import plistlib
 import pwd
 import struct
 import subprocess
@@ -62,10 +63,36 @@ def inject_thumbnail_fault():
     source.write_text(text.replace(local, local.replace("[weak item] image in", "[weak item] _ in").replace("setThumbnail(image)", "setThumbnail(nil)")))
 
 
+def bind_test_run(path):
+    root = Path(os.environ["RUNNER_TEMP"]) / "wallpier-release-fixture"
+    if not (root / "isolated-run.json").is_file():
+        raise SystemExit("An isolated runner receipt is required")
+    with path.open("rb") as stream:
+        run = plistlib.load(stream)
+    if "TestConfigurations" in run:
+        targets = [target for config in run["TestConfigurations"] for target in config["TestTargets"]]
+    else:
+        targets = [run.get("WallpierUITests", {})]
+    if len(targets) != 1 or not targets[0].get("IsUITestBundle"):
+        raise SystemExit("The disposable test configuration must contain exactly one UI test target")
+    targets[0].setdefault("EnvironmentVariables", {}).update({
+        "WALLPIER_QA_GUEST_ROOT": str(root),
+        "WALLPIER_QA_EXECUTABLE_SHA": (root / "executable.sha256").read_text().strip(),
+    })
+    with path.open("wb") as stream:
+        plistlib.dump(run, stream)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "inject-thumbnail-fault"))
-    if parser.parse_args().action == "prepare":
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("prepare")
+    commands.add_parser("inject-thumbnail-fault")
+    commands.add_parser("bind-test-run").add_argument("configuration", type=Path)
+    arguments = parser.parse_args()
+    if arguments.action == "prepare":
         prepare()
-    else:
+    elif arguments.action == "inject-thumbnail-fault":
         inject_thumbnail_fault()
+    else:
+        bind_test_run(arguments.configuration)

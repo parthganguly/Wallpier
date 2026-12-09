@@ -43,10 +43,12 @@ final class WallpierUITests: XCTestCase {
 
     func testObservePackagedGalleryFaultFixture() throws {
         let environment = ProcessInfo.processInfo.environment
-        guard NSUserName() == "runner", NSHomeDirectory() == "/Users/runner",
-              let rootPath = environment["WALLPIER_QA_GUEST_ROOT"],
+        guard NSUserName() == "runner" else {
+            throw XCTSkip("The packaged Release fixture requires the disposable runner's account")
+        }
+        guard let rootPath = environment["WALLPIER_QA_GUEST_ROOT"],
               let expectedSHA = environment["WALLPIER_QA_EXECUTABLE_SHA"] else {
-            throw XCTSkip("The packaged Release fixture requires a fresh GitHub-hosted macOS runner")
+            throw XCTSkip("The UI test runner did not receive the isolated guest's fixture path and executable hash")
         }
         let root = URL(fileURLWithPath: rootPath, isDirectory: true).resolvingSymlinksInPath()
         let bundle = root.appendingPathComponent("release/Wallpier.app", isDirectory: true)

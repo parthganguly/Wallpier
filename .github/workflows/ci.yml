@@ -6,6 +6,11 @@ on:
   push:
     branches: [main, 'release/**']
   workflow_dispatch:
+    inputs:
+      fixture_only:
+        description: Run only the disposable Release gallery control and fault check
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -61,19 +66,25 @@ jobs:
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/wallpier-release-fixture"
-          export TEST_RUNNER_WALLPIER_QA_GUEST_ROOT="$root"
-          export TEST_RUNNER_WALLPIER_QA_EXECUTABLE_SHA="$(cat "$root/executable.sha256")"
+          output="$RUNNER_TEMP/wallpier-release-observer"
           xcodebuild -project Wallpier.xcodeproj -scheme WallpierReleaseQA \
             -configuration Debug -destination 'platform=macOS,arch=x86_64' \
-            -derivedDataPath "$RUNNER_TEMP/wallpier-release-observer" \
+            -derivedDataPath "$output" \
             -parallel-testing-enabled NO -enableCodeCoverage NO \
-            -only-testing:WallpierUITests/WallpierUITests/testObservePackagedGalleryFaultFixture test
+            CODE_SIGNING_ALLOWED=NO build-for-testing
+          configs=("$output/Build/Products/"*.xctestrun)
+          test "${#configs[@]}" -eq 1
+          python3 -I Scripts/provider-qa/release-fixture.py bind-test-run "${configs[0]}"
+          xcodebuild -xctestrun "${configs[0]}" -destination 'platform=macOS,arch=x86_64' \
+            -parallel-testing-enabled NO \
+            -only-testing:WallpierUITests/WallpierUITests/testObservePackagedGalleryFaultFixture test-without-building
           test -s "$root/gallery.json"
           python3 -I Scripts/provider-qa/acceptance.py release-fault "$root/gallery.json" \
             "$(cat "$root/executable.sha256")" "$WALLPIER_QA_VARIANT"
 
   core:
     name: Core (${{ matrix.runner }})
+    if: github.event_name != 'workflow_dispatch' || !inputs.fixture_only
     strategy:
       fail-fast: false
       matrix:
@@ -115,6 +126,7 @@ jobs:
 
   release-audit:
     name: Release artifact audit
+    if: github.event_name != 'workflow_dispatch' || !inputs.fixture_only
     runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
