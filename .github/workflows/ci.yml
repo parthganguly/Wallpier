@@ -53,6 +53,19 @@ jobs:
             -resultBundlePath "$RUNNER_TEMP/core.xcresult" \
             -parallel-testing-enabled NO -enableCodeCoverage NO \
             "${tests[@]}" CODE_SIGNING_ALLOWED=NO test
+      - name: Wallpaper keyboard routing on a disposable runner
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project Wallpier.xcodeproj -scheme Wallpier \
+            -configuration Debug -destination "platform=macOS,arch=$(uname -m)" \
+            -derivedDataPath "$RUNNER_TEMP/wallpier-core" \
+            -resultBundlePath "$RUNNER_TEMP/wallpaper-keyboard.xcresult" \
+            -parallel-testing-enabled NO -enableCodeCoverage NO \
+            -only-testing:WallpierTests/WallpierTests/testReturnSearchesOnlyWithSearchFocusAndNeverAppliesWallpaper \
+            -only-testing:WallpierTests/WallpierTests/testActivatedReturnSpaceArrowsAndEscapeKeepTheirMeanings \
+            CODE_SIGNING_ALLOWED=NO test-without-building
 
   release-audit:
     name: Release artifact audit

@@ -19,6 +19,7 @@ class RemoteThumbnailProvider {
     private var tasks: [String: URLSessionDataTask] = [:]
     private var pinnedTasks: [String: Task<Void, Never>] = [:]
     private lazy var morevnaTransport = CatalogTransport(hosts: [MorevnaCatalogAdapter.host])
+    private lazy var plasmaTransport = CatalogTransport(hosts: [PlasmaCatalogAdapter.mediaHost])
     private lazy var wesnothTransport = CatalogTransport(hosts: [WesnothCatalogAdapter.host])
     private lazy var portfolioPreviewTransport = CatalogTransport(hosts: ["naikomy.art"])
     private lazy var towerPreviewTransport = CatalogTransport(hosts: ["files.silverwing.one"])
@@ -55,6 +56,9 @@ class RemoteThumbnailProvider {
         }
         if url.host?.lowercased() == MorevnaCatalogAdapter.host {
             return MorevnaCatalogAdapter.rendition(for: url) != nil
+        }
+        if PlasmaCatalogAdapter.ownsMediaPath(url) {
+            return PlasmaCatalogAdapter.reviewedPreview(for: url) != nil
         }
         if WesnothCatalogAdapter.ownsMediaPath(url) {
             return WesnothCatalogAdapter.reviewedWork(forMedia: url) != nil
@@ -179,6 +183,16 @@ class RemoteThumbnailProvider {
             lock.unlock()
             return
         }
+        if let rendition = PlasmaCatalogAdapter.reviewedPreview(for: url) {
+            let transport = plasmaTransport
+            pinnedTasks[key as String] = Task { [weak self] in
+                let result = try? await Self.loadPlasmaThumbnail(url: rendition.url, pin: rendition.pin,
+                                                                  size: maximumPixelSize, transport: transport)
+                self?.finish(key: key, urlKey: nil, generation: requestGeneration, result: result)
+            }
+            lock.unlock()
+            return
+        }
         if let work = WesnothCatalogAdapter.reviewedWork(forMedia: url) {
             let transport = wesnothTransport
             pinnedTasks[key as String] = Task { [weak self] in
@@ -260,6 +274,15 @@ class RemoteThumbnailProvider {
         try Task.checkCancellation()
         let data = try Data(contentsOf: file)
         return autoreleasepool { makeThumbnail(data: data, maximumPixelSize: size, catalog: true) }
+    }
+
+    static func loadPlasmaThumbnail(url: URL, pin: PlasmaCatalogAdapter.Rendition, size: Int,
+                                    transport: CatalogTransport) async throws -> (image: NSImage, cost: Int)? {
+        try await loadPinnedThumbnail(url: url, bytes: pin.bytes, mime: pin.mime, size: size, transport: transport) { file in
+            guard let dimensions = CatalogLibrary.originalSize(file),
+                  dimensions.width == pin.width, dimensions.height == pin.height else { return false }
+            return try WallpaperHistoryStore.sha256(of: file) == pin.sha256
+        }
     }
 
     /// Resumes queued CMA tasks, highest priority first, while a concurrency slot is free.

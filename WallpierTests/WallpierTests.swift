@@ -1691,7 +1691,7 @@ extension WallpierTests {
     /// window.sendEvent skips the menu bar; Return through the activated app and production menu bar is
     /// covered separately by testActivatedReturnSpaceArrowsAndEscapeKeepTheirMeanings.
     @MainActor
-    func testReturnSetsFromGalleryAndPreviewButSearchesFromSearchField() throws {
+    func testReturnSearchesOnlyWithSearchFocusAndNeverAppliesWallpaper() throws {
         let root = try historyTestFolder()
         defer { try? FileManager.default.removeItem(at: root) }
         let network = HangingNetwork()
@@ -1700,6 +1700,8 @@ extension WallpierTests {
         defer { window.close() }
         controller.showFavorites(nil)
         window.orderFront(nil)
+        XCTAssertNil(window.defaultButtonCell)
+        XCTAssertTrue(controller.setWallpaperButton.keyEquivalent.isEmpty)
         func press(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) {
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                                          windowNumber: window.windowNumber, context: nil, characters: characters,
@@ -1729,19 +1731,18 @@ extension WallpierTests {
             XCTAssertTrue(window.makeFirstResponder(responder))
             XCTAssertNil(controller.downloadTask)
             press("\r", code: 36)
-            XCTAssertNotNil(controller.downloadTask, "Return with \(responder) focused must invoke Set Wallpaper")
-            settle(controller.downloadTask)
+            XCTAssertNil(controller.downloadTask, "Return with \(responder) focused must leave wallpaper alone")
             press("\u{3}", code: 76)   // keypad Enter
-            XCTAssertNotNil(controller.downloadTask, "Enter with \(responder) focused must invoke Set Wallpaper")
-            settle(controller.downloadTask)
+            XCTAssertNil(controller.downloadTask, "Keypad Enter with \(responder) focused must leave wallpaper alone")
             press("\r", code: 36, modifiers: .option)
-            XCTAssertNil(controller.downloadTask, "Only an unmodified Return sets the wallpaper")
+            XCTAssertNil(controller.downloadTask)
         }
         controller.toggleViewer(nil)
 
         // While a Set is running the guarded action refuses a second one.
-        controller.setWallpaper(nil)
+        controller.setWallpaperButton.performClick(nil)
         let running = controller.downloadTask
+        XCTAssertNotNil(running, "Explicitly activating the button starts Set")
         let before = network.downloads
         let deadline = Date().addingTimeInterval(5)
         while network.downloads == before && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
@@ -1762,6 +1763,16 @@ extension WallpierTests {
         XCTAssertEqual(controller.state.wallhavenSearch.query, "forest")
         XCTAssertNotNil(controller.searchTask, "Return in the search field runs the search")
         XCTAssertEqual(controller.state.currentSource, .discover)
+
+        controller.showFavorites(nil)
+        XCTAssertTrue(window.makeFirstResponder(controller.searchField))
+        controller.searchField.currentEditor()?.string = "unsubmitted"
+        XCTAssertTrue(window.makeFirstResponder(controller.collectionView))
+        XCTAssertTrue(controller.setWallpaperButton.isEnabled)
+        press("\r", code: 36)
+        press("\u{3}", code: 76)
+        XCTAssertNil(controller.downloadTask, "A lost search editor must not give Return to Set")
+        XCTAssertEqual(network.downloads, downloads)
     }
 
     /// An uncached remote preview is drawn from a Wallhaven thumbnail and labelled as such;
@@ -3230,13 +3241,20 @@ extension WallpierTests {
         let c = app.controller
         c.showFavorites(nil)
         app.select(0)
+        let set = try XCTUnwrap(app.menuItem("Wallpaper", #selector(MainWindowController.setWallpaper(_:))))
+        XCTAssertTrue(set.keyEquivalent.isEmpty, "Set has no global key equivalent")
         app.press(49, expecting: " ")
         XCTAssertTrue(c.isViewerVisible, "Space previews")
         app.press(124)
         XCTAssertEqual(c.state.selectedRemoteIdentity, c.state.favorites[1].identityKey, "→ browses in the preview")
         XCTAssertEqual(c.previewTitleLabel.stringValue, c.state.favorites[1].wallpaperID)
         app.press(36, expecting: "\r")
-        XCTAssertNotNil(c.downloadTask, "Return sets from the preview")
+        XCTAssertNil(c.downloadTask, "Return leaves the wallpaper alone from the preview")
+        app.press(36, .maskCommand)
+        XCTAssertNil(c.downloadTask, "Command-Return is not a global wallpaper shortcut")
+        let menu = try XCTUnwrap(set.menu)
+        menu.performActionForItem(at: menu.index(of: set))
+        XCTAssertNotNil(c.downloadTask, "Explicit activation from the Wallpaper menu still applies")
         app.pump(3) { network.downloads == 1 }
         app.commandZ()
         XCTAssertEqual(network.downloads, 1)
@@ -3248,7 +3266,10 @@ extension WallpierTests {
         XCTAssertEqual(c.collectionView.selectionIndexPaths, [IndexPath(item: 1, section: 0)])
         XCTAssertTrue(c.window?.firstResponder === c.collectionView)
         app.press(36)
-        XCTAssertNotNil(c.downloadTask, "Return sets from the gallery")
+        XCTAssertNil(c.downloadTask, "Return leaves the wallpaper alone from the gallery")
+        app.focus(c.setWallpaperButton)
+        app.press(49, expecting: " ")
+        XCTAssertNotNil(c.downloadTask, "Space activates the focused Set Wallpaper button")
         c.downloadTask?.cancel()
         app.pump(3) { c.downloadTask == nil }
         app.focus(c.searchField)
@@ -9499,12 +9520,8 @@ extension WallpierTests {
     func testRestrictedWorksNeverReachThePanelOrNetwork() async throws {
         let wallhaven = remoteReference(id: "cccccc")
         XCTAssertNil(wallhaven.exportRestriction, "Wallhaven refreshes the live record when the control is used")
-        let plasmaURL = URL(string: "https://raw.githubusercontent.com/KDE/plasma-workspace-wallpapers/333c72796f9d9306f51bfb16088ad4e986e76e45/PastelHills/contents/images/3200x2000.jpg")!
-        let plasma = WallpaperReference(providerIdentifier: "plasma", wallpaperID: "PastelHills",
-                                        sourcePageURL: wallhaven.sourcePageURL, originalURL: plasmaURL,
-                                        previewURL: plasmaURL, thumbnailURL: plasmaURL, width: 3200, height: 2000,
-                                        uploader: nil, tags: [], cachedLocalPath: nil, license: "GPL",
-                                        licenseVersion: "3.0", catalog: CatalogRecord(credit: "Test"))
+        let plasmaPage = try await CatalogLibrary().search(.plasma, query: .init(query: "Pastel Hills"), page: 1)
+        let plasma = try XCTUnwrap(plasmaPage.wallpapers.first)
         var unconfirmed = openverseReference(63); unconfirmed.licenseURL = nil
         XCTAssertNil(plasma.useRestriction, "Set is unchanged")
         XCTAssertEqual(plasma.exportRestriction, .exportRightsUnverified)
@@ -9757,6 +9774,7 @@ extension WallpierTests {
         XCTAssertEqual(nasa("NASA/JSC · NASA Image and Video Library").exportCredit, "NASA/JSC")
         XCTAssertNil(nasa("Jane Doe · NASA Image and Video Library").exportCredit, "Only a trusted NASA credit is reused")
         XCTAssertNil(nasa(nil).exportCredit)
+        XCTAssertNil(nasa("NASA/JPL · NASA Image and Video Library").exportCredit, "NASA/JPL is trusted for the two reviewed works only")
     }
 }
 
