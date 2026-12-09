@@ -275,7 +275,7 @@ final class CatalogLibrary {
               Self.canUse(current) else {
             throw RemoteProviderError.catalogOriginalIneligible
         }
-        let maximumBytes = provider == .morevna || provider == .wesnoth || provider == .portfolios
+        let maximumBytes = provider == .morevna || provider == .wesnoth || provider == .portfolios || provider == .plasma
             ? adapter.expectedByteCount(for: current.wallpaperID) ?? Self.maximumOriginalBytes
             : Self.maximumOriginalBytes
         let (file, response) = try await transport.download(from: current.originalURL, maximumBytes: maximumBytes,
