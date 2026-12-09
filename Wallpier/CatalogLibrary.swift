@@ -2,6 +2,8 @@ import CryptoKit
 import Foundation
 import ImageIO
 
+typealias CatalogPageProgress = @MainActor ([WallpaperReference], Int?) -> Void
+
 struct CatalogCreator: Codable, Equatable, Hashable {
     let id: String
     let name: String
@@ -166,8 +168,11 @@ actor CatalogTransport {
                     || response.value(forHTTPHeaderField: "Retry-After") != nil)
             if response.statusCode == 429 || githubRateLimit {
                 let wait = max(1, ProviderThrottle.retryAfter(from: response) ?? 60)
-                retryAfter = Date().addingTimeInterval(wait)
-                throw RemoteProviderError.rateLimited(retryAfter: wait)
+                // Other in-flight responses from this provider may already have set a longer cooldown.
+                let now = Date()
+                let effectiveWait = max(wait, retryAfter?.timeIntervalSince(now) ?? 0)
+                retryAfter = now.addingTimeInterval(effectiveWait)
+                throw RemoteProviderError.rateLimited(retryAfter: effectiveWait)
             }
             guard (200...299).contains(response.statusCode) || (response.statusCode == 304 && etag != nil) else {
                 throw RemoteProviderError.httpStatus(response.statusCode)
@@ -182,14 +187,14 @@ actor CatalogTransport {
 
 /// Provider-specific search and validation, with one transport per source so throttling stays local to it.
 final class CatalogLibrary {
-    private static func makeAdapters() -> [RemoteProviderID: any CatalogAdapter] {
+    private static func makeAdapters(sharesPepperCache: Bool = true) -> [RemoteProviderID: any CatalogAdapter] {
         let sources: [any CatalogAdapter] = [
             MetCatalogAdapter(), WellcomeCatalogAdapter(), NASACatalogAdapter(),
-            PlasmaCatalogAdapter(), PepperCatalogAdapter(), INaturalistCatalogAdapter(), PortfolioCatalogAdapter(),
+            PlasmaCatalogAdapter(), PepperCatalogAdapter(sharesCache: sharesPepperCache), INaturalistCatalogAdapter(), PortfolioCatalogAdapter(),
             OpenGameArtCatalogAdapter(), RijksCatalogAdapter(), LOCCatalogAdapter(), EndlessSkyCatalogAdapter(),
             NGACatalogAdapter(), WeasylCatalogAdapter(), FlickrFeedAdapter(), TysonTanCatalogAdapter(),
             SAAMCatalogAdapter(), ArticCatalogAdapter(), BlenderArchiveCatalogAdapter(),
-            RevoyFramasoftCatalogAdapter(), ZeroADCatalogAdapter()
+            RevoyFramasoftCatalogAdapter(), ZeroADCatalogAdapter(), MorevnaCatalogAdapter(), WesnothCatalogAdapter()
         ]
         return Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
     }
@@ -198,22 +203,46 @@ final class CatalogLibrary {
     private static let adapters = makeAdapters()
 
     /// This library's own adapters, so a stateful source (Rijksmuseum's cursor chain) never leaks between libraries.
-    private let live = CatalogLibrary.makeAdapters()
+    private let live: [RemoteProviderID: any CatalogAdapter]
     private let transports: [RemoteProviderID: CatalogTransport]
     static let maximumOriginalBytes: Int64 = 40 * 1_024 * 1_024
     static let maximumImagePixels = 54_000_000
 
     init(client: NetworkClient? = nil) {
+        live = Self.makeAdapters(sharesPepperCache: client == nil)
         transports = Self.adapters.mapValues { CatalogTransport(hosts: $0.hosts, client: client) }
     }
 
     static func endpoint(for provider: RemoteProviderID) -> URL? { adapters[provider]?.endpoint }
 
-    func search(_ provider: RemoteProviderID, query: CatalogSearchOptions, page: Int) async throws -> RemoteSearchPage {
+    static func supportsOrderedProgress(_ provider: RemoteProviderID) -> Bool {
+        provider == .met || provider == .rijksmuseum || provider == .pepper
+    }
+
+    func search(_ provider: RemoteProviderID, query: CatalogSearchOptions, page: Int,
+                onOrderedProgress: CatalogPageProgress? = nil) async throws -> RemoteSearchPage {
         guard page >= 1, let adapter = live[provider], let transport = transports[provider] else {
             throw RemoteProviderError.unsupportedProvider
         }
+        if let onOrderedProgress {
+            if let met = adapter as? MetCatalogAdapter {
+                return try await met.search(query, page: page, transport: transport, onOrderedProgress: onOrderedProgress)
+            }
+            if let rijks = adapter as? RijksCatalogAdapter {
+                return try await rijks.search(query, page: page, transport: transport, progress: onOrderedProgress)
+            }
+            if let pepper = adapter as? PepperCatalogAdapter {
+                return try await pepper.search(query, page: page, transport: transport, progress: onOrderedProgress)
+            }
+        }
         return try await adapter.search(query, page: page, transport: transport)
+    }
+
+    /// Unified search may try a qualified title/maker and medium when the NGA literal misses.
+    /// The source's normal search field continues to use its original phrase matching.
+    func searchNGA(_ query: CatalogSearchOptions, page: Int, mediumFallback: NGACorpus.MediumQuery) async throws -> RemoteSearchPage {
+        guard page >= 1, let adapter = live[.nga] as? NGACatalogAdapter else { throw RemoteProviderError.unsupportedProvider }
+        return try await adapter.search(query, page: page, mediumFallback: mediumFallback)
     }
 
     func checkedReference(for reference: WallpaperReference) async throws -> WallpaperReference {
@@ -246,7 +275,10 @@ final class CatalogLibrary {
               Self.canUse(current) else {
             throw RemoteProviderError.catalogOriginalIneligible
         }
-        let (file, response) = try await transport.download(from: current.originalURL, maximumBytes: Self.maximumOriginalBytes,
+        let maximumBytes = provider == .morevna || provider == .wesnoth || provider == .portfolios
+            ? adapter.expectedByteCount(for: current.wallpaperID) ?? Self.maximumOriginalBytes
+            : Self.maximumOriginalBytes
+        let (file, response) = try await transport.download(from: current.originalURL, maximumBytes: maximumBytes,
                                                             accept: "image/jpeg, image/png", revalidate: false)
         do {
             try Task.checkCancellation()

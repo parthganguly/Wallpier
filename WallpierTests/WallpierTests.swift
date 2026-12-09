@@ -1317,6 +1317,156 @@ private final class SetAuditHarness {
 }
 
 extension WallpierTests {
+    @MainActor
+    func testCollectionExplorationUsesOnlyChosenWorksAndReportsFailedSave() async throws {
+        let first = try XCTUnwrap(bundledGauguinWoodcut())
+        let related = try SimilarWorks.suggestions(for: first)
+        let second = try XCTUnwrap(related.first?.reference)
+        let unselected = try XCTUnwrap(related.dropFirst().first?.reference)
+        let proposed = try XCTUnwrap(related.dropFirst(2).first?.reference)
+        let collection = WallpaperCollection(name: "Study", wallpapers: [first, second, unselected])
+        let controller = ExploreCollectionViewController()
+        var queries: [[String]] = []
+        controller.loadSuggestions = { exemplars in
+            queries.append(exemplars.map(\.identityKey))
+            return [.init(reference: proposed, reason: "Medium · woodcut in 2 collection works")]
+        }
+        var saveResult: SimilarWorkSaveResult = .unsaved
+        controller.addToCollection = { ref, id in
+            XCTAssertEqual(ref, proposed)
+            XCTAssertEqual(id, collection.id)
+            return saveResult
+        }
+        controller.begin(collection: collection)
+        XCTAssertTrue(queries.isEmpty)
+        controller.toggleExemplarForTesting(identityKey: first.identityKey)
+        XCTAssertFalse(controller.isExploreButtonEnabledForTesting)
+        controller.exploreForTesting()
+        XCTAssertTrue(queries.isEmpty)
+        controller.toggleExemplarForTesting(identityKey: second.identityKey)
+        XCTAssertTrue(controller.isExploreButtonEnabledForTesting)
+        controller.exploreForTesting()
+        await controller.activeLoadTaskForTesting?.value
+        XCTAssertEqual(queries, [[first.identityKey, second.identityKey]])
+        XCTAssertEqual(controller.renderedSuggestionsForTesting.map(\.reference), [proposed])
+        controller.addSuggestionForTesting(identityKey: proposed.identityKey)
+        XCTAssertTrue(controller.statusTextForTesting.contains("Couldn’t save"))
+        saveResult = .added
+        controller.addSuggestionForTesting(identityKey: proposed.identityKey)
+        XCTAssertTrue(controller.statusTextForTesting.hasPrefix("Added"))
+    }
+
+    func testSimilarWorksReadsTechniqueOnlyFromPublishedMedium() {
+        XCTAssertEqual(SimilarWorks.Technique.inMedium("Color woodcut and drypoint on paper"), [.woodcut, .drypoint])
+        XCTAssertEqual(SimilarWorks.Technique.inMedium("wood engraving"), [.woodEngraving])
+        XCTAssertEqual(SimilarWorks.Technique.inMedium("drawing for a woodcutter"), [])
+        XCTAssertEqual(SimilarWorks.Technique.inMedium(nil), [])
+        XCTAssertEqual(SimilarWorks.makerKeys(["Paul Gauguin", "Paul Gauguin, born Paris, France 1848", "Unidentified (Mexican)"]), ["paul gauguin"])
+    }
+
+    func testSimilarWorksUsesRealCrossMuseumWoodcutsAndKeepsTheirCredits() throws {
+        let seed = try XCTUnwrap(bundledGauguinWoodcut())
+        let suggestions = try SimilarWorks.suggestions(for: seed)
+        XCTAssertEqual(suggestions, try SimilarWorks.suggestions(for: seed))
+        XCTAssertEqual(suggestions.count, 6)
+        XCTAssertEqual(suggestions.first?.reference.provider, .saam)
+        XCTAssertEqual(Set(suggestions.map { $0.reference.identityKey }).count, suggestions.count)
+        XCTAssertEqual(Set(suggestions.compactMap { $0.reference.displayCreator }).count, suggestions.count)
+        XCTAssertTrue(suggestions.allSatisfy { $0.sharedTechniques.contains(.woodcut) && $0.reference.identityKey != seed.identityKey })
+        let museum = try XCTUnwrap(SAAMCatalogAdapter.bundledCatalogue)
+        for item in suggestions where item.reference.provider == .saam {
+            let ref = item.reference
+            let record = try XCTUnwrap(museum.records.first { String($0.artworkID) == ref.wallpaperID })
+            XCTAssertEqual(ref.catalog?.credit, record.credit)
+            XCTAssertEqual(ref.uploader, record.makers.first)
+            XCTAssertTrue(SimilarWorks.makerKeys(record.makers).isDisjoint(with: SimilarWorks.makerKeys([try XCTUnwrap(seed.displayCreator)])))
+        }
+        for item in suggestions {
+            let ref = item.reference
+            print("More Like This: \(ref.displayTitle) | \(ref.displayCreator ?? "") | \(ref.sourceDisplayName) | \(item.reason) | \(ref.sourcePageURL.absoluteString)")
+        }
+    }
+
+    @MainActor
+    func testSimilarWorkSavesEligibleSuggestionToExistingCollectionOnlyOnce() throws {
+        let seed = try XCTUnwrap(bundledGauguinWoodcut())
+        let suggested = try XCTUnwrap(SimilarWorks.suggestions(for: seed).first)
+        let ref = suggested.reference
+        let harness = try setAuditHarness(references: [seed])
+        let id = try XCTUnwrap(harness.controller.state.collections.first?.id)
+        let similar = SimilarWorksViewController()
+        similar.begin(for: seed)
+        similar.show([suggested], collections: harness.controller.state.collections, thumbnails: harness.thumbnails)
+        similar.view.layoutSubtreeIfNeeded()
+        func labels(_ view: NSView) -> [String] {
+            (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(labels)
+        }
+        let text = labels(similar.view)
+        XCTAssertTrue(text.contains(ref.displayTitle))
+        XCTAssertTrue(text.contains("Technique"))
+        XCTAssertTrue(text.contains(suggested.sharedTechniques.map(\.rawValue).joined(separator: ", ")))
+        XCTAssertTrue(text.contains { $0.contains(ref.sourceDisplayName) && $0.contains(ref.displayCreator ?? "") })
+        XCTAssertTrue(text.contains(SimilarWorks.Lens.sharedMedium.methodDescription))
+        XCTAssertEqual(harness.controller.addSimilarWork(ref, to: id), .added)
+        XCTAssertEqual(harness.controller.addSimilarWork(ref, to: id), .alreadyInCollection)
+        XCTAssertEqual(harness.controller.addSimilarWork(ref, to: UUID()), .unavailable)
+        var browseOnly = ref
+        browseOnly.catalog = CatalogRecord(credit: ref.catalog?.credit, browseOnly: true)
+        XCTAssertEqual(harness.controller.addSimilarWork(browseOnly, to: id), .unavailable)
+        let saved = try WallpaperStateStore(stateURL: harness.store.stateURL).loadForLaunch()
+        XCTAssertEqual(saved.collections.first?.wallpapers, [seed, ref])
+        XCTAssertEqual(saved.currentSource, .favorites)
+    }
+
+    @MainActor
+    func testSimilarWorkFailedWriteDoesNotReportSuccess() throws {
+        let seed = try XCTUnwrap(bundledGauguinWoodcut())
+        let suggestion = try XCTUnwrap(SimilarWorks.suggestions(for: seed).first)
+        var failWrites = false
+        let harness = try setAuditHarness(references: [seed]) { data, url in
+            if failWrites { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: .atomic)
+        }
+        let controller = harness.controller
+        let similar = SimilarWorksViewController()
+        similar.addToCollection = { controller.addSimilarWork($0, to: $1) }
+        similar.begin(for: seed)
+        similar.show([suggestion], collections: controller.state.collections, thumbnails: harness.thumbnails)
+        func descendants(_ view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(descendants)
+        }
+        let views = descendants(similar.view)
+        let popup = try XCTUnwrap(views.compactMap { $0 as? NSPopUpButton }.first)
+        let action = try XCTUnwrap(popup.item(at: 1))
+        let selector = try XCTUnwrap(action.action)
+        let previous = try Data(contentsOf: harness.store.stateURL)
+        failWrites = true
+        XCTAssertTrue(NSApp.sendAction(selector, to: action.target, from: action))
+        XCTAssertTrue(views.compactMap { $0 as? NSTextField }.contains {
+            $0.stringValue.hasPrefix("Couldn’t save the change.")
+        })
+        XCTAssertEqual(action.state, .off)
+        XCTAssertTrue(action.isEnabled)
+        XCTAssertFalse(controller.statusLabel.stringValue.contains("Added"))
+        XCTAssertTrue(controller.statusLabel.stringValue.contains("Changes aren’t saved"))
+        XCTAssertEqual(try Data(contentsOf: harness.store.stateURL), previous)
+
+        failWrites = false
+        controller.retryStateSave(nil)
+        XCTAssertTrue(NSApp.sendAction(selector, to: action.target, from: action))
+        XCTAssertTrue(views.compactMap { $0 as? NSTextField }.contains {
+            $0.stringValue == "Already in " + action.title + "."
+        })
+        XCTAssertFalse(action.isEnabled)
+        XCTAssertEqual(action.state, .on)
+        let reopened = try WallpaperStateStore(stateURL: harness.store.stateURL).loadForLaunch()
+        XCTAssertEqual(reopened.collections.first?.wallpapers, [seed, suggestion.reference])
+    }
+
+    private func bundledGauguinWoodcut() -> WallpaperReference? {
+        NGACatalogAdapter().corpus?.work(id: "001e9d84-491d-4026-91f8-43782c7a6ace").flatMap(NGACatalogAdapter.reference(for:))
+    }
+
     // MARK: Gallery, desktop preview, apply bar and sidebar (redesign)
     //
     // These replace the inspector-era layout tests (actions pinned below a scrolling inspector,
@@ -1998,6 +2148,44 @@ extension WallpierTests {
     }
 
     @MainActor
+    func testApprovedWindowCloseCannotDiscardChangesMadeAfterward() throws {
+        var failWrites = false
+        let h = try setAuditHarness { data, url in
+            if failWrites { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: .atomic)
+        }
+        // Keep an auxiliary window in the quiet fixture without ordering it on the desktop.
+        let auxiliary = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 280, height: 180),
+                                styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        defer { withExtendedLifetime(auxiliary) {} }
+        let mainWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        mainWindow.isReleasedWhenClosed = false
+        h.controller.window = mainWindow
+        let saved = try Data(contentsOf: h.store.stateURL)
+        failWrites = true
+        h.controller.scalingPopUp.selectItem(at: try XCTUnwrap(ScalingMode.allCases.firstIndex(of: .center)))
+        h.controller.scalingSelectionChanged()
+        h.controller.presentQuitAlert = { _ in .alertSecondButtonReturn }
+        XCTAssertTrue(h.controller.windowShouldClose(mainWindow))
+        XCTAssertFalse(mainWindow.isVisible)
+
+        h.controller.scalingPopUp.selectItem(at: try XCTUnwrap(ScalingMode.allCases.firstIndex(of: .fill)))
+        h.controller.scalingSelectionChanged()
+        var prompts = 0
+        h.controller.presentQuitAlert = { alert in
+            prompts += 1
+            XCTAssertEqual(alert.buttons.first?.title, "Cancel")
+            XCTAssertEqual(alert.buttons.first?.keyEquivalent, "\r")
+            return .alertFirstButtonReturn
+        }
+        XCTAssertFalse(h.controller.confirmQuit())
+        XCTAssertEqual(prompts, 1)
+        XCTAssertEqual(h.controller.state.scalingMode, .fill)
+        XCTAssertEqual(try Data(contentsOf: h.store.stateURL), saved)
+    }
+
+    @MainActor
     func testQuitInRecoveryModeDoesNotSaveAndDescribesRecovery() throws {
         var failWrites = false
         let h = try setAuditHarness { data, url in
@@ -2376,7 +2564,7 @@ extension WallpierTests {
     @MainActor
     func makeCaptureController(root: URL, size: NSSize, appearance: NSAppearance.Name, network: NetworkClient = OfflineNetwork(),
                                openverse: NetworkClient = OfflineNetwork(), cma: NetworkClient = OfflineNetwork(),
-                               windowClass: NSWindow.Type = NSWindow.self, desktop: WallpaperService? = nil,
+                               catalogLibrary: CatalogLibrary = CatalogLibrary(), windowClass: NSWindow.Type = NSWindow.self, desktop: WallpaperService? = nil,
                                thumbnails: RemoteThumbnailProvider? = nil, page: RemoteSearchPage? = nil, screens: [NSScreen]? = nil,
                                defaults: UserDefaults = .standard, configure: (inout WallpaperState) -> Void) -> (MainWindowController, NSWindow) {
         let references = CaptureFixtures.references()
@@ -2401,7 +2589,7 @@ extension WallpierTests {
         let originals = root.appendingPathComponent("Originals")
         let controller = MainWindowController(window: window, wallpaperService: desktop ?? SetAuditWallpaperService(), stateStore: store,
             provider: WallhavenProvider(client: network), openverseProvider: OpenverseProvider(client: openverse),
-            cmaProvider: CMAProvider(client: cma), originalCache: RemoteWallpaperCache(rootURL: originals),
+            cmaProvider: CMAProvider(client: cma), catalogLibrary: catalogLibrary, originalCache: RemoteWallpaperCache(rootURL: originals),
             historyStore: WallpaperHistoryStore(root: root.appendingPathComponent("Rollback")),
             remoteThumbnailProvider: thumbnails ?? CaptureThumbnails(), availableScreens: { screens ?? [CaptureScreen()] }, defaults: defaults)
         let page = page ?? RemoteSearchPage(wallpapers: references, currentPage: 1, lastPage: 54, total: 1_284,
@@ -9968,6 +10156,107 @@ extension WallpierTests {
 // MARK: - Batch III: Quick Source Navigator (⌘K) for native sources, collections & external art websites
 
 extension WallpierTests {
+    @MainActor
+    func testArtworkSearchAppliesSourceChoicesOnlyOnSubmission() async throws {
+        let root = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "Wallpier.ArtworkScope.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 1000, height: 640),
+                                                          appearance: .darkAqua, defaults: preferences) { _ in }
+        defer { window.close() }
+        controller.showArtworkSearch(nil)
+        controller.searchField.stringValue = "temple"
+
+        func source(_ id: RemoteProviderID) throws -> NSMenuItem {
+            try XCTUnwrap(controller.makeArtworkSourcesMenu().items.first { ($0.representedObject as? String) == id.rawValue })
+        }
+        func choose(_ id: RemoteProviderID) throws {
+            let choice = try source(id)
+            XCTAssertTrue(choice.isEnabled)
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(choice.action), to: choice.target, from: choice))
+        }
+        for id in [RemoteProviderID.zeroAD, .morevna, .wesnoth] { try choose(id) }
+        XCTAssertEqual(try source(.zeroAD).state, .on)
+        XCTAssertFalse(try source(.nasa).isEnabled)
+        XCTAssertFalse(controller.makeArtworkSourcesMenu().items.contains { $0.submenu != nil })
+        XCTAssertTrue(controller.visibleItemIdentitiesForTesting.isEmpty)
+
+        let search = try XCTUnwrap(controller.makeArtworkSourcesMenu().item(withTitle: "Search with These Sources"))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(search.action), to: search.target, from: search))
+        let temple = "\(RemoteProviderID.zeroAD.rawValue):roman-temple-colonnade"
+        for _ in 0..<100 {
+            if controller.visibleItemIdentitiesForTesting.contains(temple) { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let originalResults = controller.visibleItemIdentitiesForTesting
+        XCTAssertTrue(originalResults.contains(temple))
+        let active = controller.makeArtworkSourcesMenu().items.filter { $0.submenu != nil }
+        XCTAssertEqual(active.map(\.title), [RemoteProviderID.zeroAD, .morevna, .wesnoth].map(\.displayName))
+
+        try choose(.zeroAD)
+        let pending = controller.makeArtworkSourcesMenu()
+        XCTAssertNotNil(pending.item(withTitle: "Search with These Sources"))
+        XCTAssertEqual(pending.items.filter { $0.submenu != nil }.map(\.title), active.map(\.title))
+        XCTAssertEqual(controller.visibleItemIdentitiesForTesting, originalResults)
+        XCTAssertFalse(window.isVisible)
+    }
+
+    @MainActor
+    func testArtworkSearchReusesGalleryAndReturnsToPreviousCollection() async throws {
+        let root = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "Wallpier.ArtworkSearch.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 1000, height: 640),
+                                                          appearance: .aqua, defaults: preferences) { state in
+            state.currentSource = .collections
+        }
+        defer { window.close() }
+        let previousRows = controller.visibleItemIdentitiesForTesting
+        let previousSelection = controller.selectedIdentityForTesting
+        XCTAssertFalse(previousRows.isEmpty)
+
+        controller.showArtworkSearch(nil)
+        XCTAssertTrue(controller.visibleItemIdentitiesForTesting.isEmpty)
+        XCTAssertEqual(controller.searchField.placeholderString, "Search artwork across sources")
+        controller.searchField.stringValue = "dragon"
+        controller.search(nil)
+        for _ in 0..<200 {
+            if controller.visibleItemIdentitiesForTesting.contains("portfolios:dragon-cave") { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(controller.visibleItemIdentitiesForTesting.contains("portfolios:dragon-cave"))
+        controller.showCollections(nil)
+        XCTAssertEqual(controller.visibleItemIdentitiesForTesting, previousRows)
+        XCTAssertEqual(controller.selectedIdentityForTesting, previousSelection)
+        XCTAssertFalse(window.isVisible)
+    }
+
+    @MainActor
+    func testExploreButtonHasNativeRoleAndContemporaryRoutes() throws {
+        let root = try historyTestFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "Wallpier.Explore.\(UUID())"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 1000, height: 640),
+                                                          appearance: .aqua, defaults: preferences) { _ in }
+        defer { window.close() }
+
+        XCTAssertEqual(controller.exploreButton.accessibilityRole(), .button)
+        XCTAssertEqual(controller.exploreButton.accessibilityLabel(), "Explore")
+        let menu = controller.makeExploreMenu()
+        for provider in [RemoteProviderID.morevna, .wesnoth] {
+            let item = try XCTUnwrap(menu.items.first { $0.representedObject as? String == provider.rawValue })
+            XCTAssertEqual(item.action, #selector(MainWindowController.showCatalog(_:)))
+            XCTAssertTrue(item.isEnabled)
+        }
+        XCTAssertFalse(window.isVisible)
+    }
+
     func testSourceNavigatorModelCoversAllNativeAndExternalSourcesTruthfully() throws {
         let eveningID = UUID()
         let quietID = UUID()
@@ -10187,5 +10476,295 @@ extension WallpierTests {
         XCTAssertEqual(sidebar.selectedItem, .collection(quiet.id))
         XCTAssertTrue(sidebar.isItemVisible(.collection(quiet.id)))
         XCTAssertTrue(window.firstResponder === c.collectionView)
+    }
+}
+
+// MARK: - Discovery Prototype: Bounded Short Path, Return, and Candidate Basis Distinction
+
+private final class RecordingDiscoveryThumbnails: RemoteThumbnailProvider {
+    private(set) var requests: [URL] = []
+
+    override func requestThumbnail(for url: URL, maximumPixelSize: Int = 420,
+                                   completion: @escaping (NSImage?) -> Void) {
+        requests.append(url)
+        completion(nil)
+    }
+}
+
+extension WallpierTests {
+    func testSimilarWorksSignatureAveragesFineDetailAcrossThumbnailSizes() throws {
+        func signature(width: Int) throws -> SimilarWorks.VisualSignature {
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: width, bitsPerComponent: 8,
+                                                 bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(gray: 0, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: width))
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(stride(from: 0, to: width, by: 2).map { CGRect(x: $0, y: 0, width: 1, height: width) })
+            let image = try XCTUnwrap(context.makeImage())
+            return try XCTUnwrap(SimilarWorks.VisualSignature(cgImage: image, width: 1920, height: 1080))
+        }
+        let small = try signature(width: 240)
+        let large = try signature(width: 420)
+        XCTAssertEqual(small.averageLuminance, large.averageLuminance, accuracy: 0.03)
+        XCTAssertEqual(small.luminanceContrast, large.luminanceContrast, accuracy: 0.03)
+    }
+
+    @MainActor
+    func testSimilarWorksShortTrailReturnAndCandidateBasisDistinction() async throws {
+        func solidSwatch(r: UInt8, g: UInt8, b: UInt8) throws -> NSImage {
+            let side = 16
+            let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            let ctx = try XCTUnwrap(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                              bytesPerRow: side * 4, space: space,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            ctx.setFillColor(red: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            return NSImage(cgImage: try XCTUnwrap(ctx.makeImage()), size: NSSize(width: side, height: side))
+        }
+
+        // Pick a real bundled NGA woodcut that also has a tight published decade so all three lenses can be probed.
+        let nga = try XCTUnwrap(NGACatalogAdapter().corpus)
+        let seedWork = try XCTUnwrap(nga.works.first { work in
+            guard let ref = NGACatalogAdapter.reference(for: work),
+                  !SimilarWorks.makerKeys(work.artists.map(\.name)).isEmpty,
+                  SimilarWorks.Technique.inMedium(work.medium).contains(.woodcut),
+                  !SimilarWorks.Decade.inDate(work.date).isEmpty else { return false }
+            return CatalogLibrary.canUse(ref)
+        })
+        let seed = try XCTUnwrap(NGACatalogAdapter.reference(for: seedWork))
+
+        // 1. Technique vs Experimental Historical vs Bounded Visual (cached-only) distinction.
+        let techniqueSuggestions = try SimilarWorks.suggestions(for: seed, lens: .sharedMedium)
+        XCTAssertFalse(techniqueSuggestions.isEmpty)
+        XCTAssertTrue(techniqueSuggestions.allSatisfy { $0.candidateKind == .technique })
+        XCTAssertFalse(SimilarWorks.Lens.sharedMedium.isExperimental)
+
+        let historicalSuggestions = try SimilarWorks.suggestions(for: seed, lens: .sameDecade)
+        XCTAssertFalse(historicalSuggestions.isEmpty)
+        XCTAssertTrue(historicalSuggestions.allSatisfy { $0.candidateKind == .historical })
+        XCTAssertTrue(SimilarWorks.Lens.sameDecade.isExperimental)
+        XCTAssertTrue(SimilarWorks.Lens.sameDecade.methodDescription.contains("Experimental"))
+
+        // With no cached thumbnails, boundedVisual truthfully returns empty rather than fetching or guessing.
+        let emptyVisual = try SimilarWorks.suggestions(for: seed, lens: .boundedVisual, visualImage: { _ in nil })
+        XCTAssertTrue(emptyVisual.isEmpty)
+
+        // With explicitly available cached swatches, boundedVisual compares at most maximumVisualCandidates,
+        // keeps only eligible visual matches, and distinguishes them cleanly.
+        let warmLight = try solidSwatch(r: 224, g: 205, b: 178)
+        let darkCool = try solidSwatch(r: 20, g: 30, b: 70)
+        var availableImages: [String: NSImage] = [seed.identityKey: warmLight]
+        let saam = try XCTUnwrap(SAAMCatalogAdapter.bundledCatalogue)
+        var seededCount = 0
+        for entry in saam.records where seededCount < 30 {
+            guard let ref = SAAMCatalogAdapter.reference(for: entry),
+                  !ref.isBrowseOnly, CatalogLibrary.canUse(ref),
+                  !SimilarWorks.makerKeys(entry.makers).isEmpty else { continue }
+            availableImages[ref.identityKey] = seededCount.isMultiple(of: 2) ? warmLight : darkCool
+            seededCount += 1
+        }
+        let visualSuggestions = try SimilarWorks.suggestions(for: seed, lens: .boundedVisual, visualImage: { availableImages[$0.identityKey] })
+        XCTAssertFalse(visualSuggestions.isEmpty)
+        XCTAssertTrue(visualSuggestions.allSatisfy { $0.candidateKind == .visual })
+        XCTAssertTrue(visualSuggestions.allSatisfy { ($0.visualMatch?.inspectedCount ?? Int.max) <= SimilarWorks.maximumVisualCandidates })
+        XCTAssertTrue(visualSuggestions.allSatisfy { !$0.reference.isBrowseOnly && CatalogLibrary.canUse($0.reference) })
+        XCTAssertTrue(visualSuggestions.allSatisfy { availableImages[$0.reference.identityKey] === warmLight },
+                      "Contrasting dark cool swatches must not pass as visually close to warm light")
+
+        // 2. AppKit SimilarWorksViewController probe: short bounded trail (max 2 hops) + Back + Return to Start.
+        let vc = SimilarWorksViewController()
+        _ = vc.view
+        vc.view.layoutSubtreeIfNeeded()
+        let collection = WallpaperCollection(name: "Print Study")
+        var savedRefs: [WallpaperReference] = []
+        vc.addToCollection = { ref, _ in
+            savedRefs.append(ref)
+            return .added
+        }
+        vc.visualImageProvider = { availableImages[$0.identityKey] }
+
+        let thumbnails = RecordingDiscoveryThumbnails(memoryOnly: true)
+        vc.begin(for: seed)
+        vc.show(techniqueSuggestions, collections: [collection], thumbnails: thumbnails)
+        XCTAssertEqual(vc.currentDepth, 0)
+        XCTAssertTrue(vc.isTrailBarHiddenForTesting)
+        XCTAssertTrue(vc.canFollowFurther)
+        XCTAssertEqual(vc.followButtonCountForTesting, techniqueSuggestions.count)
+        XCTAssertTrue(vc.methodTextForTesting.contains("printmaking"))
+
+        // Switch to experimental Same Decade lens and verify explicit experimental framing.
+        vc.selectLens(.sameDecade)
+        if let task = vc.activeLensTaskForTesting { await task.value }
+        XCTAssertEqual(vc.selectedLens, .sameDecade)
+        XCTAssertTrue(vc.methodTextForTesting.contains("Experimental"))
+
+        // Switch to Bounded Visual lens and verify cached-only visual candidates render.
+        let requestedBeforeVisual = thumbnails.requests
+        vc.selectLens(.boundedVisual)
+        if let task = vc.activeLensTaskForTesting { await task.value }
+        XCTAssertEqual(vc.selectedLens, .boundedVisual)
+        XCTAssertFalse(vc.renderedSuggestionsForTesting.isEmpty)
+        XCTAssertTrue(vc.renderedSuggestionsForTesting.allSatisfy { $0.candidateKind == .visual })
+        XCTAssertEqual(thumbnails.requests, requestedBeforeVisual)
+        func rowImages(in view: NSView) -> [NSImage] {
+            if let thumbnail = view as? NSImageView, let image = thumbnail.image { return [image] }
+            return view.subviews.flatMap(rowImages)
+        }
+        let visualImages = rowImages(in: vc.view)
+        XCTAssertEqual(visualImages.count, vc.renderedSuggestionsForTesting.count)
+        XCTAssertTrue(visualImages.allSatisfy { $0 === warmLight })
+
+        // Return to Shared Medium and follow Step 1 -> Step 2 (trail limit).
+        vc.selectLens(.sharedMedium)
+        if let task = vc.activeLensTaskForTesting { await task.value }
+        let step1 = try XCTUnwrap(vc.renderedSuggestionsForTesting.first)
+        vc.follow(step1)
+        if let task = vc.activeLensTaskForTesting { await task.value }
+
+        XCTAssertEqual(vc.currentDepth, 1)
+        XCTAssertEqual(vc.currentSeedForTesting?.identityKey, step1.reference.identityKey)
+        XCTAssertFalse(vc.isTrailBarHiddenForTesting)
+        XCTAssertTrue(vc.isReturnToStartHiddenForTesting, "Return to Start appears only past step 1")
+        XCTAssertTrue(vc.trailSummaryForTesting.contains("Step 1 of \(SimilarWorks.maximumFollowSteps)"))
+        XCTAssertFalse(vc.renderedSuggestionsForTesting.contains { $0.reference.identityKey == seed.identityKey },
+                       "Following excludes earlier works in the trail to prevent cycles")
+
+        let step2 = try XCTUnwrap(vc.renderedSuggestionsForTesting.first)
+        vc.follow(step2)
+        if let task = vc.activeLensTaskForTesting { await task.value }
+
+        XCTAssertEqual(vc.currentDepth, SimilarWorks.maximumFollowSteps)
+        XCTAssertFalse(vc.canFollowFurther)
+        XCTAssertEqual(vc.followButtonCountForTesting, 0, "Trail limit removes Follow actions to prevent endless engagement")
+        XCTAssertFalse(vc.isReturnToStartHiddenForTesting)
+        XCTAssertTrue(vc.trailSummaryForTesting.contains("limit"))
+        XCTAssertTrue(vc.statusTextForTesting.contains("End of \(SimilarWorks.maximumFollowSteps)-step trail"))
+
+        // Attempting a third hop is ignored.
+        if let extra = vc.renderedSuggestionsForTesting.first {
+            vc.follow(extra)
+            XCTAssertEqual(vc.currentDepth, SimilarWorks.maximumFollowSteps)
+            XCTAssertEqual(vc.currentSeedForTesting?.identityKey, step2.reference.identityKey)
+        }
+
+        // Back returns to Step 1 immediately from cache; Return to Start returns to Origin.
+        vc.goBack()
+        XCTAssertNil(vc.activeLensTaskForTesting, "Returning restores cached suggestions without rescanning")
+        XCTAssertEqual(vc.currentDepth, 1)
+        XCTAssertEqual(vc.currentSeedForTesting?.identityKey, step1.reference.identityKey)
+
+        vc.returnToStart()
+        XCTAssertNil(vc.activeLensTaskForTesting)
+        XCTAssertEqual(vc.currentDepth, 0)
+        XCTAssertTrue(vc.isTrailBarHiddenForTesting)
+        XCTAssertEqual(vc.currentSeedForTesting?.identityKey, seed.identityKey)
+        XCTAssertEqual(vc.renderedSuggestionsForTesting, techniqueSuggestions)
+        XCTAssertTrue(savedRefs.isEmpty, "Exploration never mutates collections on its own")
+
+        var longCredit = try XCTUnwrap(techniqueSuggestions.first?.reference)
+        let credit = String(repeating: "Long museum collection and donor attribution. ", count: 20)
+        longCredit.catalog = CatalogRecord(creator: longCredit.catalog?.creator, credit: credit)
+        let host = NSWindow(contentRect: NSRect(origin: .zero, size: SimilarWorksViewController.popoverSize),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        host.contentViewController = vc
+        vc.begin(for: seed)
+        vc.show([SimilarWorks.Suggestion(reference: longCredit, sharedTechniques: [.woodcut])],
+                collections: [collection], thumbnails: thumbnails)
+        vc.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(vc.view.bounds.width, SimilarWorksViewController.popoverSize.width, accuracy: 1)
+        XCTAssertFalse(host.isVisible)
+    }
+}
+
+extension WallpierTests {
+    private func collectionNGA(_ id: String) throws -> WallpaperReference {
+        let work = try XCTUnwrap(NGACatalogAdapter().corpus?.work(id: id))
+        return try XCTUnwrap(NGACatalogAdapter.reference(for: work))
+    }
+
+    func testCollectionDiscoveryFindsPluralMarshAcrossMuseumsAndHonorsExclusions() throws {
+        let poling = try collectionNGA("0f1685f4-3fec-4bb8-b49e-d6a8c8ba1e6f")
+        let entry = try XCTUnwrap(SAAMCatalogAdapter.bundledCatalogue?.records.first { $0.artworkID == 110544 })
+        let ipswich = try XCTUnwrap(SAAMCatalogAdapter.reference(for: entry))
+        let result = try SimilarWorks.collectionSuggestions(for: [poling, ipswich], excluding: [])
+        XCTAssertFalse(result.isEmpty)
+        XCTAssertLessThanOrEqual(result.count, 6)
+        XCTAssertEqual(Set(result.map { $0.reference.identityKey }).count, result.count)
+        XCTAssertTrue(result.contains { $0.reason.contains("marsh in 2 collection works") })
+        XCTAssertEqual(Set(result.compactMap { $0.reference.provider }), [.nga, .saam])
+        XCTAssertEqual(try SimilarWorks.collectionSuggestions(for: [ipswich, poling, poling], excluding: []), result)
+        XCTAssertTrue(result.allSatisfy { $0.reference.catalog != nil && !$0.reference.isBrowseOnly })
+        let blocked = Set(result.map { $0.reference.identityKey } + [poling.identityKey, ipswich.identityKey])
+        let next = try SimilarWorks.collectionSuggestions(for: [poling, ipswich], excluding: blocked)
+        XCTAssertTrue(next.allSatisfy { !blocked.contains($0.reference.identityKey) })
+    }
+
+    func testCollectionDiscoveryCorroboratesVenicePlaceNamesAndKeepsCrossMediumMarshViews() throws {
+        let venice = try [collectionNGA("17efa715-f906-4eb0-a9cc-6f9895f4d5d4"),
+                          collectionNGA("c9ae1dfd-b93e-4bb7-8a57-22d71997eb47")]
+        let views = try SimilarWorks.collectionSuggestions(for: venice, excluding: [])
+        let first = try XCTUnwrap(views.first)
+        XCTAssertEqual(first.reference.identityKey, "saam:2241")
+        XCTAssertTrue(first.reason.contains("san trovaso"))
+        XCTAssertFalse(views.contains { $0.reference.wallpaperID == "0a996318-4dc0-436f-9e49-1523da695302" })
+
+        let photograph = try collectionNGA("0f1685f4-3fec-4bb8-b49e-d6a8c8ba1e6f")
+        let entry = try XCTUnwrap(SAAMCatalogAdapter.publishedEntry(for: "110544"))
+        let woodcut = try XCTUnwrap(SAAMCatalogAdapter.reference(for: entry))
+        let marsh = try SimilarWorks.collectionSuggestions(for: [photograph, woodcut], excluding: [])
+        let ids = Set(marsh.map { $0.reference.identityKey })
+        // Pastel and watercolor drawings remain eligible for this photograph/woodcut pair.
+        XCTAssertTrue(ids.contains("saam:23667"))
+        XCTAssertTrue(ids.contains("nga:21993eb6-222a-4491-8049-6e34435cbc63"))
+        XCTAssertFalse(ids.contains("saam:26116"))   // Marsh Marigold
+        XCTAssertFalse(ids.contains("nga:43a2f8e3-c3ee-47a4-92f3-1958902e0f7a"))   // Marsh Hen
+    }
+
+    func testCollectionDiscoveryDistinguishesPrincipalPorcelainFromAddedParts() throws {
+        let pieces = try [collectionNGA("dc2e8618-c8b7-43d4-b05e-4bd4b1cdf00c"),
+                          collectionNGA("95de8615-b853-4a2d-bd86-74af42f97b31")]
+        let ceramics = try SimilarWorks.collectionSuggestions(for: pieces, excluding: [])
+        let ids = Set(ceramics.map { $0.reference.identityKey })
+        XCTAssertTrue(ids.contains("nga:90d27d6c-8acc-4fdb-aca1-153cf5dac635"))
+        XCTAssertTrue(ids.contains("saam:30575"))   // Porcelain bowl
+        XCTAssertFalse(ids.contains("saam:32567"))  // Assemblage with porcelain doll parts
+        XCTAssertFalse(ids.contains("saam:31595"))  // Wooden crucifix with porcelain knobs
+        XCTAssertFalse(ceramics.contains { $0.reason.contains("Medium · bronze") })
+    }
+
+    func testCollectionDiscoveryBridgesTwoSeparateTermsAndExplainsBothRecords() throws {
+        let quilt = try collectionNGA("935a204e-1878-4187-b0ad-0324be2bac24")
+        let textile = try collectionNGA("6d53f05a-b775-4323-a32c-a2a4f95f270c")
+        let results = try SimilarWorks.collectionSuggestions(for: [quilt, textile], excluding: [])
+        let candidate = try XCTUnwrap(results.first)
+        XCTAssertTrue(candidate.reason.contains(quilt.displayTitle))
+        XCTAssertTrue(candidate.reason.contains(textile.displayTitle))
+        XCTAssertTrue(candidate.reason.contains("textile"))
+        XCTAssertFalse([quilt.identityKey, textile.identityKey].contains(candidate.reference.identityKey))
+    }
+
+    func testCollectionDiscoveryAbstainsOnNamesDuplicatesAndUnverifiedSavedFields() throws {
+        var smith = try collectionNGA("283dcb94-a042-43df-999b-d1a9b331a325")
+        var hall = try collectionNGA("d800903f-2b28-4048-9085-c3bb53d5522e")
+        smith.title = "Venice, marshes and porcelain"
+        hall.title = smith.title
+        smith.tags = ["woodcut"]
+        hall.tags = smith.tags
+        XCTAssertTrue(try SimilarWorks.collectionSuggestions(for: [], excluding: []).isEmpty)
+        XCTAssertTrue(try SimilarWorks.collectionSuggestions(for: [smith, smith], excluding: []).isEmpty)
+        XCTAssertTrue(try SimilarWorks.collectionSuggestions(for: [smith, hall], excluding: []).isEmpty)
+    }
+
+    func testCollectionDiscoveryChecksCancellationBeforeTouchingCatalogues() async {
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try SimilarWorks.collectionSuggestions(for: [], excluding: [])
+        }
+        do {
+            _ = try await task.value
+            XCTFail("A cancelled collection request returned results.")
+        } catch { XCTAssertTrue(error is CancellationError) }
     }
 }

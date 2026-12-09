@@ -53,8 +53,17 @@ struct CropProofingMetrics: Equatable {
         // a downsampled preview cannot truthfully report how much Center crops.
         if scaling == .center && !hasKnownOriginalSize { return nil }
         let effectiveSize = hasKnownOriginalSize ? imagePixelSize : previewImageSize
-        guard effectiveSize.width > 0, effectiveSize.height > 0 else { return nil }
+        return compute(fullImageSize: effectiveSize, displayPixelSize: displayPixelSize, scaling: scaling)
+    }
 
+    /// Pure sizing for a known full image. Preview callers first verify their bitmap's fidelity;
+    /// catalogue callers can instead use the provider's verified original dimensions.
+    static func compute(fullImageSize effectiveSize: CGSize, displayPixelSize: CGSize,
+                        scaling: ScalingMode) -> CropProofingMetrics? {
+        guard effectiveSize.width.isFinite, effectiveSize.height.isFinite,
+              displayPixelSize.width.isFinite, displayPixelSize.height.isFinite,
+              effectiveSize.width > 0, effectiveSize.height > 0,
+              displayPixelSize.width > 0, displayPixelSize.height > 0 else { return nil }
         let visibleW: CGFloat
         let visibleH: CGFloat
         switch scaling {

@@ -258,6 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(viewMenu, "Hide Sidebar", #selector(MainWindowController.toggleSidebar(_:)), "s", [.command, .control])
         viewMenu.addItem(.separator())
         add(viewMenu, "Go to Source…", #selector(MainWindowController.showSourceNavigator(_:)), "k")
+        add(viewMenu, "Search Across Sources…", #selector(MainWindowController.showArtworkSearch(_:)))
         add(viewMenu, "Discover", #selector(MainWindowController.showDiscover(_:)), "1")
         // All eleven sources, grouped as in the sidebar, each by its full name.
         let sources = NSMenu(title: "Discover Sources")
@@ -320,6 +321,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(wallpaperMenu, "Remove from Collection", #selector(MainWindowController.removeSelected(_:)), "\u{8}")
         // No key equivalents: Return, Space, Esc and the bracket keys keep their meanings.
         add(wallpaperMenu, "More by Creator", #selector(MainWindowController.showCreator(_:)))
+        add(wallpaperMenu, "More Like This", #selector(MainWindowController.showSimilarWorks(_:)))
+        add(wallpaperMenu, "Explore This Collection…", #selector(MainWindowController.showExploreCollection(_:)))
         add(wallpaperMenu, "Open on Wallhaven", #selector(MainWindowController.openSourcePage(_:)), "o", [.command, .shift])
         add(wallpaperMenu, "View License", #selector(MainWindowController.openLicense(_:)))
         wallpaperMenu.addItem(.separator())

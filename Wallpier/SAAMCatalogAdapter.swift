@@ -120,6 +120,10 @@ struct SAAMCatalogAdapter: CatalogAdapter {
         return table[artworkID]
     }
 
+    static func publishedEntry(for id: String) -> SAAMCatalog.Entry? {
+        entry(for: id, in: publishedIndex)
+    }
+
     private static func canSave(_ entry: SAAMCatalog.Entry) -> Bool {
         entry.width > 0 && entry.height > 0 && entry.width <= CatalogLibrary.maximumImagePixels / entry.height
     }

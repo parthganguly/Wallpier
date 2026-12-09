@@ -151,6 +151,82 @@ extension WallpierTests {
         XCTAssertEqual(Set(fixture.client.requested.map(\.path)), ["/free-to-use/metadata.json", "/free-to-use/manifest.json"])
     }
 
+    func testLOCPairRequestsOverlapAndPublishTogether() async throws {
+        let fixture = try LOCFixture()
+        let store = LOCCorpusStore(directory: nil)
+        let transport = CatalogTransport(hosts: ["data.labs.loc.gov"], client: fixture.client)
+        let bothStarted = expectation(description: "Both publisher files requested before either returns")
+        bothStarted.expectedFulfillmentCount = 2
+        let gate = LOCResponseGate()
+        fixture.client.beforeReply = { _ in
+            bothStarted.fulfill()
+            await gate.wait()
+        }
+
+        async let first = store.corpus(using: transport)
+        async let joined = store.corpus(using: transport)
+        await fulfillment(of: [bothStarted], timeout: 5)
+        XCTAssertNil(store.snapshot)
+        await gate.open()
+        let (a, b) = try await (first, joined)
+        XCTAssertTrue(a === b)
+        XCTAssertEqual(a.records.count, 7)
+        XCTAssertEqual(fixture.client.requested.count, 2)
+    }
+
+    func testLOCOverlappingRateLimitsKeepTheLongestWait() async throws {
+        let fixture = try LOCFixture()
+        let meta = LOCCorpusStore.metadataURL, manifest = LOCCorpusStore.manifestURL
+        fixture.client.retryDelays = [meta: 1, manifest: 60]
+        let held = LOCResponseGate()
+        let started = expectation(description: "Metadata request admitted")
+        fixture.client.beforeReply = { request in
+            if request.url == meta {
+                started.fulfill()
+                await held.wait()
+            }
+        }
+        let transport = CatalogTransport(hosts: ["data.labs.loc.gov"], client: fixture.client)
+        func retryDelay(_ url: URL) async throws -> TimeInterval {
+            do {
+                _ = try await transport.conditionalBytes(from: url, etag: nil)
+                XCTFail("Expected a rate limit")
+                return 0
+            } catch RemoteProviderError.rateLimited(let delay) {
+                return try XCTUnwrap(delay)
+            }
+        }
+
+        async let late = retryDelay(meta)
+        await fulfillment(of: [started], timeout: 5)
+        let first = try await retryDelay(manifest)
+        await held.open()
+        let second = try await late
+        let retry = try await retryDelay(manifest)
+        XCTAssertEqual(first, 60)
+        XCTAssertGreaterThan(second, 1, "The late one-second response must report the outstanding longer wait")
+        XCTAssertGreaterThan(retry, 1, "A new caller must observe the same cooldown")
+        XCTAssertEqual(fixture.client.requested.count, 2)
+    }
+
+    func testLOCRightsReusePreservesStatementBytes() throws {
+        let fixture = try LOCFixture()
+        var rows = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture.metadata) as? [[String: Any]])
+        let cases = [("2000000001", "Café."), ("2000000002", "Cafe\u{301}.")]
+        for (lccn, text) in cases {
+            let index = try XCTUnwrap(rows.firstIndex { ($0["Id"] as? String)?.contains(lccn) == true })
+            rows[index]["Rights"] = ["Public domain. " + text]
+            rows[index]["Title"] = ["\u{2003}" + text + "\n"]
+        }
+        let data = try JSONSerialization.data(withJSONObject: rows)
+        let corpus = try LOCCorpus.build(metadata: data, manifest: fixture.manifest)
+        for (lccn, text) in cases {
+            let record = try XCTUnwrap(corpus.byID[lccn + "_1"])
+            XCTAssertEqual(Array(record.statement!.utf8), Array(("Public domain. " + text).utf8))
+            XCTAssertEqual(Array(record.title.utf8), Array(text.utf8))
+        }
+    }
+
     func testLOCStoreKeepsATransactionalPairAndRevalidatesByETag() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("loc-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -297,10 +373,29 @@ extension WallpierTests {
 
 // MARK: - Fixture
 
+private actor LOCResponseGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !opened else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        opened = true
+        waiters.forEach { $0.resume() }
+        waiters.removeAll()
+    }
+}
+
 private final class LOCFixtureClient: NetworkClient, @unchecked Sendable {
     var metadata = Data(), manifest = Data(), image = Data()
     var metadataTag = "\"m1\"", manifestTag = "\"f1\""
     var redirect: URL?
+    var beforeReply: ((URLRequest) async -> Void)?
+    var retryDelays: [URL: Int] = [:]
+    private let lock = NSLock()
     private(set) var requested: [URL] = []
     private(set) var notModified = 0
     private(set) var deliveredFile: URL?
@@ -312,6 +407,13 @@ private final class LOCFixtureClient: NetworkClient, @unchecked Sendable {
     }
 
     func download(for request: URLRequest) async throws -> (URL, HTTPURLResponse) {
+        await beforeReply?(request)
+        return try response(for: request)
+    }
+
+    private func response(for request: URLRequest) throws -> (URL, HTTPURLResponse) {
+        lock.lock()
+        defer { lock.unlock() }
         let url = try XCTUnwrap(request.url)
         requested.append(url)
         var body: Data, tag: String?, mime = "application/json"
@@ -324,6 +426,11 @@ private final class LOCFixtureClient: NetworkClient, @unchecked Sendable {
         if let tag, request.value(forHTTPHeaderField: "If-None-Match") == tag { status = 304; body = Data(); notModified += 1 }
         var headers = ["Content-Type": mime]
         headers["ETag"] = tag
+        if let delay = retryDelays[url] {
+            status = 429
+            headers["Retry-After"] = String(delay)
+            body = Data()
+        }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try body.write(to: file)
         if url.path.hasPrefix("/free-to-use/data/") { deliveredFile = file }
