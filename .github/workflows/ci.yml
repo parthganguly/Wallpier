@@ -15,6 +15,63 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  provider-release-fixture:
+    name: Provider Release fixture (${{ matrix.variant }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [control, blank-thumbnails]
+    env:
+      WALLPIER_QA_VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Establish a fresh runner-owned desktop
+        env:
+          WALLPIER_QA_RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I Scripts/provider-qa/release-fixture.py prepare
+      - name: Package and audit the disposable Release build
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/wallpier-release-fixture"
+          if [[ "$WALLPIER_QA_VARIANT" == blank-thumbnails ]]; then
+            python3 -I Scripts/provider-qa/release-fixture.py inject-thumbnail-fault
+            git diff --check
+            git diff -- Wallpier/MainWindowController.swift
+            git add Wallpier/MainWindowController.swift
+            git -c user.name='Wallpier QA' -c user.email='wallpier-qa@users.noreply.github.com' \
+              commit -m 'Disposable QA fault: discard the local gallery thumbnail'
+          fi
+          git show -s --format='%H %T' HEAD
+          mkdir "$root/package" "$root/release"
+          bash Scripts/package-test-build.sh "$root/package"
+          archives=("$root/package/"*.zip)
+          test "${#archives[@]}" -eq 1
+          ditto -x -k "${archives[0]}" "$root/release"
+          app="$root/release/Wallpier.app"
+          bash Scripts/audit-release-app.sh "$app"
+          shasum -a 256 "$app/Contents/MacOS/Wallpier" | cut -d ' ' -f1 > "$root/executable.sha256"
+      - name: Observe the real Release gallery and evaluate the injected fault
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/wallpier-release-fixture"
+          export TEST_RUNNER_WALLPIER_QA_GUEST_ROOT="$root"
+          export TEST_RUNNER_WALLPIER_QA_EXECUTABLE_SHA="$(cat "$root/executable.sha256")"
+          xcodebuild -project Wallpier.xcodeproj -scheme Wallpier \
+            -configuration Debug -destination 'platform=macOS,arch=x86_64' \
+            -derivedDataPath "$RUNNER_TEMP/wallpier-release-observer" \
+            -parallel-testing-enabled NO -enableCodeCoverage NO \
+            -only-testing:WallpierUITests/WallpierUITests/testObservePackagedGalleryFaultFixture test
+          test -s "$root/gallery.json"
+          python3 -I Scripts/provider-qa/acceptance.py release-fault "$root/gallery.json" \
+            "$(cat "$root/executable.sha256")" "$WALLPIER_QA_VARIANT"
+
   core:
     name: Core (${{ matrix.runner }})
     strategy:

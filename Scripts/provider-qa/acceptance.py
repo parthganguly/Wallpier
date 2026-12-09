@@ -43,6 +43,12 @@ def adequate_pixels(node, prefix):
     return match is not None and min(map(int, match.groups())) >= 16
 
 
+def card_counts(cards):
+    rendered = sum(adequate_pixels(card, "Artwork loaded") for card in cards)
+    text = sum(card.get("value") == TEXT for card in cards)
+    return rendered, text, len(cards) - rendered - text
+
+
 def evaluate(receipt, root, revision, executable_sha, source, scenario, query, scope):
     failures = []
     observed = receipt.get("observation")
@@ -63,9 +69,7 @@ def evaluate(receipt, root, revision, executable_sha, source, scenario, query, s
             "Saved, draft, and applied search do not match the frozen case")
 
     cards = observed.get("cards") or []
-    rendered = [c for c in cards if adequate_pixels(c, "Artwork loaded")]
-    text_cards = [c for c in cards if c.get("value") == TEXT]
-    unavailable = len(cards) - len(rendered) - len(text_cards)
+    rendered, text_cards, unavailable = card_counts(cards)
 
     if scenario in ISSUES:
         require(receipt.get("settledState") == scenario, "Expected " + ISSUES[scenario])
@@ -74,7 +78,7 @@ def evaluate(receipt, root, revision, executable_sha, source, scenario, query, s
         require(receipt.get("settledState") == "results", "Request did not settle with results")
         require(bool(observed.get("viewport")) and bool(cards), "No visible gallery cards")
         require(receipt.get("windowReviewed") is True, "The window image was not inspected")
-        require(len(rendered) + len(text_cards) == len(cards), "Some visible cards never rendered or have unknown state")
+        require(unavailable == 0, "Some visible cards never rendered or have unknown state")
         if scope in ("image", "mixed"):
             require(bool(rendered), "Metadata available but no artwork rendered")
         if scope == "image":
@@ -83,8 +87,24 @@ def evaluate(receipt, root, revision, executable_sha, source, scenario, query, s
             require(not rendered and bool(text_cards), "Text-only gallery classification does not match visible results")
 
     return {"verdict": "fail" if failures else "pass",
-            "rendered": len(rendered), "text": len(text_cards), "not_rendered": unavailable,
+            "rendered": rendered, "text": text_cards, "not_rendered": unavailable,
             "failures": failures}
+
+
+def check_release_fault(receipt, root, executable_sha, variant):
+    if receipt.get("executableSHA256") != executable_sha or receipt.get("fixture") != "local-release-gallery":
+        raise ValueError("The observer did not report the packaged executable and expected fixture")
+    if not attached(root, receipt, "windowImage", "windowSHA256"):
+        raise ValueError("Missing screenshot from the packaged application")
+    cards = receipt.get("cards") or []
+    if len(cards) != 1 or cards[0].get("title") != "Wallpier Gallery Control":
+        raise ValueError("Invalid fixture or an unobserved gallery; cannot evaluate the injected fault")
+    rendered, text_cards, unavailable = card_counts(cards)
+    noticed = (rendered == 0 and text_cards == 0 and unavailable == 1
+               and cards[0].get("value") == "Artwork unavailable")
+    passed = rendered == 1 if variant == "control" else noticed
+    return {"verdict": "pass" if passed else "fail", "variant": variant,
+            "rendered": rendered, "text": text_cards, "not_rendered": unavailable}
 
 
 def check_preview(receipt, root, revision, executable_sha, title):
@@ -228,6 +248,10 @@ def main():
     gallery.add_argument("--scope", choices=["image", "mixed", "text"], required=True)
     sub.choices["preview"].add_argument("title")
     sub.choices["external"].add_argument("destination")
+    fault = sub.add_parser("release-fault")
+    fault.add_argument("evidence", type=Path)
+    fault.add_argument("executable_sha")
+    fault.add_argument("variant", choices=["control", "blank-thumbnails"])
     original = sub.add_parser("original")
     original.add_argument("evidence", type=Path)
     original.add_argument("title")
@@ -246,6 +270,8 @@ def main():
         result = check_preview(record, path.parent, args.revision, args.executable_sha, args.title)
     elif args.command == "external":
         result = check_external(record, path.parent, args.revision, args.executable_sha, args.destination)
+    elif args.command == "release-fault":
+        result = check_release_fault(record, path.parent, args.executable_sha, args.variant)
     else:
         result = check_original(record, path.parent, args.title, args.original_sha)
     print(json.dumps(result, indent=2))
