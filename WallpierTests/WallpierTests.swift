@@ -1632,7 +1632,7 @@ extension WallpierTests {
                 controller.toggleViewer(nil)
             }
         }
-        XCTAssertEqual(controller.setWallpaperButton.keyEquivalent, "\r")
+        XCTAssertTrue(controller.setWallpaperButton.keyEquivalent.isEmpty)
         XCTAssertNil(controller.searchTask)
         XCTAssertNil(controller.detailTask)
     }
@@ -5990,8 +5990,8 @@ extension WallpierTests {
         key(left, code: 123, in: window); expect(4, "←")
         XCTAssertTrue(c.previewPreviousButton.isEnabled && c.previewNextButton.isEnabled)
         XCTAssertTrue(c.validateMenuItem(previous) && c.validateMenuItem(next))
-        // Return still sets the wallpaper on show, from the preview, after pointer navigation.
-        XCTAssertTrue(window.defaultButtonCell === c.setWallpaperButton.cell)
+        // Preview navigation must not make Set the window's default action.
+        XCTAssertNil(window.defaultButtonCell)
 
         // A source switch closes the preview; the one-wallpaper collection has nowhere to go.
         let only = c.state.collections[1]
