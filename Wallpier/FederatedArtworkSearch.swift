@@ -351,7 +351,9 @@ final class FederatedArtworkSearch {
                     _ = self.accept(result.wallpapers, for: s)
                     s.upstreamHidden += result.hiddenCount
                     if let interpretation = result.appliedInterpretation { s.appliedInterpretation = interpretation }
-                    s.nextPage = result.currentPage == page && result.hasMorePages ? page + 1 : nil
+                    // NASA can consume one additional page when the requested page is fully filtered.
+                    let advanced = route.provider == .nasa && result.currentPage == page + 1
+                    s.nextPage = (result.currentPage == page || advanced) && result.hasMorePages ? result.currentPage + 1 : nil
                     s.status = .ready
                     s.task = nil
                 } catch {
