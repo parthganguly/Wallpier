@@ -386,7 +386,7 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
         // The record's own rights wording, never relabelled as a license.
         if provider == .locFreeToUse { return license }
         let names = ["cc0": "CC0", "pdm": "Public Domain Mark", "cc-by": "CC BY",
-                     "cc-by-sa": "CC BY-SA", "nasa": "NASA media guidelines", "nga open access": "NGA Open Access"]
+                     "cc-by-sa": "CC BY-SA", "nasa": "NASA media guidelines", "jpl-image-use": "JPL Image Use Policy", "nga open access": "NGA Open Access"]
         let name = names[license.lowercased()] ?? license.uppercased()
         return [name, licenseVersion].compactMap { $0 }.joined(separator: " ")
     }
@@ -398,6 +398,11 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
         // Openverse thumbnails are resized, not cropped: the whole picture, at low resolution.
         // A CMA work that can't be set has no live desktop preview at all.
         if provider == .cma, cmaKind != .settable { return nil }
+        if provider == .plasma, let thumbnail = galleryThumbnailURL(large: true),
+           let rendition = PlasmaCatalogAdapter.reviewedPreview(for: thumbnail), width > 0,
+           abs(Double(height) * Double(rendition.pin.width) / Double(width) - Double(rendition.pin.height)) > 1 {
+            return (thumbnail, .croppedThumbnail)
+        }
         // 0 A.D.'s published 640×360 previews disagree with some originals' proportions, so they never claim the framing.
         if provider != .wallhaven {
             let fidelity: PreviewFidelity = provider == .zeroAD ? .croppedThumbnail : .lowResolution
@@ -427,11 +432,30 @@ extension WallpaperReference {
         case .cma?: credit = cmaCreditName
         case .nasa?:
             let line = catalog?.credit?.components(separatedBy: " · ").first
-            credit = line.flatMap { NASACatalogAdapter.isNASACredit($0) ? $0 : nil }
+            credit = line.flatMap { NASACatalogAdapter.isNASACredit($0) || (hasReviewedJPLAttribution && $0 == NASACatalogAdapter.reviewedJPLCredit) ? $0 : nil }
         default: credit = catalog?.credit ?? displayCreator
         }
         guard let credit, !credit.isEmpty, credit != "Unattributed" else { return nil }
         return credit
+    }
+
+    private var hasReviewedJPLAttribution: Bool {
+        guard provider == .nasa, license == "jpl-image-use", licenseURL == NASACatalogAdapter.jplImagePolicy,
+              let work = NASACatalogAdapter.reviewedJPL[wallpaperID] else { return false }
+        return width == work.width && height == work.height
+            && NASACatalogAdapter().allowsMedia(originalURL, id: wallpaperID, original: true)
+    }
+
+    var nasaNonEndorsementNotice: String? {
+        guard provider == .nasa else { return nil }
+        return hasReviewedJPLAttribution
+            ? "\(NASACatalogAdapter.jplNonEndorsement) or this use." : "NASA does not endorse this use."
+    }
+
+    /// Exported copies retain the complete publisher guidance for the reviewed JPL works.
+    var nasaRightsNotice: String? {
+        guard hasReviewedJPLAttribution else { return nasaNonEndorsementNotice }
+        return "Used under the JPL Image Use Policy (\(NASACatalogAdapter.jplImagePolicy.absoluteString)) and NASA media guidelines (\(NASACatalogAdapter.rightsGuidance.absoluteString)). \(NASACatalogAdapter.jplNonEndorsement) or this use."
     }
 }
 

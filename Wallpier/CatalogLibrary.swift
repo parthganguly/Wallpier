@@ -275,7 +275,7 @@ final class CatalogLibrary {
               Self.canUse(current) else {
             throw RemoteProviderError.catalogOriginalIneligible
         }
-        let maximumBytes = provider == .morevna || provider == .wesnoth || provider == .portfolios
+        let maximumBytes = provider == .morevna || provider == .wesnoth || provider == .portfolios || provider == .plasma
             ? adapter.expectedByteCount(for: current.wallpaperID) ?? Self.maximumOriginalBytes
             : Self.maximumOriginalBytes
         let (file, response) = try await transport.download(from: current.originalURL, maximumBytes: maximumBytes,
@@ -362,6 +362,7 @@ final class CatalogLibrary {
             return url.path.hasPrefix("/licenses/") || url.path.hasPrefix("/publicdomain/") ? url : nil
         case "www.gnu.org": return url.path.hasPrefix("/licenses/") ? url : nil
         case "www.nasa.gov": return url.path == "/nasa-brand-center/images-and-media" ? url : nil
+        case "www.jpl.nasa.gov": return ["/jpl-image-use-policy", "/jpl-image-use-policy/"].contains(url.path) ? url : nil
         case "www.nga.gov": return url.path == NGACatalogAdapter.policyPage.path ? url : nil
         default: return nil
         }
