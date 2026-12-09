@@ -2,11 +2,19 @@ import Foundation
 
 // Wellcome Collection images, as a catalog adapter.
 //
-// Search is `catalogue/v2/images` filtered to `locations.license=pdm,cc-0` with `include=source.contributors`. Each
-// image's own IIIF location is re-checked row by row: an IIIF image location, licence exactly PDM or CC0, and only
-// "open" access conditions. A contributor is the creator only when the record gives that contributor an actual role of
-// Artist or Photographer (the live samples carry empty role lists, so most rows are credited to the collection only).
+// Search is `catalogue/v2/images` filtered to `locations.license=pdm,cc-0,cc-by` with `include=source.contributors`.
+// Each image's own IIIF location is re-checked row by row: an IIIF image location, licence exactly PDM, CC0 or CC BY,
+// and only "open" access conditions. A contributor is the creator only when the record gives that contributor an actual
+// role of Artist or Photographer (the live samples carry empty role lists, so most rows are credited to the collection only).
 // True dimensions come from the IIIF v2 info.json, fetched on refresh only, never during search.
+//
+// CC BY 4.0 is admitted narrowly, because the licence makes attribution a condition rather than a courtesy: the
+// location's licence ID must be exactly `cc-by` AND its licence URL must be the canonical 4.0 deed (the ID alone names
+// no version), the location must carry the publisher's own `credit` line (never the "Wellcome Collection" fallback that
+// PDM/CC0 rows get), that line plus any named creator must fit on screen without truncation, and the IIIF info.json must
+// echo the exact canonical `@id` (a missing one is not accepted for CC BY). Anything less is hidden, not downgraded.
+// Browse-only CC BY records retain the complete credit and official artwork link. Wallpier's generic saved-copy
+// workflow does not guarantee that the licence and attribution accompany a file shared outside the app.
 
 struct WellcomeCatalogAdapter: CatalogAdapter {
     static let apiHost = "api.wellcomecollection.org"
@@ -15,6 +23,8 @@ struct WellcomeCatalogAdapter: CatalogAdapter {
     static let pageSize = 20
     static let maximumPages = 100
     static let allowedLicenses: [String: String] = ["pdm": "mark", "cc-0": "zero"]
+    static let ccByLicenseID = "cc-by"
+    static let ccByDeed = "https://creativecommons.org/licenses/by/4.0/"
     static let creatorRoles: Set<String> = ["artist", "photographer"]
     static let thumbnailSize = "!640,640"
     static let previewSize = "!1280,1280"
@@ -38,7 +48,7 @@ struct WellcomeCatalogAdapter: CatalogAdapter {
     }
 
     struct Location: Decodable {
-        struct License: Decodable { let id: String? }
+        struct License: Decodable { let id: String?; let url: String? }
         struct Condition: Decodable {
             struct Status: Decodable { let id: String? }
             let status: Status?
@@ -75,7 +85,7 @@ struct WellcomeCatalogAdapter: CatalogAdapter {
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
         let requested = max(1, min(page, Self.maximumPages))
-        var query = [URLQueryItem(name: "locations.license", value: "pdm,cc-0"),
+        var query = [URLQueryItem(name: "locations.license", value: "pdm,cc-0,\(Self.ccByLicenseID)"),
                      URLQueryItem(name: "include", value: "source.contributors"),
                      URLQueryItem(name: "pageSize", value: String(Self.pageSize)),
                      URLQueryItem(name: "page", value: String(requested))]
@@ -117,8 +127,11 @@ struct WellcomeCatalogAdapter: CatalogAdapter {
         // True dimensions, from the same IIIF image the record licenses.
         let infoURL = CatalogURL.make("https://\(Self.iiifHost)/image/\(iiifID)/info.json", [])
         let info = try await transport.json(IIIFInfo.self, from: infoURL, revalidate: true)
+        // PDM/CC0 keep the original rule (a present `@id` must match). CC BY needs the exact canonical identity to be stated.
+        let canonicalID = "https://\(Self.iiifHost)/image/\(iiifID)"
+        let identityHolds = info.id == canonicalID || (info.id == nil && Self.ccByCredit(of: location) == nil)
         guard let width = info.width, let height = info.height, width > 0, height > 0, width <= 100_000, height <= 100_000,
-              info.id == nil || info.id == "https://\(Self.iiifHost)/image/\(iiifID)" else { throw RemoteProviderError.invalidData }
+              identityHolds else { throw RemoteProviderError.invalidData }
         guard let fresh = Self.reference(from: record, width: width, height: height) else { throw RemoteProviderError.notOpenAccess }
         return fresh
     }
@@ -150,13 +163,27 @@ struct WellcomeCatalogAdapter: CatalogAdapter {
 
     // MARK: Mapping
 
-    /// The first IIIF image location that is PDM or CC0 and whose every access condition is "open".
+    /// The first IIIF image location that is PDM, CC0 or fully attributed CC BY 4.0, and whose every access condition is "open".
     static func eligibleLocation(_ record: ImageRecord) -> Location? {
         (record.locations ?? []).first { location in
-            guard location.locationType?.id == "iiif-image", let license = location.license?.id, allowedLicenses[license] != nil,
+            guard location.locationType?.id == "iiif-image", let license = location.license?.id,
+                  allowedLicenses[license] != nil || (license == ccByLicenseID && ccByCredit(of: location) != nil),
                   let conditions = location.accessConditions, !conditions.isEmpty else { return false }
             return conditions.allSatisfy { $0.status?.id == "open" } && iiifID(of: location) != nil
         }
+    }
+
+    /// The publisher's own credit line for a CC BY 4.0 location, or nil when the location isn't exactly that: licence ID
+    /// `cc-by` with the canonical 4.0 deed URL (either scheme, optional trailing slash; the stored deed is always the
+    /// https one), and a non-empty `credit` that survives display cleanup unchanged, so nothing shown or saved is cut.
+    static func ccByCredit(of location: Location) -> String? {
+        guard location.license?.id == ccByLicenseID, let text = location.license?.url, let deed = URL(string: text),
+              ["http", "https"].contains(deed.scheme?.lowercased()), deed.host?.lowercased() == "creativecommons.org",
+              deed.user == nil, deed.password == nil, deed.port == nil, deed.query == nil, deed.fragment == nil,
+              deed.path == "/licenses/by/4.0" || deed.path == "/licenses/by/4.0/",
+              let raw = location.credit else { return nil }
+        let credit = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return !credit.isEmpty && DisplayText.clean(credit) == credit ? credit : nil
     }
 
     /// `https://iiif.wellcomecollection.org/image/<ID>/info.json` -> `<ID>`; anything else is not a Wellcome image.
@@ -182,22 +209,31 @@ struct WellcomeCatalogAdapter: CatalogAdapter {
 
     static func reference(from record: ImageRecord, width: Int, height: Int) -> WallpaperReference? {
         guard isSafeComponent(record.id), let location = eligibleLocation(record), let iiif = iiifID(of: location),
-              let licenseID = location.license?.id, let licenseDeed = allowedLicenses[licenseID],
+              let licenseID = location.license?.id,
               let workID = record.source?.id, isSafeComponent(workID),
               let original = URL(string: "https://\(iiifHost)/image/\(iiif)/full/full/0/default.jpg"),
               let preview = URL(string: "https://\(iiifHost)/image/\(iiif)/full/\(previewSize)/0/default.jpg"),
               let thumbnail = URL(string: "https://\(iiifHost)/image/\(iiif)/full/\(thumbnailSize)/0/default.jpg"),
               let page = URL(string: "https://\(pageHost)/works/\(workID)/images?id=\(record.id)") else { return nil }
         let creator = Self.creator(of: record.source)
-        var credit = (location.credit?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Wellcome Collection"
-        if let creator { credit = "\(creator.name) · \(credit)" }
+        // CC BY: the publisher's credit line exactly (eligibility guarantees it exists); PDM/CC0: the collection as fallback.
+        let isCCBY = licenseID == ccByLicenseID
+        guard let deed = isCCBY ? ccByDeed : allowedLicenses[licenseID].map({ "https://creativecommons.org/publicdomain/\($0)/1.0/" }) else { return nil }
+        let publisherCredit: String? = isCCBY ? Self.ccByCredit(of: location)
+            : (location.credit?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Wellcome Collection"
+        // A CC BY credit that display cleanup would alter or cut is not admitted rather than shown incomplete.
+        guard let publisherCredit else { return nil }
+        let credit = creator.map { "\($0.name) · \(publisherCredit)" } ?? publisherCredit
+        guard !isCCBY || DisplayText.clean(credit) == credit else { return nil }
         let title = record.source?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isCCBY || title?.isEmpty == false else { return nil }
         return WallpaperReference(
             providerIdentifier: RemoteProviderID.wellcome.rawValue, wallpaperID: record.id, sourcePageURL: page,
-            originalURL: original, previewURL: preview, thumbnailURL: thumbnail, width: width, height: height,
+            originalURL: isCCBY ? page : original, previewURL: preview, thumbnailURL: thumbnail, width: width, height: height,
             uploader: creator?.name, tags: [], cachedLocalPath: nil,
-            title: (title?.isEmpty ?? true) ? nil : title, sourceName: "Wellcome Collection", license: licenseID == "cc-0" ? "cc0" : "pdm",
-            licenseVersion: "1.0", licenseURL: URL(string: "https://creativecommons.org/publicdomain/\(licenseDeed)/1.0/"),
-            catalog: CatalogRecord(creator: creator, credit: credit, browseOnly: false))
+            title: (title?.isEmpty ?? true) ? nil : title, sourceName: "Wellcome Collection",
+            license: isCCBY ? "cc-by" : licenseID == "cc-0" ? "cc0" : "pdm",
+            licenseVersion: isCCBY ? "4.0" : "1.0", licenseURL: URL(string: deed),
+            catalog: CatalogRecord(creator: creator, credit: credit, browseOnly: isCCBY))
     }
 }

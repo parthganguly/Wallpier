@@ -220,6 +220,72 @@ extension WallpierTests {
         }
     }
 
+    func testCatalogWellcomeAdmitsCCBYOnlyWithExactLicenceAndPublisherCredit() throws {
+        let deed = "https://creativecommons.org/licenses/by/4.0/"
+        func record(license: String = "cc-by", url: String? = "https://creativecommons.org/licenses/by/4.0/", credit: String? = "Wellcome Collection", status: String = "open",
+                    role: String? = nil, location: String = "https://iiif.wellcomecollection.org/image/V0026440ER/info.json")
+            throws -> WellcomeCatalogAdapter.ImageRecord {
+            var licenseFields: [String: Any] = ["id": license]
+            if let url { licenseFields["url"] = url }
+            var locationFields: [String: Any] = ["url": location, "locationType": ["id": "iiif-image"], "license": licenseFields,
+                                                 "accessConditions": [["status": ["id": status]]]]
+            if let credit { locationFields["credit"] = credit }
+            var contributors: [[String: Any]] = []
+            if let role { contributors = [["agent": ["id": "usqyr9ur", "label": "J. Thomson"], "roles": [["label": role]]]] }
+            let fields: [String: Any] = ["id": "x6f4u54f", "locations": [locationFields],
+                                         "source": ["id": "h5e3bnr6", "title": "Tharp Mountain Girdlestone. Photograph.", "contributors": contributors]]
+            return try JSONDecoder().decode(WellcomeCatalogAdapter.ImageRecord.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        func reference(_ record: WellcomeCatalogAdapter.ImageRecord) -> WallpaperReference? {
+            WellcomeCatalogAdapter.reference(from: record, width: 1251, height: 1682)
+        }
+
+        // Admitted: exact ID + 4.0 deed + the publisher's own credit, with the creator only from an explicit role.
+        let plain = try XCTUnwrap(reference(try record()))
+        XCTAssertEqual([plain.license, plain.licenseVersion, plain.licenseURL?.absoluteString], ["cc-by", "4.0", deed])
+        XCTAssertEqual(plain.licenseDescription, "CC BY 4.0")
+        XCTAssertEqual(plain.catalog?.credit, "Wellcome Collection")
+        XCTAssertNil(plain.catalog?.creator)
+        XCTAssertEqual(plain.title, "Tharp Mountain Girdlestone. Photograph.")
+        let named = try XCTUnwrap(reference(try record(credit: "  Wellcome\n Collection ", role: "Photographer")))
+        XCTAssertEqual(named.catalog?.credit, "J. Thomson · Wellcome Collection")
+        XCTAssertEqual(named.catalog?.creator?.name, "J. Thomson")
+        XCTAssertNil(try XCTUnwrap(reference(try record(role: "Bookseller"))).catalog?.creator)
+        XCTAssertNotNil(reference(try record(url: "http://creativecommons.org/licenses/by/4.0")))
+
+        // Not admitted: no credit, a different licence or version, an unstated deed, closed access, a foreign image host,
+        // or a credit too long to show whole. The PDM/CC0 fallback credit must not leak into CC BY.
+        let longCredit = String(repeating: "Wellcome Collection ", count: 15)
+        let denied = [try record(credit: nil), try record(credit: "   "), try record(url: nil),
+                      try record(url: "https://creativecommons.org/licenses/by/3.0/"),
+                      try record(url: "https://creativecommons.org/licenses/by-nc/4.0/"),
+                      try record(url: "https://example.com/licenses/by/4.0/"),
+                      try record(license: "cc-by-nc"), try record(license: "cc-by-sa"), try record(status: "restricted"),
+                      try record(location: "https://example.com/image/V0026440ER/info.json"), try record(credit: longCredit)]
+        for candidate in denied { XCTAssertNil(reference(candidate)) }
+        XCTAssertNil(WellcomeCatalogAdapter.eligibleLocation(try record(credit: nil)))
+
+        // PDM and CC0 keep their semantics: no version-4 licence, and the collection fallback when no credit is given.
+        let pdm = try XCTUnwrap(reference(try record(license: "pdm", url: nil, credit: nil)))
+        XCTAssertEqual([pdm.license, pdm.licenseVersion, pdm.catalog?.credit], ["pdm", "1.0", "Wellcome Collection"])
+        XCTAssertEqual(try XCTUnwrap(reference(try record(license: "cc-0", url: nil))).licenseURL?.absoluteString,
+                       "https://creativecommons.org/publicdomain/zero/1.0/")
+
+        // The browse-only record keeps its image and complete credit without granting original or export access.
+        XCTAssertTrue(named.isBrowseOnly)
+        XCTAssertNotNil(named.galleryThumbnailURL(large: false))
+        XCTAssertNotNil(named.useRestriction)
+        XCTAssertNotNil(named.exportRestriction)
+        XCTAssertEqual(named.originalURL, named.sourcePageURL)
+        XCTAssertEqual(CatalogLibrary.licensePage(for: named)?.absoluteString, deed)
+        XCTAssertNotNil(CatalogLibrary.sourcePage(for: named))
+        XCTAssertEqual(named.exportCredit, "J. Thomson · Wellcome Collection")
+        let restored = try JSONDecoder().decode(WallpaperReference.self, from: JSONEncoder().encode(named))
+        XCTAssertEqual(restored, named)
+        XCTAssertTrue(restored.isBrowseOnly)
+        XCTAssertNotNil(restored.exportRestriction)
+    }
+
     func testCatalogNASARejectsThirdPartyCredits() throws {
         func record(photographer: String? = nil, secondary: String? = nil, description: String? = nil) -> NASACatalogAdapter.DataRecord {
             NASACatalogAdapter.DataRecord(center: "JSC", nasa_id: "as10-27-3890", title: "Earth rises", media_type: "image",
