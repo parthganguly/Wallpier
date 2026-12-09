@@ -63,7 +63,7 @@ jobs:
           root="$RUNNER_TEMP/wallpier-release-fixture"
           export TEST_RUNNER_WALLPIER_QA_GUEST_ROOT="$root"
           export TEST_RUNNER_WALLPIER_QA_EXECUTABLE_SHA="$(cat "$root/executable.sha256")"
-          xcodebuild -project Wallpier.xcodeproj -scheme Wallpier \
+          xcodebuild -project Wallpier.xcodeproj -scheme WallpierReleaseQA \
             -configuration Debug -destination 'platform=macOS,arch=x86_64' \
             -derivedDataPath "$RUNNER_TEMP/wallpier-release-observer" \
             -parallel-testing-enabled NO -enableCodeCoverage NO \
