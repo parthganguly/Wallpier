@@ -494,7 +494,11 @@ extension WallpierTests {
         let exact = try XCTUnwrap(URL(string: base + artwork + ".jpg"))
         XCTAssertTrue(pepper.allowsMedia(exact, id: artwork, original: true))
         XCTAssertFalse(pepper.allowsMedia(exact, id: artwork, original: false))
-        let other = "2026-11-04_Cepper-and-Parrot_by-David-Revoy"
+        let reviewed = "2026-11-04_Cepper-and-Parrot_by-David-Revoy"
+        let reviewedOriginal = try XCTUnwrap(URL(string: base + reviewed + ".jpg"))
+        XCTAssertTrue(pepper.allowsMedia(reviewedOriginal, id: reviewed, original: true))
+        XCTAssertFalse(pepper.allowsMedia(reviewedOriginal, id: artwork, original: true))
+        let other = "2016-12-04_User-manual_by-David-Revoy"
         XCTAssertFalse(pepper.allowsMedia(try XCTUnwrap(URL(string: base + other + ".jpg")), id: other, original: true))
         let plasma = PlasmaCatalogAdapter()
         let root = "https://raw.githubusercontent.com/KDE/plasma-workspace-wallpapers/"
