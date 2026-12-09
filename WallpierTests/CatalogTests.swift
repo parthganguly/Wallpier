@@ -233,6 +233,96 @@ extension WallpierTests {
         XCTAssertNil(NASACatalogAdapter.credit(for: record(photographer: "NASA/JPL")))
     }
 
+    private static func nasaPage(_ ids: [String], total: Int = 80) -> CatalogRouteClient.Reply {
+        let items = ids.map { id -> [String: Any] in
+            var record = ["nasa_id": id, "media_type": "image", "center": "JSC"]
+            if id != "uncredited" { record["photographer"] = "NASA" }
+            if id == "shared" { record["secondary_creator"] = "NASA/GSFC/Arizona State University" }
+            let base = "https://images-assets.nasa.gov/image/\(id)/\(id)~"
+            var links = [["rel": "preview", "render": "image", "href": base + (id == "preview-webp" ? "thumb.webp" : "thumb.jpg")]]
+            if id != "no-original" {
+                links.append(["rel": "canonical", "render": "image", "href": base + (id == "tiff" ? "orig.tif" : "orig.jpg")])
+            }
+            return ["data": [record], "links": links]
+        }
+        let collection: [String: Any] = ["items": items, "metadata": ["total_hits": total]]
+        return (200, try! JSONSerialization.data(withJSONObject: ["collection": collection]), "application/json")
+    }
+
+    func testCatalogNASAAdvancesOnlyAfterFilteredPageAndExplainsExclusions() async throws {
+        let server = CatalogRouteClient { url in
+            if url.query?.hasSuffix("&page=1") == true { return Self.nasaPage(["uncredited", "shared", "tiff", "preview-webp", "no-original"]) }
+            return Self.nasaPage(["art002e004438", "art002e004438"])
+        }
+        let library = CatalogLibrary(client: server)
+        let result = try await library.search(.nasa, query: .init(query: ""), page: 1)
+        XCTAssertEqual(server.requests.map(\.query), [1, 2].map { "q=Earth%20horizon&media_type=image&center=JSC&page_size=20&page=\($0)" })
+        XCTAssertEqual(result.wallpapers.map(\.wallpaperID), ["art002e004438"])
+        XCTAssertEqual(result.hiddenCount, 6)
+        XCTAssertEqual(result.hiddenSummary, "NASA images hidden · 1 without confirmed NASA credit · 1 with other or mixed credits · 1 with unsupported original formats · 1 with unsupported preview formats · 1 without a verified original · 1 repeated")
+        XCTAssertEqual(result.currentPage, 2)
+        XCTAssertEqual(result.lastPage, 4)
+        let next = try await library.search(.nasa, query: .init(query: "moon"), page: 3)
+        XCTAssertEqual(next.currentPage, 3)
+        XCTAssertEqual(server.requests.count, 3)
+        XCTAssertEqual(server.requests.last?.query, "q=moon&media_type=image&page_size=20&page=3")
+    }
+
+    @MainActor
+    func testCatalogNASAFederatedLoadMoreResumesAfterLastInspectedPage() async throws {
+        let server = CatalogRouteClient { url in
+            if url.query?.hasSuffix("&page=3") == true { return Self.nasaPage(["art002e004438"], total: 60) }
+            return Self.nasaPage(["uncredited"])
+        }
+        let engine = FederatedArtworkSearch(library: CatalogLibrary(client: server))
+        let initial = expectation(description: "Two filtered pages"), more = expectation(description: "Next unread page")
+        var settled = 0
+        engine.start(query: "moon", sources: [.init(provider: .nasa, query: "moon")]) { snapshot in
+            guard !snapshot.isSearching else { return }
+            settled += 1
+            XCTAssertEqual(snapshot.sources.first?.hiddenCount, 2)
+            if settled == 1 {
+                XCTAssertTrue(snapshot.results.isEmpty)
+                XCTAssertEqual(snapshot.sources.first?.hasMore, true)
+                initial.fulfill()
+            } else {
+                XCTAssertEqual(snapshot.results.map(\.wallpaperID), ["art002e004438"])
+                XCTAssertEqual(snapshot.sources.first?.hasMore, false)
+                more.fulfill()
+            }
+        }
+        await fulfillment(of: [initial], timeout: 3)
+        XCTAssertEqual(server.requests.count, 2)
+        engine.loadMore(.nasa)
+        await fulfillment(of: [more], timeout: 3)
+        XCTAssertEqual(server.requests.count, 3)
+    }
+
+    func testCatalogNASACapsEmptyPagesAndPropagatesErrors() async throws {
+        let server = CatalogRouteClient { url in
+            if url.query?.hasSuffix("&page=2") == true { return (503, Data(), "application/json") }
+            if url.query?.hasSuffix("&page=4") == true { return (200, Data("bad JSON".utf8), "application/json") }
+            if url.query?.hasSuffix("&page=5") == true { return Self.nasaPage([]) }
+            return Self.nasaPage(["shared"], total: 5000)
+        }
+        let library = CatalogLibrary(client: server)
+        let options = CatalogSearchOptions(query: "moon")
+        for (page, expected) in [(1, RemoteProviderError.httpStatus(503)), (3, .invalidData)] {
+            do { _ = try await library.search(.nasa, query: options, page: page); XCTFail("Expected a search error") }
+            catch { XCTAssertEqual(error as? RemoteProviderError, expected) }
+        }
+        for page in [5, 100] {
+            let result = try await library.search(.nasa, query: options, page: page)
+            XCTAssertEqual(result.currentPage, page)
+            XCTAssertFalse(result.hasMorePages)
+        }
+        XCTAssertEqual(server.requests.count, 6)
+        server.beforeReply = { _ in throw CancellationError() }
+        do { _ = try await library.search(.nasa, query: options, page: 1); XCTFail("Expected cancellation") }
+        catch is CancellationError {}
+        XCTAssertEqual(server.requests.count, 7)
+    }
+
     func testCatalogDigitalMediaUsesReviewedFilesAndPinnedUpstream() throws {
         let pepper = PepperCatalogAdapter()
         let base = "https://www.peppercarrot.com/0_sources/0ther/wallpapers/hi-res/"
@@ -245,10 +335,104 @@ extension WallpierTests {
         let plasma = PlasmaCatalogAdapter()
         let root = "https://raw.githubusercontent.com/KDE/plasma-workspace-wallpapers/"
         let suffix = "/PastelHills/contents/images/3200x2000.jpg"
-        let pinned = root + "333c72796f9d9306f51bfb16088ad4e986e76e45" + suffix
+        let pinned = root + PlasmaCatalogAdapter.snapshotRevision + suffix
         XCTAssertTrue(plasma.allowsMedia(try XCTUnwrap(URL(string: pinned)), id: "PastelHills", original: true))
         XCTAssertFalse(plasma.allowsMedia(try XCTUnwrap(URL(string: root + "master" + suffix)), id: "PastelHills", original: true))
         XCTAssertFalse(plasma.allowsMedia(try XCTUnwrap(URL(string: pinned + "?unexpected=1")), id: "PastelHills", original: true))
+        XCTAssertFalse(plasma.allowsMedia(try XCTUnwrap(URL(string: root + "333c72796f9d9306f51bfb16088ad4e986e76e45" + suffix)), id: "PastelHills", original: true))
+    }
+
+    func testCatalogPlasmaUsesVerifiedArchiveWithoutFetchingMaster() async throws {
+        let client = CatalogRouteClient { _ in (503, Data(), "application/json") }
+        let library = CatalogLibrary(client: client)
+        let adapter = PlasmaCatalogAdapter()
+        let options = CatalogSearchOptions(query: "")
+        let first = try await library.search(.plasma, query: options, page: 1)
+        let second = try await library.search(.plasma, query: options, page: 2)
+        let works = first.wallpapers + second.wallpapers
+        XCTAssertEqual(first.total, 27)
+        XCTAssertEqual(first.wallpapers.count, 20)
+        XCTAssertEqual(second.wallpapers.count, 7)
+        XCTAssertEqual(Set(works.map(\.identityKey)).count, 27)
+        XCTAssertTrue(works.allSatisfy(CatalogLibrary.canUse))
+        XCTAssertTrue(works.allSatisfy { $0.displayCredit?.isEmpty == false && $0.originalURL.path.contains(PlasmaCatalogAdapter.snapshotRevision) })
+
+        let pastel = try XCTUnwrap(works.first { $0.wallpaperID == "PastelHills" })
+        XCTAssertEqual(pastel.catalog?.credit, "Lionel")
+        XCTAssertEqual(pastel.licenseDescription, "LGPL 3.0")
+        XCTAssertEqual(pastel.exportRestriction, .exportRightsUnverified)
+        XCTAssertEqual(adapter.expectedByteCount(for: pastel.wallpaperID), 298_654)
+        XCTAssertEqual(adapter.expectedSHA256(for: pastel.wallpaperID), "8a5f3dc3ddc75687b5cc83833acb1ec9ce0b03d6529b2dace584707485447506")
+        let alias = "d3cce90f346c195853314572f5ca2d2026423975"
+        func legacyURL(_ url: URL) throws -> URL {
+            try XCTUnwrap(URL(string: url.absoluteString.replacingOccurrences(of: PlasmaCatalogAdapter.snapshotRevision, with: alias)))
+        }
+        let previous = try WallpaperReference(providerIdentifier: pastel.providerIdentifier, wallpaperID: pastel.wallpaperID,
+            sourcePageURL: legacyURL(pastel.sourcePageURL), originalURL: legacyURL(pastel.originalURL),
+            previewURL: legacyURL(pastel.previewURL), thumbnailURL: legacyURL(pastel.thumbnailURL),
+            width: pastel.width, height: pastel.height, uploader: pastel.uploader, tags: pastel.tags, cachedLocalPath: nil,
+            title: pastel.title, license: pastel.license, licenseVersion: pastel.licenseVersion, licenseURL: pastel.licenseURL,
+            catalog: pastel.catalog)
+        let checked = try await library.checkedReference(for: previous)
+        XCTAssertEqual(checked, pastel)
+        XCTAssertEqual(PlasmaCatalogAdapter.reviewedPreview(for: previous.previewURL)?.url, pastel.previewURL)
+        let wrongPage = try XCTUnwrap(URL(string: previous.sourcePageURL.absoluteString.replacingOccurrences(of: alias, with: String(repeating: "a", count: 40))))
+        XCTAssertFalse(adapter.allowsPage(wrongPage, id: pastel.wallpaperID))
+        let altered = try XCTUnwrap(URL(string: pastel.previewURL.absoluteString + "?modified=1"))
+        XCTAssertFalse(RemoteThumbnailProvider(memoryOnly: true).canLoad(altered))
+        let mismatched = try XCTUnwrap(works.first { $0.wallpaperID == "Canopee" })
+        XCTAssertEqual(mismatched.remotePreview?.fidelity, .croppedThumbnail)
+        XCTAssertTrue(client.requests.isEmpty)
+    }
+
+    func testCatalogPlasmaRejectsChangedOriginalAndThumbnailPayloads() async throws {
+        let originalClient = CatalogRouteClient { _ in (503, Data(), "application/json") }
+        let library = CatalogLibrary(client: originalClient)
+        let list = try await library.search(.plasma, query: .init(query: "Pastel Hills"), page: 1)
+        let work = try XCTUnwrap(list.wallpapers.first)
+        let size = 298_654
+        func jpeg(width: Int, height: Int) -> Data {
+            var bytes = Self.imageData(width: width, height: height, type: "public.jpeg")
+            precondition(bytes.count < size)
+            bytes.append(Data(count: size - bytes.count))
+            return bytes
+        }
+        let wrongBytes = jpeg(width: 3_200, height: 2_000)
+        let wrongDimensions = jpeg(width: 640, height: 400)
+        for (data, mime) in [(Data(wrongBytes.dropLast()), "image/jpeg"), (wrongBytes, "application/octet-stream"),
+                             (wrongDimensions, "image/jpeg"), (wrongBytes, "image/jpeg")] {
+            let client = CatalogRouteClient { _ in (200, data, mime) }
+            do {
+                _ = try await CatalogLibrary(client: client).downloadOriginal(for: work)
+                XCTFail("Changed Plasma original passed its pins")
+            } catch {
+                XCTAssertEqual(error as? RemoteProviderError, .mediaRejected)
+                XCTAssertEqual(client.requests, [work.originalURL])
+            }
+        }
+
+        let png = Self.imageData(width: 20, height: 10)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try png.write(to: file)
+        let hash = try WallpaperHistoryStore.sha256(of: file)
+        let good = PlasmaCatalogAdapter.Rendition(filename: "screenshot.png", width: 20, height: 10, bytes: Int64(png.count), sha256: hash)
+        let otherSize = PlasmaCatalogAdapter.Rendition(filename: "screenshot.png", width: 10, height: 20, bytes: good.bytes, sha256: hash)
+        let otherHash = PlasmaCatalogAdapter.Rendition(filename: "screenshot.png", width: 20, height: 10, bytes: good.bytes, sha256: String(repeating: "0", count: 64))
+        let url = work.previewURL
+        let goodTransport = CatalogTransport(hosts: [PlasmaCatalogAdapter.mediaHost], client: CatalogRouteClient { _ in (200, png, "image/png") })
+        let image = try await RemoteThumbnailProvider.loadPlasmaThumbnail(url: url, pin: good, size: 20, transport: goodTransport)
+        XCTAssertNotNil(image)
+        for (data, mime, pin) in [(Data(png.dropLast()), "image/png", good), (png, "image/jpeg", good),
+                                  (png, "image/png", otherSize), (png, "image/png", otherHash)] {
+            let transport = CatalogTransport(hosts: [PlasmaCatalogAdapter.mediaHost], client: CatalogRouteClient { _ in (200, data, mime) })
+            do {
+                _ = try await RemoteThumbnailProvider.loadPlasmaThumbnail(url: url, pin: pin, size: 20, transport: transport)
+                XCTFail("Changed Plasma preview passed its pins")
+            } catch {
+                XCTAssertEqual(error as? RemoteProviderError, .mediaRejected)
+            }
+        }
     }
 
     func testCatalogInaturalistGatesPhotoLicenseAndKeepsCredit() async throws {
@@ -488,7 +672,7 @@ extension WallpierTests {
         defer { try? FileManager.default.removeItem(at: file) }
         XCTAssertEqual(try WallpaperHistoryStore.sha256(of: file),
                        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-        XCTAssertNil(PlasmaCatalogAdapter().expectedSHA256(for: "PastelHills"))
+        XCTAssertNil(PlasmaCatalogAdapter().expectedSHA256(for: "unreviewed"))
         XCTAssertNil(PortfolioCatalogAdapter().expectedSHA256(for: "unreviewed"))
 
         // A valid PNG of exactly the reviewed dimensions, but not the reviewed bytes.

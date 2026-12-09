@@ -84,21 +84,47 @@ struct NASACatalogAdapter: CatalogAdapter {
         var query = [URLQueryItem(name: "q", value: blank ? Self.defaultQuery : options.trimmedQuery),
                      URLQueryItem(name: "media_type", value: "image")]
         if blank { query.append(URLQueryItem(name: "center", value: Self.defaultCenter)) }
-        query += [URLQueryItem(name: "page_size", value: String(Self.pageSize)), URLQueryItem(name: "page", value: String(requested))]
-        let response = try await transport.json(SearchResponse.self, from: CatalogURL.make("https://\(Self.apiHost)/search", query))
+        query.append(URLQueryItem(name: "page_size", value: String(Self.pageSize)))
 
         var wallpapers: [WallpaperReference] = []
-        var hidden = 0
+        var hidden: [Exclusion: Int] = [:]
         var seen = Set<String>()
-        for item in response.collection.items.prefix(Self.pageSize) {
-            guard let reference = Self.reference(from: item), seen.insert(reference.wallpaperID).inserted else { hidden += 1; continue }
-            wallpapers.append(reference)
+        var current = requested
+        var total = 0
+        var last = 0
+        // A fully filtered page can precede a usable one. Inspect at most one more, without
+        // changing the query or jumping over any matches. Failures still go through normal retry.
+        while true {
+            try Task.checkCancellation()
+            let url = CatalogURL.make("https://\(Self.apiHost)/search", query + [URLQueryItem(name: "page", value: String(current))])
+            let response = try await transport.json(SearchResponse.self, from: url)
+            try Task.checkCancellation()
+            for item in response.collection.items.prefix(Self.pageSize) {
+                switch Self.reference(from: item) {
+                case .success(let reference):
+                    if seen.insert(reference.wallpaperID).inserted { wallpapers.append(reference) }
+                    else { hidden[.duplicate, default: 0] += 1 }
+                case .failure(let reason): hidden[reason, default: 0] += 1
+                }
+            }
+            total = max(response.collection.metadata?.total_hits ?? wallpapers.count, 0)
+            last = total == 0 ? 0 : min((total - 1) / Self.pageSize + 1, Self.maximumPages)
+            if response.collection.items.isEmpty { last = min(current, last) }
+            guard wallpapers.isEmpty, current == requested, current < last else { break }
+            current += 1
         }
-        let total = max(response.collection.metadata?.total_hits ?? wallpapers.count, 0)
-        let computedLast = total == 0 ? 0 : min((total - 1) / Self.pageSize + 1, Self.maximumPages)
-        let last = response.collection.items.isEmpty ? min(requested, computedLast) : computedLast
-        return RemoteSearchPage(wallpapers: wallpapers, currentPage: requested, lastPage: last, total: total,
-                                rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil), hiddenCount: hidden)
+        var reasons: [String] = []
+        var hiddenCount = 0
+        for reason in Exclusion.allCases {
+            if let count = hidden[reason] {
+                hiddenCount += count
+                reasons.append("\(count) \(reason.rawValue)")
+            }
+        }
+        return RemoteSearchPage(wallpapers: wallpapers, currentPage: current, lastPage: last, total: total,
+                                rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil),
+                                hiddenCount: hiddenCount,
+                                hiddenSummary: reasons.isEmpty ? nil : "NASA images hidden · " + reasons.joined(separator: " · "))
     }
 
     // MARK: Refresh
@@ -113,7 +139,7 @@ struct NASACatalogAdapter: CatalogAdapter {
                                      [URLQueryItem(name: "nasa_id", value: nasaID), URLQueryItem(name: "media_type", value: "image")])
         let response = try await transport.json(SearchResponse.self, from: lookup, revalidate: true)
         guard let item = response.collection.items.first(where: { $0.data.first?.nasa_id == nasaID }),
-              let fresh = Self.reference(from: item), fresh.wallpaperID == nasaID else { throw RemoteProviderError.notOpenAccess }
+              case .success(let fresh) = Self.reference(from: item), fresh.wallpaperID == nasaID else { throw RemoteProviderError.notOpenAccess }
         // The exact original must be in the asset manifest.
         let manifestURL = CatalogURL.make("https://\(Self.apiHost)/asset/\(Self.encoded(nasaID))", [])
         let manifest = try await transport.json(AssetManifest.self, from: manifestURL, revalidate: true)
@@ -203,9 +229,20 @@ struct NASACatalogAdapter: CatalogAdapter {
 
     // MARK: Mapping
 
-    static func reference(from item: Item) -> WallpaperReference? {
-        guard let data = item.data.first, data.media_type == "image", let nasaID = data.nasa_id, isSafeID(nasaID),
-              let creditLine = Self.credit(for: data) else { return nil }
+    private enum Exclusion: String, Error, CaseIterable {
+        case missingCredit = "without confirmed NASA credit"
+        case otherCredit = "with other or mixed credits"
+        case unsupported = "with unsupported original formats"
+        case unsupportedPreview = "with unsupported preview formats"
+        case missingOriginal = "without a verified original"
+        case invalid = "with incomplete or invalid links or data"
+        case duplicate = "repeated"
+    }
+
+    private static func reference(from item: Item) -> Result<WallpaperReference, Exclusion> {
+        guard let data = item.data.first, data.media_type == "image", let nasaID = data.nasa_id, isSafeID(nasaID) else {
+            return .failure(.invalid)
+        }
         let adapter = NASACatalogAdapter()
         func find(_ matches: (Link) -> Bool, original: Bool) -> (url: URL, link: Link)? {
             for candidate in item.links ?? [] where matches(candidate) {
@@ -213,23 +250,44 @@ struct NASACatalogAdapter: CatalogAdapter {
             }
             return nil
         }
-        guard let original = find({ $0.rel == "canonical" && $0.render == "image" }, original: true),
-              let thumbnail = find({ $0.rel == "preview" }, original: false) else { return nil }
+        guard let original = find({ $0.rel == "canonical" && $0.render == "image" }, original: true) else {
+            for link in item.links ?? [] where link.rel == "canonical" && link.render == "image" {
+                guard let url = link.href.flatMap(normalizedAssetURL), url.query == nil, url.fragment == nil,
+                      url.deletingPathExtension().path == "/image/\(nasaID)/\(nasaID)~orig",
+                      !url.pathExtension.isEmpty else { continue }
+                return .failure(.unsupported)
+            }
+            return .failure(.missingOriginal)
+        }
+        guard let creditLine = credit(for: data) else {
+            let other = [data.photographer, data.secondary_creator].compactMap(clean).contains { !isNASACredit($0) }
+            return .failure(other || !descriptionIsClean(data.description) ? .otherCredit : .missingCredit)
+        }
+        guard let thumbnail = find({ $0.rel == "preview" }, original: false) else {
+            let renditionPrefix = "/image/\(nasaID)/\(nasaID)~"
+            for link in item.links ?? [] where link.rel == "preview" {
+                guard let url = link.href.flatMap(normalizedAssetURL), url.query == nil, url.fragment == nil,
+                      url.path.hasPrefix(renditionPrefix), !url.pathExtension.isEmpty else { continue }
+                let rendition = url.deletingPathExtension().path.dropFirst(renditionPrefix.count)
+                if ["thumb", "small", "medium", "large"].contains(rendition) { return .failure(.unsupportedPreview) }
+            }
+            return .failure(.invalid)
+        }
         let preview = find({ $0.href?.contains("~medium.") == true }, original: false)
             ?? find({ $0.href?.contains("~small.") == true }, original: false) ?? thumbnail
         var components = URLComponents()
         components.scheme = "https"; components.host = pageHost; components.path = "/details/\(nasaID)"
-        guard let page = components.url, adapter.allowsPage(page, id: nasaID) else { return nil }
+        guard let page = components.url, adapter.allowsPage(page, id: nasaID) else { return .failure(.invalid) }
         // Unknown original dimensions stay 0×0; never a rendition's size.
         let width = original.link.width.flatMap { $0 > 0 ? $0 : nil } ?? 0
         let height = original.link.height.flatMap { $0 > 0 ? $0 : nil } ?? 0
         let known = width > 0 && height > 0
         let title = clean(data.title)
-        return WallpaperReference(
+        return .success(WallpaperReference(
             providerIdentifier: RemoteProviderID.nasa.rawValue, wallpaperID: nasaID, sourcePageURL: page,
             originalURL: original.url, previewURL: preview.url, thumbnailURL: thumbnail.url,
             width: known ? width : 0, height: known ? height : 0, uploader: nil, tags: [], cachedLocalPath: nil,
             title: title, sourceName: "NASA Image and Video Library", license: "nasa", licenseURL: rightsGuidance,
-            catalog: CatalogRecord(creator: nil, credit: "\(creditLine) · NASA Image and Video Library", browseOnly: false))
+            catalog: CatalogRecord(creator: nil, credit: "\(creditLine) · NASA Image and Video Library", browseOnly: false)))
     }
 }

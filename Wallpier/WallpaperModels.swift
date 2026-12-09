@@ -398,6 +398,11 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
         // Openverse thumbnails are resized, not cropped: the whole picture, at low resolution.
         // A CMA work that can't be set has no live desktop preview at all.
         if provider == .cma, cmaKind != .settable { return nil }
+        if provider == .plasma, let thumbnail = galleryThumbnailURL(large: true),
+           let rendition = PlasmaCatalogAdapter.reviewedPreview(for: thumbnail), width > 0,
+           abs(Double(height) * Double(rendition.pin.width) / Double(width) - Double(rendition.pin.height)) > 1 {
+            return (thumbnail, .croppedThumbnail)
+        }
         // 0 A.D.'s published 640×360 previews disagree with some originals' proportions, so they never claim the framing.
         if provider != .wallhaven {
             let fidelity: PreviewFidelity = provider == .zeroAD ? .croppedThumbnail : .lowResolution

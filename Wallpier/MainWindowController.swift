@@ -1572,6 +1572,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 }
                 if query.provider == .opengameart {
                     showStatus(OpenGameArtCatalogAdapter.sampleNotice(), isError: false)
+                } else if let summary = result.hiddenSummary {
+                    showStatus(summary, isError: false)
                 } else if result.hiddenCount > 0 {
                     let reason = query.provider == .weasyl
                         ? "they were not visual, general-audience submissions"
@@ -4751,6 +4753,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             } else if state.discoverProvider == .weasyl {
                 emptyStateView.show(symbolName: "magnifyingglass", title: "No Results",
                                     message: "No Weasyl submission in the frontpage’s recent feed matched. Wallpier filters that feed to visual, general-audience submissions, listed as text only.")
+            } else if state.discoverProvider == .nasa && hiddenResults > 0 {
+                emptyStateView.show(symbolName: "magnifyingglass",
+                                    title: hasUnloadedResults ? "No Eligible NASA Images Yet" : "No Eligible NASA Images",
+                                    message: "Wallpier needs a confirmed NASA credit, a preview and an original JPEG or PNG.",
+                                    action: hasUnloadedResults ? ("Load More", #selector(loadMoreResults(_:)), self) : nil)
             } else if state.discoverProvider.isCatalog {
                 if hasUnloadedResults {
                     emptyStateView.show(symbolName: "magnifyingglass", title: "No Verifiable Results Yet",

@@ -115,8 +115,11 @@ struct WeasylCatalogAdapter: CatalogAdapter {
 
     private func feed(transport: CatalogTransport, cachePolicy: CachePolicy = .allowCache) async throws -> WeasylFeedCache.Feed {
         if cachePolicy == .allowCache, let cached = await cache.current() { return cached }
+        try await cache.throwIfRefused()
         // A lenient wrapper hides one malformed submission without hiding the feed.
-        let entries = try await transport.json([WeasylFeedRecord.Lenient].self, from: Self.frontpage, maximumBytes: Self.maximumFeedBytes)
+        let entries = try await refusalAware {
+            try await transport.json([WeasylFeedRecord.Lenient].self, from: Self.frontpage, maximumBytes: Self.maximumFeedBytes)
+        }
         let records = entries.prefix(Self.maximumFeedRecords).compactMap(\.value)
         let feed = WeasylFeedCache.Feed(totalRecords: records.count, submissions: records.compactMap(Self.eligible))
         await cache.store(feed)
@@ -133,12 +136,24 @@ struct WeasylCatalogAdapter: CatalogAdapter {
             throw RemoteProviderError.invalidData
         }
         if cachePolicy == .allowCache, let cached = await galleryCache.current(for: slug) { return cached }
-        let response = try await transport.json(WeasylGalleryResponse.self, from: url, maximumBytes: Self.maximumFeedBytes)
+        try await cache.throwIfRefused()
+        let response = try await refusalAware {
+            try await transport.json(WeasylGalleryResponse.self, from: url, maximumBytes: Self.maximumFeedBytes)
+        }
         let records = response.submissions.prefix(Self.maximumFeedRecords).compactMap(\.value)
         let mine = records.compactMap(Self.eligible).filter { $0.ownerLogin == slug }
         let sample = WeasylGalleryCache.Sample(totalRecords: records.count, submissions: mine)
         await galleryCache.store(sample, for: slug)
         return sample
+    }
+
+    /// Hold a refusal from either documented route so switching sources does not repeat a blocked request.
+    private func refusalAware<T>(_ request: () async throws -> T) async throws -> T {
+        do { return try await request() }
+        catch RemoteProviderError.httpStatus(403) {
+            await cache.noteRefusal()
+            throw WeasylAccessError.refused
+        }
     }
 
     /// The gallery route's URL for an already-validated login; the slug's strict bounds are what make
@@ -265,6 +280,15 @@ struct WeasylCatalogAdapter: CatalogAdapter {
     }
 }
 
+/// Weasyl declined access to one of the documented catalogue routes.
+enum WeasylAccessError: Error, Equatable, LocalizedError {
+    case refused
+
+    var errorDescription: String? {
+        "Weasyl declined access to its catalogue (HTTP 403). Use View at Source to browse the official website, or try the catalogue again later."
+    }
+}
+
 /// The feed's short, in-memory resting place: one bounded copy, never written to disk, dropped when
 /// its lifetime passes so a later request refetches rather than growing old.
 actor WeasylFeedCache {
@@ -277,8 +301,18 @@ actor WeasylFeedCache {
 
     private var feed: Feed?
     private var fetchedAt: Date?
+    private var refusedAt: Date?
     private let lifetime: TimeInterval
     private let now: () -> Date
+
+    /// Rethrows a recent refusal instead of asking Weasyl again; clears itself after the lifetime.
+    func throwIfRefused() throws {
+        guard let refusedAt else { return }
+        if now().timeIntervalSince(refusedAt) < lifetime { throw WeasylAccessError.refused }
+        self.refusedAt = nil
+    }
+
+    func noteRefusal() { refusedAt = now() }
 
     /// `now` is injected so tests can advance time deterministically.
     init(lifetime: TimeInterval = WeasylFeedCache.defaultLifetime, now: @escaping () -> Date = Date.init) {

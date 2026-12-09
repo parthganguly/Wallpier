@@ -318,6 +318,46 @@ extension WallpierTests {
         XCTAssertEqual(counter.value, 1)
     }
 
+    // MARK: Anti-abuse refusal (HTTP 403)
+
+    func testWeasylHTTP403IsReportedOnceAndNotRepeatedImplicitly() async throws {
+        let counter = WeasylCallCounter()
+        let clock = WeasylMutableClock()
+        let adapter = weasylAdapter(clock)
+        let refusing = CatalogTransport(hosts: ["www.weasyl.com"], client: WeasylFixtureClient(Data("blocked".utf8), counter: counter, status: 403))
+        let account = CatalogCreator(id: "scardonia", name: "Scardonia")
+
+        func assertRefused(_ options: CatalogSearchOptions) async {
+            do {
+                _ = try await adapter.search(options, page: 1, transport: refusing)
+                XCTFail("a 403 must not look like an empty result")
+            } catch {
+                XCTAssertEqual(error as? WeasylAccessError, .refused)
+                XCTAssertTrue(error.localizedDescription.contains("HTTP 403"))
+                XCTAssertTrue(error.localizedDescription.contains("View at Source"))
+            }
+        }
+        await assertRefused(CatalogSearchOptions(query: ""))
+        XCTAssertEqual(counter.value, 1)
+        // Switching back to Weasyl (frontpage or gallery) within the lifetime reports it without asking again.
+        await assertRefused(CatalogSearchOptions(query: ""))
+        await assertRefused(CatalogSearchOptions(query: "", account: account))
+        XCTAssertEqual(counter.value, 1, "no implicit repeat request after a refusal")
+
+        // After the short lifetime an explicit retry asks once more, and a healthy answer works normally.
+        clock.now = clock.now.addingTimeInterval(180)
+        let healthy = weasylTransport(weasylPayload([weasylRecord(300, title: "ok", owner: "o", login: "ok-login")]), counter: counter)
+        let page = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: healthy)
+        XCTAssertEqual(page.wallpapers.map(\.wallpaperID), ["300"])
+        XCTAssertEqual(counter.value, 2)
+
+        // Other failures keep their ordinary error and are not treated as a refusal.
+        let other = WeasylCatalogAdapter(cache: WeasylFeedCache(lifetime: 180, now: { clock.now }))
+        let failing = CatalogTransport(hosts: ["www.weasyl.com"], client: WeasylFixtureClient(Data(), counter: counter, status: 500))
+        do { _ = try await other.search(CatalogSearchOptions(query: ""), page: 1, transport: failing); XCTFail() }
+        catch { XCTAssertEqual(error as? RemoteProviderError, .httpStatus(500)) }
+    }
+
     // MARK: Registry
 
     func testWeasylJoinsTheSourceRegistryWithoutDisturbingTheExistingTen() {
@@ -358,17 +398,19 @@ final class WeasylCallCounter: @unchecked Sendable {
 private struct WeasylFixtureClient: NetworkClient {
     let body: Data
     let counter: WeasylCallCounter
+    let status: Int
 
-    init(_ body: Data, counter: WeasylCallCounter) {
+    init(_ body: Data, counter: WeasylCallCounter, status: Int = 200) {
         self.body = body
         self.counter = counter
+        self.status = status
     }
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         counter.increment()
         let url = try XCTUnwrap(request.url)
         counter.record(url)
-        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]))
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]))
         return (body, response)
     }
 
