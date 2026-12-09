@@ -55,9 +55,13 @@ struct SAAMCatalogAdapter: CatalogAdapter {
             entries = entries.filter { entry in entry.makers.contains { DisplayText.clean($0) == name } }
             hidden = max(0, (catalogue?.records.count ?? 0) - entries.count)
         }
-        let tokens = options.trimmedQuery.split(separator: " ").map(String.init)
+        let tokens = options.trimmedQuery.split(separator: " ").map { SAAMCatalog.SearchWord(String($0)) }
         if !tokens.isEmpty {
-            entries = entries.filter { entry in tokens.allSatisfy { entry.matches($0) } }
+            // Whole-word title/maker/type matches first, then works whose published subject headings supply a
+            // word, then bare fragments — each group in the museum's own artwork-ID order, as before.
+            var groups: [[SAAMCatalog.Entry]] = [[], [], []]
+            for entry in entries { if let rank = entry.rank(tokens) { groups[rank].append(entry) } }
+            entries = Array(groups.joined())
         }
         let total = entries.count
         let lastPage = total == 0 ? 1 : (total + Self.pageSize - 1) / Self.pageSize
