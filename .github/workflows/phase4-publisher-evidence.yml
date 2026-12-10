@@ -1,0 +1,15 @@
+name: Phase IV publisher evidence
+on:
+  push:
+    branches: ['codex/phase4-publisher-evidence']
+permissions:
+  contents: read
+jobs:
+  bounded-publisher-evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: python3 -I Scripts/provider-qa/phase4-publisher-evidence.py
