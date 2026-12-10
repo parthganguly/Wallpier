@@ -87,16 +87,33 @@ def morevna(page, name, thumbnail, preview, mime="image/png"):
     files = (name, thumbnail, preview)
     if any(url not in urls for url in files):
         raise ValueError("Missing one of the three per-work publisher URLs")
-    return dict(page=page, original=image(name, 40 * 1024 * 1024, (mime,)),
+    markers = [tag for tag in re.findall(r"<(?:meta|img|a)\b[^>]*>", source) if name in tag]
+    return dict(page=page, identity_markers=markers[:4], original=image(name, 40 * 1024 * 1024, (mime,)),
                 thumbnail=image(thumbnail, 900_000, (mime,)),
                 preview=image(preview, 2_000_000, (mime,)))
 
+
+def butterfly():
+    fields = "id,photos.id,photos.url,photos.attribution,photos.license_code,photos.hidden,photos.original_dimensions"
+    result = json.loads(get("https://api.inaturalist.org/v2/observations/419415186?fields=" + fields, 600_000)[0])
+    observation = next(item for item in result["results"] if item["id"] == 419415186)
+    photo = next(item for item in observation["photos"] if item["id"] == 772939655)
+    if photo["license_code"] != "cc-by" or photo["hidden"] or not photo["attribution"]:
+        raise ValueError("Photo grant or attribution changed")
+    square = "https://inaturalist-open-data.s3.amazonaws.com/photos/772939655/square.jpg"
+    if photo["url"] != square:
+        raise ValueError("Photo host or path changed")
+    official = image(square.replace("square.jpg", "original.jpg"), 8_000_000, ("image/jpeg",))
+    return dict(photo=photo, original=official)
 
 tasks = {
     "morevna-two-souls-original": lambda: image(
         "https://morevnaproject.org/wp-content/uploads/2021/02/02-03-m.jpg", 1_000_000, ("image/jpeg",)
     ),
     "wellcome-botanical-original": wellcome,
+    "inaturalist-butterfly-original": butterfly,
+    "zeroad-pinned-webp": lambda: image("https://play0ad.com/wp-content/gallery/screenshots/behind_the_skenes_hu_b4de7780e0e8ead2.webp",
+                                         500_000, ("image/webp",)),
     "pepper-temple-of-ah": lambda: pepper("2021-12-15_Episode-36-The-temple-of-Ah"),
     "pepper-episode-30": lambda: pepper("2019-07-20_Episode-30-page-1"),
     "morevna-sorry": lambda: morevna("https://morevnaproject.org/2017/07/19/new-artwork-sorry/", "https://morevnaproject.org/wp-content/uploads/2017/07/2017-07-13-1.png", "https://morevnaproject.org/wp-content/uploads/2017/07/2017-07-13-1-300x200.png", "https://morevnaproject.org/wp-content/uploads/2017/07/2017-07-13-1-1024x683.png"),
