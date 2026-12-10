@@ -3,10 +3,10 @@ import html
 import io
 import json
 import re
-import subprocess
-import tempfile
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from PIL import Image
 
 def get(url, limit):
     class SameHost(HTTPRedirectHandler):
@@ -29,14 +29,15 @@ def image(url, limit, allowed):
     data, mime, final = get(url, limit)
     if mime not in allowed or final != url:
         raise ValueError(f"Unexpected response: {mime} {final}")
-    with tempfile.NamedTemporaryFile() as f:
-        f.write(data)
-        f.flush()
-        size = subprocess.check_output(["identify", "-format", "%m %w %h\n", f.name], text=True).splitlines()
-        if len(size) != 1:
-            raise ValueError("Expected a single frame")
-        subprocess.run(["convert", f.name, "-thumbnail", "64x64", "null:"], check=True)
-    return dict(url=url, mime=mime, bytes=len(data), image=size[0], sha256=hashlib.sha256(data).hexdigest())
+    with Image.open(io.BytesIO(data)) as source:
+        if source.n_frames != 1 or source.width * source.height > 54_000_000:
+            raise ValueError("Unexpected frame count or pixel count")
+        size = f"{source.format} {source.width} {source.height}"
+        source.verify()
+    with Image.open(io.BytesIO(data)) as source:
+        source.load()
+
+    return dict(url=url, mime=mime, bytes=len(data), image=size, sha256=hashlib.sha256(data).hexdigest())
 
 def wellcome():
     record = json.loads(get("https://api.wellcomecollection.org/catalogue/v2/images/y5y34jdb?include=source.contributors", 350_000)[0])

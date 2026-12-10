@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, 'release/**', codex/opus/rc1-import]
   push:
-    branches: [main, 'release/**']
+    branches: [main, 'release/**', '!release/qa-media-phase3']
   workflow_dispatch:
 
 permissions:
