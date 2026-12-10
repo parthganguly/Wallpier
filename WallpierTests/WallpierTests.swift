@@ -9418,7 +9418,7 @@ extension WallpierTests {
         XCTAssertEqual(h.controller.lastExportURL, saved)
         XCTAssertEqual(listing(out), ["Fixture 62.png", "Fixture 62.png.credit.txt"], "The credit is beside it; no part file is left behind")
         let credit = try String(contentsOf: out.appendingPathComponent("Fixture 62.png.credit.txt"), encoding: .utf8)
-        XCTAssertTrue(credit.hasPrefix("Fixture 62\nBy Fixture Photographer\n"), credit)
+        XCTAssertTrue(credit.hasPrefix("Fixture 62\nCredit: Fixture Photographer\n"), credit)
         XCTAssertTrue(credit.contains("License: CC0 1.0"), credit)
         XCTAssertTrue(credit.contains("\nFile: Fixture 62.png\nSHA-256: \(try WallpaperHistoryStore.sha256(of: saved))\n"), credit)
         XCTAssertFalse(credit.contains(out.path), "No local path")

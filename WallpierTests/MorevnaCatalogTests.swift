@@ -293,10 +293,10 @@ extension WallpierTests {
         seed.title = "Biker Bar"
         seed.tags = ["background", "anime", "Ivan Tsarevich"]
         let results = try SimilarWorks.contemporarySuggestions(for: [seed])
-        XCTAssertEqual(results.map(\.reference.wallpaperID), ["inner-light", "truth", "morevna-evening"])
-        for result in results {
+        XCTAssertEqual(results.map(\.reference.wallpaperID), ["inner-light", "truth", "morevna-evening", "sorry", "eleanora"])
+        for (index, result) in results.enumerated() {
             XCTAssertTrue(CatalogLibrary.canUse(result.reference))
-            XCTAssertTrue(result.reason.contains("Character · Marya Morevna"))
+            XCTAssertEqual(result.reason.contains("Character · Marya Morevna"), index < 3)
             XCTAssertTrue(result.reason.contains("Category · Artworks"))
             XCTAssertTrue(result.reason.contains("Creator · Anastasia Mayzhegisheva"))
             XCTAssertFalse(result.reason.contains("Ivan Tsarevich"))

@@ -64,6 +64,23 @@ def prepare(case=None):
         provider, query = CASES[case]
         state = {"version": 2, "currentSource": "discover", "discoverProvider": provider,
                  "catalogQueries": {provider: query}, "rotationInterval": "off"}
+        if case == "wellcome-original":
+            iiif = "https://iiif.wellcomecollection.org/image/L0067157/full"
+            record = {
+                "providerIdentifier": "wellcome", "wallpaperID": "y5y34jdb",
+                "sourcePageURL": "https://wellcomecollection.org/works/c2jj7zfd/images?id=y5y34jdb",
+                "originalURL": iiif + "/full/0/default.jpg",
+                "previewURL": iiif + "/!1280,1280/0/default.jpg",
+                "thumbnailURL": iiif + "/!640,640/0/default.jpg",
+                "width": 7107, "height": 6077, "tags": [],
+                "title": "Curtis's botanical magazine.", "sourceName": "Wellcome Collection",
+                "license": "cc-by", "licenseVersion": "4.0",
+                "licenseURL": "https://creativecommons.org/licenses/by/4.0/",
+                "catalog": {"credit": "Wellcome Collection", "browseOnly": False}
+            }
+            # Use the known image from Favorites; its live original route still has to revalidate all publisher data.
+            state = {"version": 2, "currentSource": "favorites", "favorites": [record], "rotationInterval": "off"}
+            query = ""
         (root / "case.json").write_text(json.dumps({"case": case, "provider": provider, "query": query}))
     (support / "state.json").write_text(json.dumps(state))
     witness = {"runner": "github-hosted", "runID": os.environ["GITHUB_RUN_ID"], "console": user.pw_name}
