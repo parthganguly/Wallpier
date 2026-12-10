@@ -158,6 +158,13 @@ jobs:
             -parallel-testing-enabled NO \
             -only-testing:WallpierUITests/WallpierUITests/testObservePackagedProviderJourney test-without-building
           test -s "$root/provider-observation.json"
+      - name: Preserve Wellcome export diagnostic
+        if: always()
+        run: |
+          root="$RUNNER_TEMP/wallpier-release-fixture"
+          if [[ -d "$root" ]]; then
+            /usr/bin/log show --last 8m --style compact --predicate 'process == "Wallpier" AND eventMessage CONTAINS "Saving a copy failed"' > "$root/export-log.txt" 2>&1 || true
+          fi
       - name: Preserve observation even on failure
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

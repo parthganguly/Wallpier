@@ -212,7 +212,14 @@ final class WallpierUITests: XCTestCase {
         download.click()
         let sheet = window.sheets.firstMatch
         let save = sheet.buttons["Save"].firstMatch
-        XCTAssertTrue(save.waitForExistence(timeout: 35), "The original never reached its Save panel")
+        guard save.waitForExistence(timeout: 35) else {
+            try window.screenshot().pngRepresentation
+                .write(to: output.appendingPathComponent("original-failure.png"), options: .withoutOverwriting)
+            try Data(app.debugDescription.utf8)
+                .write(to: output.appendingPathComponent("original-failure.txt"), options: .withoutOverwriting)
+            XCTFail("The original never reached its Save panel")
+            return
+        }
         let credit = sheet.checkBoxes["Save credit as a text file alongside"].firstMatch
         XCTAssertTrue(credit.exists)
         if morevna, (credit.value as? Int) == 0 { credit.click() }
