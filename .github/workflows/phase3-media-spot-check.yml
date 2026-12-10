@@ -1,0 +1,19 @@
+name: Publisher media spot checks
+on:
+  push:
+    branches: ['release/qa-media-phase3']
+permissions:
+  contents: read
+jobs:
+  exact-media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify bounded primary publisher samples
+        run: |
+          command -v identify
+          command -v convert
+          python3 -I Scripts/provider-qa/phase3-media-spot-check.py
