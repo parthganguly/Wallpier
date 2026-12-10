@@ -30,7 +30,7 @@ def image(url, limit, allowed):
     if mime not in allowed or final != url:
         raise ValueError(f"Unexpected response: {mime} {final}")
     with Image.open(io.BytesIO(data)) as source:
-        if source.n_frames != 1 or source.width * source.height > 54_000_000:
+        if getattr(source, "n_frames", 1) != 1 or source.width * source.height > 54_000_000:
             raise ValueError("Unexpected frame count or pixel count")
         size = f"{source.format} {source.width} {source.height}"
         source.verify()
@@ -77,22 +77,30 @@ def pepper(stem):
     return dict(page=page, original=image(original, 40*1024*1024, ("image/jpeg",)),
                 preview=image(preview, 2_000_000, ("image/jpeg",)))
 
-def morevna(page):
+def morevna(page, name, thumbnail, preview, mime="image/png"):
     source = get(page, 900_000)[0].decode()
     if "Artwork by Anastasia Majzhegisheva (Morevna Project)" not in source or "Creative Commons Attribution 4.0" not in source:
         raise ValueError("Missing work-specific licence or credit")
     urls = sorted(set(re.findall(
         r'https://morevnaproject\.org/wp-content/uploads/(?:2017|2018)/[^"<> ,]+?\.(?:png|jpe?g)', html.unescape(source)
     )))
-    # Report exact page-linked candidates, with no guessed URLs or unrelated gallery downloads.
-    return dict(page=page, raster_urls=urls)
+    files = (name, thumbnail, preview)
+    if any(url not in urls for url in files):
+        raise ValueError("Missing one of the three per-work publisher URLs")
+    return dict(page=page, original=image(name, 40 * 1024 * 1024, (mime,)),
+                thumbnail=image(thumbnail, 900_000, (mime,)),
+                preview=image(preview, 2_000_000, (mime,)))
+
 
 tasks = {
+    "morevna-two-souls-original": lambda: image(
+        "https://morevnaproject.org/wp-content/uploads/2021/02/02-03-m.jpg", 1_000_000, ("image/jpeg",)
+    ),
     "wellcome-botanical-original": wellcome,
     "pepper-temple-of-ah": lambda: pepper("2021-12-15_Episode-36-The-temple-of-Ah"),
     "pepper-episode-30": lambda: pepper("2019-07-20_Episode-30-page-1"),
-    "morevna-sorry": lambda: morevna("https://morevnaproject.org/2017/07/19/new-artwork-sorry/"),
-    "morevna-eleanora": lambda: morevna("https://morevnaproject.org/2018/02/04/new-artwork-eleanora-2/"),
+    "morevna-sorry": lambda: morevna("https://morevnaproject.org/2017/07/19/new-artwork-sorry/", "https://morevnaproject.org/wp-content/uploads/2017/07/2017-07-13-1.png", "https://morevnaproject.org/wp-content/uploads/2017/07/2017-07-13-1-300x200.png", "https://morevnaproject.org/wp-content/uploads/2017/07/2017-07-13-1-1024x683.png"),
+    "morevna-eleanora": lambda: morevna("https://morevnaproject.org/2018/02/04/new-artwork-eleanora-2/", "https://morevnaproject.org/wp-content/uploads/2018/02/2018-02-03-ele.png", "https://morevnaproject.org/wp-content/uploads/2018/02/2018-02-03-ele-300x266.png", "https://morevnaproject.org/wp-content/uploads/2018/02/2018-02-03-ele-1024x908.png"),
 }
 for name, task in tasks.items():
     try:
