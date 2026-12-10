@@ -2049,7 +2049,8 @@ extension WallpierTests {
     }
 
     /// A fake of the Rijksmuseum API: 30 numbers per search page (tokens tok1, tok2, …), 300 in total.
-    private func rijksServer(hostileNext: Bool = false, cc0: Set<String> = [], qualified: Set<String> = []) -> CatalogRouteClient {
+    private func rijksServer(hostileNext: Bool = false, cc0: Set<String> = [], qualified: Set<String> = [],
+                             collaborations: Set<String> = []) -> CatalogRouteClient {
         CatalogRouteClient { url in
             if url.host == "data.rijksmuseum.nl", url.path == "/search/collection" {
                 var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
@@ -2058,14 +2059,17 @@ extension WallpierTests {
                 components.queryItems = components.queryItems?.filter { $0.name != "pageToken" }
                 components.queryItems?.append(URLQueryItem(name: "pageToken", value: "tok\(index + 1)"))
                 if hostileNext { components.host = "evil.example" }
-                let items = (0..<30).map { ["id": "https://id.rijksmuseum.nl/\(200000001 + index * 30 + $0)", "type": "HumanMadeObject"] }
+                let base = components.queryItems?.contains { $0.name == "title" } == true ? 201000001 : 200000001
+                let items = (0..<30).map { ["id": "https://id.rijksmuseum.nl/\(base + index * 30 + $0)", "type": "HumanMadeObject"] }
                 return Self.rijksJSON(["orderedItems": items, "partOf": ["totalItems": 300], "next": ["id": components.url!.absoluteString]])
             }
             if url.host == "data.rijksmuseum.nl", let number = Int(url.lastPathComponent) {
                 let text = String(number)
                 let actor = number % 2 == 0 ? rijksCreatorB : rijksCreatorA
+                let collaborator = actor == rijksCreatorA ? rijksCreatorB : rijksCreatorA
                 if url.query == "_profile=la-framed" {
                     var part: [String: Any] = ["carried_out_by": [["id": actor]]]
+                    if collaborations.contains(text) { part["part"] = [["carried_out_by": [["id": collaborator]]]] }
                     if qualified.contains(text) { part = ["assigned_by": [["assigned": [["id": actor]]]]] }
                     let name = "Maker \(actor.suffix(4))" + (qualified.contains(text) ? " (possibly)" : "")
                     return Self.rijksJSON(["id": "https://id.rijksmuseum.nl/\(text)", "produced_by": [
@@ -2073,6 +2077,12 @@ extension WallpierTests {
                     ]])
                 }
                 return Self.rijksJSON(rijksRecord(text, creator: actor) { record in
+                    if collaborations.contains(text), var work = record["aggregatedCHO"] as? [String: Any],
+                       var makers = work["creator"] as? [[String: Any]] {
+                        makers.append(["id": collaborator, "http://www.w3.org/2004/02/skos/core#prefLabel": ["en": "Co-maker"]])
+                        work["creator"] = makers
+                        record["aggregatedCHO"] = work
+                    }
                     if cc0.contains(text) { record["edmRights"] = "http://creativecommons.org/publicdomain/zero/1.0/" }
                 })
             }
@@ -2283,6 +2293,131 @@ extension WallpierTests {
         XCTAssertFalse(client.requests.contains { $0.host == "iiif.micr.io" })
     }
 
+    func testCatalogRijksMakerTextKeepsDistinctCreditsAndScopeSpecificPages() async throws {
+        let client = rijksServer(cc0: ["200000003"], qualified: ["200000005"], collaborations: ["200000002"])
+        let library = CatalogLibrary(client: client)
+        let title = CatalogSearchOptions(query: "Maker")
+        let maker = CatalogSearchOptions(query: "Maker", rijksScope: .maker)
+        XCTAssertNotEqual(title, maker)
+
+        let titles = try await library.search(.rijksmuseum, query: title, page: 1)
+        let before = client.requests.count
+        let makers = try await library.search(.rijksmuseum, query: maker, page: 1)
+        XCTAssertEqual(client.requests.count - before, 48, "one list, 24 EDM records and 23 rights-qualified Linked Art records")
+        XCTAssertLessThanOrEqual(client.peak, 4)
+        XCTAssertTrue(Set(titles.wallpapers.map(\.wallpaperID)).isDisjoint(with: makers.wallpapers.map(\.wallpaperID)))
+        XCTAssertEqual(makers.wallpapers.count, 23)
+        XCTAssertEqual(Set(makers.wallpapers.compactMap { $0.catalog?.creator?.id }), [rijksCreatorA, rijksCreatorB])
+        let qualified = try XCTUnwrap(makers.wallpapers.first { $0.wallpaperID == "200000005" })
+        XCTAssertNil(qualified.catalog?.creator)
+        XCTAssertNil(qualified.uploader)
+        XCTAssertTrue(qualified.catalog?.credit?.contains("(possibly)") == true)
+
+        let second = try await library.search(.rijksmuseum, query: maker, page: 2)
+        XCTAssertEqual(second.wallpapers.map(\.wallpaperID), (25...48).map { String(200000000 + $0) })
+        XCTAssertEqual(client.requests.filter { $0.path == "/search/collection" }.compactMap(\.query), [
+            "title=Maker&imageAvailable=true", "creator=Maker&imageAvailable=true",
+            "creator=Maker&imageAvailable=true&pageToken=tok1"
+        ])
+        // A same-name pivot may reuse this candidate list, but filters by the verified actor on each work.
+        let pivot = CatalogSearchOptions(query: "", creator: CatalogCreator(id: rijksCreatorA, name: "Maker"))
+        let warmCount = client.requests.count
+        let exact = try await library.search(.rijksmuseum, query: pivot, page: 1)
+        XCTAssertEqual(client.requests.count, warmCount)
+        XCTAssertTrue(exact.wallpapers.contains { $0.wallpaperID == "200000002" }, "nested co-maker is credited in both records")
+        XCTAssertFalse(exact.wallpapers.contains { $0.wallpaperID == "200000004" || $0.wallpaperID == "200000005" })
+        XCTAssertFalse(client.requests.contains { $0.host == "iiif.micr.io" })
+    }
+
+    func testCatalogRijksMakerSearchDistinguishesEmptyAndUnavailableRecords() async throws {
+        let client = CatalogRouteClient { url in
+            if url.path == "/search/collection" {
+                switch url.query {
+                case "creator=Empty&imageAvailable=true":
+                    return Self.rijksJSON(["orderedItems": [], "partOf": ["totalItems": 0]])
+                case "creator=Unread&imageAvailable=true":
+                    return Self.rijksJSON(["orderedItems": [["id": "https://id.rijksmuseum.nl/200000001", "type": "HumanMadeObject"]],
+                                           "partOf": ["totalItems": 1]])
+                default: break
+                }
+            }
+            return (503, Data(), "text/plain")
+        }
+        let library = CatalogLibrary(client: client)
+        func search(_ text: String) async throws -> RemoteSearchPage {
+            try await library.search(.rijksmuseum, query: CatalogSearchOptions(query: text, rijksScope: .maker), page: 1)
+        }
+        let empty = try await search("Empty")
+        XCTAssertEqual(empty.total, 0)
+        XCTAssertTrue(empty.wallpapers.isEmpty)
+        XCTAssertNil(empty.hiddenSummary)
+        let unread = try await search("Unread")
+        XCTAssertEqual(unread.total, 1)
+        XCTAssertEqual(unread.hiddenCount, 1)
+        XCTAssertTrue(unread.hiddenSummary?.contains("Couldn’t read 1 Rijksmuseum work record") == true)
+        _ = try await search("Unread")
+        XCTAssertEqual(client.requests.filter { $0.query == "_profile=edm-framed" }.count, 2)
+        do {
+            _ = try await search("Unavailable")
+            XCTFail("A failed search list must remain retryable.")
+        } catch {
+            XCTAssertEqual(error as? RemoteProviderError, .httpStatus(503))
+        }
+        XCTAssertFalse(client.requests.contains { $0.query?.hasPrefix("title=") == true })
+    }
+
+    @MainActor
+    func testCatalogRijksScopeControlDiscardsLateTitleResults() async throws {
+        let client = rijksServer()
+        let titleStarted = expectation(description: "Title request started")
+        var releaseTitle: AsyncStream<Void>.Continuation!
+        let release = AsyncStream<Void> { releaseTitle = $0 }
+        let titleRelease = Task { for await _ in release { break } }
+        defer { releaseTitle.finish() }
+        client.beforeReply = { url in
+            if url.query == "title=Maker&imageAvailable=true" {
+                titleStarted.fulfill()
+                await titleRelease.value
+            }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WallpierTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (controller, window) = makeCaptureController(root: root, size: NSSize(width: 900, height: 600),
+                                                        appearance: .aqua, catalogLibrary: CatalogLibrary(client: client),
+                                                        thumbnails: RecordingThumbnails(memoryOnly: true),
+                                                        defaults: defaults) { state in
+            state.catalogQueries[RemoteProviderID.rijksmuseum.rawValue] = "Maker"
+        }
+        defer { controller.searchTask?.cancel(); window.close() }
+        let scopes = controller.rijksScopeControl
+        XCTAssertTrue(scopes.isHidden)
+        controller.showDiscover(provider: .rijksmuseum)
+        let old = try XCTUnwrap(controller.searchTask)
+        await fulfillment(of: [titleStarted], timeout: 5)
+        XCTAssertFalse(scopes.isHidden)
+        XCTAssertEqual(scopes.label(forSegment: scopes.selectedSegment), "Title")
+        XCTAssertEqual(scopes.accessibilityLabel(), "Rijksmuseum search scope")
+        scopes.selectedSegment = try XCTUnwrap(RijksSearchScope.allCases.firstIndex(of: .maker))
+        XCTAssertTrue(scopes.sendAction(scopes.action, to: scopes.target))
+        await controller.searchTask?.value
+        releaseTitle.finish()
+        await old.value
+        XCTAssertEqual(controller.remoteResults.map(\.wallpaperID), (1...24).map { String(200000000 + $0) })
+        XCTAssertTrue(window.subtitle.contains("Maker “Maker”"))
+        XCTAssertEqual(controller.state.rijksSearchScope, .maker)
+        XCTAssertEqual(controller.searchField.placeholderString, "Search Rijksmuseum makers")
+        XCTAssertEqual(WallpaperStateStore(stateURL: root.appendingPathComponent("state.json")).load().rijksSearchScope, .maker)
+        controller.showDiscover(provider: .wallhaven)
+        XCTAssertTrue(scopes.isHidden)
+        controller.showDiscover(provider: .rijksmuseum)
+        XCTAssertEqual(scopes.label(forSegment: scopes.selectedSegment), "Maker")
+        XCTAssertEqual(controller.searchField.stringValue, "Maker")
+    }
+
     func testCatalogRijksRefreshRejectsChangedImageAndLabelsTheRendition() async throws {
         let number = "200100001"
         let info = Self.rijksJSON(["id": "https://iiif.micr.io/M\(number)", "width": 40, "height": 30])
@@ -2336,6 +2471,14 @@ extension WallpierTests {
         let work = try XCTUnwrap(RijksCatalogAdapter.reference(from: rijksDecode(rijksRecord("200100001")), number: "200100001"))
         let decoded = try JSONDecoder().decode(WallpaperReference.self, from: JSONEncoder().encode(work))
         XCTAssertEqual(decoded, work)
+        let legacyJSON = #"{"catalogQueries":{"rijksmuseum":"Rembrandt"}}"#
+        let legacy = try JSONDecoder().decode(WallpaperState.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(legacy.rijksSearchScope, .title)
+        XCTAssertEqual(legacy.catalogQueries["rijksmuseum"], "Rembrandt")
+        let futureJSON = #"{"rijksSearchScope":"unknown","catalogQueries":{"rijksmuseum":"Vermeer"}}"#
+        let future = try JSONDecoder().decode(WallpaperState.self, from: Data(futureJSON.utf8))
+        XCTAssertEqual(future.rijksSearchScope, .title)
+        XCTAssertEqual(future.catalogQueries["rijksmuseum"], "Vermeer")
         // A saved record from any earlier build has no native size.
         let old = try JSONDecoder().decode(CatalogRecord.self, from: Data(#"{"browseOnly":false}"#.utf8))
         XCTAssertNil(old.nativeWidth)

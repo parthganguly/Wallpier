@@ -162,6 +162,13 @@ struct WallhavenSearchOptions: Codable, Equatable {
     }
 }
 
+enum RijksSearchScope: String, Codable, CaseIterable {
+    case title
+    case maker
+
+    var displayName: String { self == .title ? "Title" : "Maker" }
+}
+
 /// The remote sources Discover can search. Raw values are the persisted `providerIdentifier`s.
 enum RemoteProviderID: String, Codable, CaseIterable {
     case wallhaven
@@ -564,6 +571,7 @@ struct WallpaperState: Codable, Equatable {
     var openverseSearch = OpenverseSearchOptions()
     var cmaSearch = CMASearchOptions()
     var catalogQueries: [String: String] = [:]
+    var rijksSearchScope: RijksSearchScope = .title
     var favorites: [WallpaperReference] = []
     var collections: [WallpaperCollection] = []
     var selectedCollectionID: UUID?
@@ -634,7 +642,7 @@ struct WallpaperState: Codable, Equatable {
         case version, folderPath, selectedImagePath, selectedDisplayID
         case scalingMode, rotationInterval, shuffleEnabled, displayAssignments, history
         case currentSource, selectedRemoteIdentity, wallhavenSearch, favorites, collections
-        case discoverProvider, openverseSearch, cmaSearch, catalogQueries
+        case discoverProvider, openverseSearch, cmaSearch, catalogQueries, rijksSearchScope
         case selectedCollectionID, activeRotationCollectionID, rotationCursor
     }
 
@@ -665,6 +673,7 @@ struct WallpaperState: Codable, Equatable {
         openverseSearch = (try? container.decodeIfPresent(OpenverseSearchOptions.self, forKey: .openverseSearch)) ?? OpenverseSearchOptions()
         cmaSearch = (try? container.decodeIfPresent(CMASearchOptions.self, forKey: .cmaSearch)) ?? CMASearchOptions()
         catalogQueries = (try? container.decodeIfPresent([String: String].self, forKey: .catalogQueries)) ?? [:]
+        rijksSearchScope = (try? container.decode(RijksSearchScope.self, forKey: .rijksSearchScope)) ?? .title
         favorites = try container.decodeIfPresent([WallpaperReference].self, forKey: .favorites) ?? []
         collections = try container.decodeIfPresent([WallpaperCollection].self, forKey: .collections) ?? []
         selectedCollectionID = try container.decodeIfPresent(UUID.self, forKey: .selectedCollectionID)

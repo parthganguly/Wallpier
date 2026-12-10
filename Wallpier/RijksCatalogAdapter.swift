@@ -191,8 +191,15 @@ struct RijksCatalogAdapter: CatalogAdapter {
         let (wallpapers, hidden) = Self.orderedReferences(numbers, resolved: resolved, creatorID: options.creator?.id)
         var more = false
         if end < total { more = await chain.canServe(key, page: end / size) }
-        return RemoteSearchPage(wallpapers: wallpapers, currentPage: page, lastPage: more ? page + 1 : page, total: total,
-                                rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil), hiddenCount: hidden)
+        var result = RemoteSearchPage(wallpapers: wallpapers, currentPage: page, lastPage: more ? page + 1 : page, total: total,
+                                      rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil), hiddenCount: hidden)
+        if options.rijksScope == .maker, options.creator == nil, !options.trimmedQuery.isEmpty {
+            let unread = Set(numbers.filter { !$0.isEmpty && resolved[$0] == nil }).count
+            if unread > 0 {
+                result.hiddenSummary = "Couldn’t read \(unread) Rijksmuseum work record\(unread == 1 ? "" : "s") on this page. Search again to retry."
+            }
+        }
+        return result
     }
 
     private static func orderedReferences(_ numbers: [String], resolved: [String: Resolved], creatorID: String?)
@@ -214,7 +221,8 @@ struct RijksCatalogAdapter: CatalogAdapter {
         if let creator = options.creator {
             items.append(("creator", String(creator.name.prefix(200))))
         } else if !options.trimmedQuery.isEmpty {
-            items.append(("title", String(options.trimmedQuery.prefix(200))))
+            let field = options.rijksScope == .maker ? "creator" : "title"
+            items.append((field, String(options.trimmedQuery.prefix(200))))
         }
         items.append(("imageAvailable", "true"))
         return items

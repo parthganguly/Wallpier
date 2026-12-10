@@ -55,7 +55,10 @@ struct CatalogSearchOptions: Equatable {
     /// never set together with a creator search.
     let account: CatalogCreator?
 
-    init(query: String, creator: CatalogCreator? = nil, account: CatalogCreator? = nil) {
+    let rijksScope: RijksSearchScope
+
+    init(query: String, creator: CatalogCreator? = nil, account: CatalogCreator? = nil, rijksScope: RijksSearchScope = .title) {
+        self.rijksScope = rijksScope
         self.query = query
         self.creator = creator
         self.account = account
