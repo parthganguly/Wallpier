@@ -1,6 +1,6 @@
 import Foundation
 
-// Three Battle for Wesnoth story landscapes, as one pinned snapshot of the project's own repository.
+// Six Battle for Wesnoth story landscapes, as one pinned snapshot of the project's own repository.
 //
 // These JPEGs are the last checked-in versions before the official WebP conversion.
 // Each image is small enough to use through the same exact, bounded route for browsing
@@ -17,7 +17,7 @@ struct WesnothCatalogAdapter: CatalogAdapter {
     static let copyrightPage = URL(string: "https://wiki.wesnoth.org/Wesnoth:Copyrights")!
     static let tags = ["game artwork", "landscape"]
     static let licenseURL = URL(string: "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html")!
-    static let snapshotDescription = "Searches Wallpier’s pinned snapshot of three \(project) landscapes"
+    static let snapshotDescription = "Searches Wallpier’s pinned snapshot of six \(project) landscapes"
     private static let storyPath = "data/core/images/story/"
 
     static let rotival = CatalogCreator(id: "wesnoth:emilien-rotival", name: "Emilien Rotival (LordBob)")
@@ -47,7 +47,7 @@ struct WesnothCatalogAdapter: CatalogAdapter {
         }
     }
 
-    /// Pinned order (alphabetical by file, as the repository lists them).
+    /// Pinned order: the first three keep their original positions; later additions follow, alphabetical by file.
     static let reviewed: [Work] = [
         Work(id: "landscape-castle", file: "landscape-castle.jpg", title: "Castle Landscape", creator: polikeit,
              width: 1300, height: 970, bytes: 377_987, blobSHA1: "632111782c635e573e6bce5862103e2e9eabb521",
@@ -57,7 +57,16 @@ struct WesnothCatalogAdapter: CatalogAdapter {
              sha256: "f5edfb8479c66082ff5c3f4473dac5a63c480f13d7b35539b37facc53c316993"),
         Work(id: "landscape-mountains-01", file: "landscape-mountains-01.jpg", title: "Mountains Landscape", creator: rotival,
              width: 1280, height: 960, bytes: 199_276, blobSHA1: "cad1348d613db976255d85d9d494bbbcebb14c81",
-             sha256: "8c246e2e08255ff1f634f91fe82dc760e7c56dd7be233cb9966dc752b6ff0d63")
+             sha256: "8c246e2e08255ff1f634f91fe82dc760e7c56dd7be233cb9966dc752b6ff0d63"),
+        Work(id: "landscape-bridge", file: "landscape-bridge.jpg", title: "Bridge Landscape", creator: polikeit,
+             width: 1300, height: 970, bytes: 268_573, blobSHA1: "2bce5c1f962e7e97fc762f8d60b2653577f34479",
+             sha256: "8343320e99c338ae89a35d71b975039b91c7e4bdf7fe51f3689b9a898ed0c153"),
+        Work(id: "landscape-coast", file: "landscape-coast.jpg", title: "Coast Landscape", creator: rotival,
+             width: 1280, height: 960, bytes: 222_232, blobSHA1: "3a6d221870707d7176b939fcdf645fed75add792",
+             sha256: "2ac2c0657ade6d26299f60434a8d7c18ff7bc4531c89e7bfbebf017176e4bf7c"),
+        Work(id: "landscape-hills-02", file: "landscape-hills-02.jpg", title: "Hills Landscape 2", creator: rotival,
+             width: 1280, height: 960, bytes: 236_762, blobSHA1: "db2c5ed1a1d0ff0727ce364c6d93403ec3868f19",
+             sha256: "a868d3988bc00d9e418058e86e5a038153cf9eff5fa80863332a1647f1725be2")
     ]
 
     /// The manifest this adapter serves: the reviewed one, or a test's own stand-in.

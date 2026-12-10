@@ -5,7 +5,8 @@ import XCTest
 extension WallpierTests {
     private static let wesnothCommit = "d865cd6aba70022767c904b427e95e40f51883e1"
     private static let wesnothRaw = "https://raw.githubusercontent.com/wesnoth/wesnoth/\(wesnothCommit)/data/core/images/story/"
-    private static let wesnothIDs = ["landscape-castle", "landscape-hills-01", "landscape-mountains-01"]
+    private static let wesnothIDs = ["landscape-castle", "landscape-hills-01", "landscape-mountains-01",
+                                     "landscape-bridge", "landscape-coast", "landscape-hills-02"]
 
     /// A stand-in for the first reviewed work with the given file's real length, so validation runs without the network.
     private static func wesnothStandIn(_ data: Data) -> WesnothCatalogAdapter.Work {
@@ -31,12 +32,18 @@ extension WallpierTests {
     func testWesnothPinsThreeCommitAnchoredJPEGsWithCreditsAndGPL() throws {
         let works = WesnothCatalogAdapter.reviewed
         XCTAssertEqual(works.map(\.id), Self.wesnothIDs)
-        XCTAssertEqual(works.map { [$0.width, $0.height] }, [[1300, 970], [1280, 960], [1280, 960]])
-        XCTAssertEqual(works.map(\.bytes), [377_987, 221_387, 199_276])
+        XCTAssertEqual(works.map { [$0.width, $0.height] },
+                       [[1300, 970], [1280, 960], [1280, 960], [1300, 970], [1280, 960], [1280, 960]])
+        XCTAssertEqual(works.map(\.bytes), [377_987, 221_387, 199_276, 268_573, 222_232, 236_762])
         XCTAssertEqual(works.map(\.blobSHA1), ["632111782c635e573e6bce5862103e2e9eabb521", "35b7137173e7183c36a6161d9a5389b90ba85529",
-                                               "cad1348d613db976255d85d9d494bbbcebb14c81"])
-        XCTAssertEqual(works.map { $0.sha256.count }, [64, 64, 64])
-        XCTAssertEqual(works.map(\.creator.name), ["Kathrin Polikeit (Kitty)", "Emilien Rotival (LordBob)", "Emilien Rotival (LordBob)"])
+                                               "cad1348d613db976255d85d9d494bbbcebb14c81", "2bce5c1f962e7e97fc762f8d60b2653577f34479",
+                                               "3a6d221870707d7176b939fcdf645fed75add792", "db2c5ed1a1d0ff0727ce364c6d93403ec3868f19"])
+        XCTAssertEqual(works.map(\.sha256).suffix(3), ["8343320e99c338ae89a35d71b975039b91c7e4bdf7fe51f3689b9a898ed0c153",
+                                                       "2ac2c0657ade6d26299f60434a8d7c18ff7bc4531c89e7bfbebf017176e4bf7c",
+                                                       "a868d3988bc00d9e418058e86e5a038153cf9eff5fa80863332a1647f1725be2"])
+        XCTAssertEqual(works.map { $0.sha256.count }, Array(repeating: 64, count: 6))
+        XCTAssertEqual(works.map(\.creator.name), ["Kathrin Polikeit (Kitty)", "Emilien Rotival (LordBob)", "Emilien Rotival (LordBob)",
+                                                   "Kathrin Polikeit (Kitty)", "Emilien Rotival (LordBob)", "Emilien Rotival (LordBob)"])
         for work in works {
             let reference = WesnothCatalogAdapter.reference(for: work)
             XCTAssertEqual(reference.originalURL.absoluteString, Self.wesnothRaw + work.file)
@@ -58,7 +65,7 @@ extension WallpierTests {
             XCTAssertLessThanOrEqual(work.bytes, CatalogLibrary.maximumOriginalBytes)
         }
         XCTAssertEqual(WesnothCatalogAdapter().hosts, ["raw.githubusercontent.com"])
-        XCTAssertNil(WesnothCatalogAdapter().entry("landscape-hills-02"), "only the three approved files")
+        XCTAssertNil(WesnothCatalogAdapter().entry("landscape-hills-03"), "only the six approved files")
     }
 
     func testWesnothSearchAndRefreshNeverTouchTheNetwork() async throws {
@@ -67,19 +74,22 @@ extension WallpierTests {
         let adapter = WesnothCatalogAdapter()
         let all = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: transport)
         XCTAssertEqual(all.wallpapers.map(\.wallpaperID), Self.wesnothIDs)
-        XCTAssertEqual(all.total, 3)
+        XCTAssertEqual(all.total, 6)
         XCTAssertFalse(all.hasMorePages)
         let mountains = try await adapter.search(CatalogSearchOptions(query: "mountain"), page: 1, transport: transport)
         XCTAssertEqual(mountains.wallpapers.map(\.wallpaperID), ["landscape-mountains-01"])
         let byName = try await adapter.search(CatalogSearchOptions(query: "polikeit"), page: 1, transport: transport)
-        XCTAssertEqual(byName.wallpapers.map(\.wallpaperID), ["landscape-castle"])
+        XCTAssertEqual(byName.wallpapers.map(\.wallpaperID), ["landscape-castle", "landscape-bridge"])
+        let coast = try await adapter.search(CatalogSearchOptions(query: "coast"), page: 1, transport: transport)
+        XCTAssertEqual(coast.wallpapers.map(\.wallpaperID), ["landscape-coast"])
         let second = try await adapter.search(CatalogSearchOptions(query: ""), page: 2, transport: transport)
         XCTAssertTrue(second.wallpapers.isEmpty)
 
         let rotival = try await adapter.search(CatalogSearchOptions(query: "", creator: WesnothCatalogAdapter.rotival), page: 1, transport: transport)
-        XCTAssertEqual(rotival.wallpapers.map(\.wallpaperID), ["landscape-hills-01", "landscape-mountains-01"])
+        XCTAssertEqual(rotival.wallpapers.map(\.wallpaperID),
+                       ["landscape-hills-01", "landscape-mountains-01", "landscape-coast", "landscape-hills-02"])
         let polikeit = try await adapter.search(CatalogSearchOptions(query: "", creator: WesnothCatalogAdapter.polikeit), page: 1, transport: transport)
-        XCTAssertEqual(polikeit.wallpapers.map(\.wallpaperID), ["landscape-castle"])
+        XCTAssertEqual(polikeit.wallpapers.map(\.wallpaperID), ["landscape-castle", "landscape-bridge"])
         for unknown in [CatalogCreator(id: "wesnoth:emilien-rotival", name: "Someone Else"),
                         CatalogCreator(id: "david-revoy", name: "David Revoy")] {
             let none = try await adapter.search(CatalogSearchOptions(query: "", creator: unknown), page: 1, transport: transport)
@@ -93,7 +103,7 @@ extension WallpierTests {
         stale.catalog = CatalogRecord(creator: work.creator, credit: "x", gitBlobSHA1: "0000000000000000000000000000000000000000")
         let refreshed = try await adapter.refresh(stale, transport: transport)
         XCTAssertEqual(refreshed, pinned)
-        for stranger in [WallpaperReference(providerIdentifier: pinned.providerIdentifier, wallpaperID: "landscape-hills-02",
+        for stranger in [WallpaperReference(providerIdentifier: pinned.providerIdentifier, wallpaperID: "landscape-hills-03",
                                             sourcePageURL: pinned.sourcePageURL, originalURL: pinned.originalURL,
                                             previewURL: pinned.previewURL, thumbnailURL: pinned.thumbnailURL, width: 1280, height: 960,
                                             uploader: nil, tags: [], cachedLocalPath: nil),
@@ -134,12 +144,12 @@ extension WallpierTests {
         XCTAssertFalse(adapter.allowsPage(try url(page.replacingOccurrences(of: Self.wesnothCommit, with: "master")), id: work.id))
         XCTAssertFalse(adapter.allowsPage(work.pageURL, id: "landscape-castle"))
 
-        // The typed lookup Sol's thumbnail routing uses answers for exactly the three pinned addresses.
+        // The typed lookup Sol's thumbnail routing uses answers for exactly the six pinned addresses.
         for reviewed in WesnothCatalogAdapter.reviewed {
             XCTAssertEqual(WesnothCatalogAdapter.reviewedWork(forMedia: reviewed.mediaURL), reviewed)
         }
         for other in [exact + "?x=1", exact.replacingOccurrences(of: Self.wesnothCommit, with: "master"),
-                      exact.replacingOccurrences(of: "https", with: "http"), Self.wesnothRaw + "landscape-hills-02.jpg"] {
+                      exact.replacingOccurrences(of: "https", with: "http"), Self.wesnothRaw + "landscape-hills-03.jpg"] {
             XCTAssertNil(WesnothCatalogAdapter.reviewedWork(forMedia: try url(other)), other)
         }
         // The library's thumbnail routing (once Wesnoth is registered) draws the same compact file for small and large tiles.
@@ -148,7 +158,15 @@ extension WallpierTests {
         XCTAssertEqual(CatalogLibrary.thumbnail(for: reference, large: true), work.mediaURL)
         XCTAssertEqual(adapter.expectedSHA256(for: work.id), work.sha256)
         XCTAssertEqual(adapter.expectedByteCount(for: work.id), work.bytes)
-        XCTAssertNil(adapter.expectedSHA256(for: "landscape-hills-02"))
+        XCTAssertNil(adapter.expectedSHA256(for: "landscape-hills-03"))
+        // A new work's address is never accepted for another, and each still allows only its own.
+        for added in WesnothCatalogAdapter.reviewed.suffix(3) {
+            XCTAssertTrue(adapter.allowsMedia(added.mediaURL, id: added.id, original: true))
+            XCTAssertFalse(adapter.allowsMedia(added.mediaURL, id: work.id, original: true))
+            XCTAssertFalse(adapter.allowsMedia(work.mediaURL, id: added.id, original: false))
+            XCTAssertTrue(adapter.allowsPage(added.pageURL, id: added.id))
+            XCTAssertEqual(adapter.expectedByteCount(for: added.id), added.bytes)
+        }
     }
 
     func testWesnothValidatesTypeLengthBlobAndJPEGMarkersFromDisk() throws {

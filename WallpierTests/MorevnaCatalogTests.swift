@@ -7,7 +7,8 @@ extension WallpierTests {
     private static let morevnaUploads = "https://morevnaproject.org/wp-content/uploads/2024/03/"
     private static let morevnaBackgroundIDs = ["bar-burning-1", "bar-burning-2", "laboratory", "ruins-of-a-scientific-research-institute-0"]
     private static let morevnaArtworkIDs = ["inner-light", "truth", "morevna-evening", "two-souls"]
-    private static let morevnaIDs = morevnaBackgroundIDs + morevnaArtworkIDs
+    private static let morevnaPostIDs = ["sorry", "eleanora"]
+    private static let morevnaIDs = morevnaBackgroundIDs + morevnaArtworkIDs + morevnaPostIDs
 
     /// A real PNG, so a stand-in manifest can pin its true length and digest without any network.
     private static func morevnaPNG(width: Int, height: Int) throws -> Data {
@@ -66,11 +67,12 @@ extension WallpierTests {
     func testMorevnaIllustrationsHaveSeparateCreatorAndPinnedRasterTypes() throws {
         let adapter = MorevnaCatalogAdapter()
         let illustrations = adapter.works.filter { $0.creator == MorevnaCatalogAdapter.illustrator }
-        XCTAssertEqual(illustrations.map(\.id), Self.morevnaArtworkIDs)
-        XCTAssertEqual(illustrations.map(\.mimeType), ["image/png", "image/png", "image/png", "image/jpeg"])
+        XCTAssertEqual(illustrations.map(\.id), Self.morevnaArtworkIDs + Self.morevnaPostIDs)
+        XCTAssertEqual(illustrations.map(\.mimeType), ["image/png", "image/png", "image/png", "image/jpeg", "image/png", "image/png"])
         for work in illustrations {
             let ref = MorevnaCatalogAdapter.reference(for: work)
-            XCTAssertEqual(ref.catalog?.credit, "Anastasia Mayzhegisheva · Morevna Project")
+            let spelling = work.creditedPost == nil ? "Mayzhegisheva" : "Majzhegisheva"
+            XCTAssertEqual(ref.catalog?.credit, "Anastasia \(spelling) · Morevna Project")
             XCTAssertEqual(ref.licenseDescription, "CC BY 4.0")
             XCTAssertTrue(CatalogLibrary.canUse(ref))
             XCTAssertEqual(work.thumbnail?.mimeType, work.mimeType)
@@ -88,6 +90,19 @@ extension WallpierTests {
         XCTAssertFalse(MorevnaCatalogAdapter.pageConfirms(exactPage.replacingOccurrences(of: "anastasia-mayzhegisheva",
                                                                                         with: "nikolai-mamashev"), work: twoSouls))
         XCTAssertNotEqual(refs.originalURL, refs.thumbnailURL)
+        let sorry = try XCTUnwrap(adapter.entry("sorry"))
+        let source = try XCTUnwrap(sorry.creditedPost)
+        XCTAssertEqual(source.absoluteString, "https://morevnaproject.org/2017/07/19/new-artwork-sorry/")
+        XCTAssertTrue(adapter.allowsPage(source, id: sorry.id))
+        XCTAssertFalse(adapter.allowsPage(source, id: "eleanora"))
+        let post = """
+            <a href="\(MorevnaCatalogAdapter.originalURL(for: sorry).absoluteString)">Image</a>
+            <p>Artwork by Anastasia Majzhegisheva (Morevna Project).</p>
+            <p>License: Creative Commons Attribution 4.0.</p>
+            """
+        XCTAssertTrue(MorevnaCatalogAdapter.pageConfirms(post, work: sorry))
+        XCTAssertFalse(MorevnaCatalogAdapter.pageConfirms(post.replacingOccurrences(of: "4.0", with: "3.0"), work: sorry))
+        XCTAssertFalse(MorevnaCatalogAdapter.pageConfirms(post, work: try XCTUnwrap(adapter.entry("eleanora"))))
     }
 
     func testMorevnaFailsClosedWhileADigestIsPending() {

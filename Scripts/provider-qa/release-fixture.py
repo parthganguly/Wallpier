@@ -21,6 +21,11 @@ CASES = {
     "wellcome-held-out": ("wellcome", "botanical"),
     "pepper-default": ("pepper", ""),
     "pepper-held-out": ("pepper", "Autumn Run"),
+    "pepper-temple": ("pepper", "Temple of Ah"),
+    "morevna-sorry": ("morevna", "Sorry"),
+    "wellcome-original": ("wellcome", "botanical"),
+    "wesnoth-coast": ("wesnoth", "Coast"),
+    "zeroad-webp": ("zeroAD", "Behind the Skenes"),
 }
 
 

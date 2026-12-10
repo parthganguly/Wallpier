@@ -9657,7 +9657,7 @@ extension WallpierTests {
         let credit = out.appendingPathComponent("Dawn.png.credit.txt")
         let expectedCredit = """
             Dawn
-            By A. Painter
+            Credit: A. Painter
             Source: Museum — https://example.org/w/1
             License: CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/
             Original: https://example.org/1.png

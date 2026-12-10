@@ -332,7 +332,7 @@ enum OriginalExport {
         }
         let lines: [String?] = [
             a["title"],
-            a["credit"].map { "By \($0)" },
+            a["credit"].map { "Credit: \($0)" },
             joined(a["source"], a["sourcePage"]).map { "Source: \($0)" },
             joined(a["license"], a["licenseURL"]).map { "License: \($0)" },
             a["rightsNotice"],

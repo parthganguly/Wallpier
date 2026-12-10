@@ -94,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [saam-default, saam-held-out, blender-default, blender-held-out, wellcome-default, wellcome-held-out, pepper-default, pepper-held-out]
+        case: ${{ fromJSON(startsWith(github.ref, 'refs/heads/release/qa-provider-expansion-') && '["pepper-temple","morevna-sorry","wellcome-original","wesnoth-coast","zeroad-webp"]' || '["saam-default","saam-held-out","blender-default","blender-held-out","wellcome-default","wellcome-held-out","pepper-default","pepper-held-out"]') }}
     env:
       WALLPIER_QA_CASE: ${{ matrix.case }}
     steps:
@@ -131,6 +131,9 @@ jobs:
             blender-*) url='https://download.blender.org/demo-files/archives/textures/backgrounds/backgrounds_tos_spaceport/backgrounds_tos_spaceport-color-l.jpg' ;;
             wellcome-*) url='https://api.wellcomecollection.org/catalogue/v2/images?pageSize=1&locations.license=pdm%2Ccc-0' ;;
             pepper-*) url='https://www.peppercarrot.com/en/wallpapers/index.html' ;;
+            morevna-*) url='https://morevnaproject.org/wp-content/uploads/2017/07/2017-07-13-1-300x200.png' ;;
+            wesnoth-*) url='https://raw.githubusercontent.com/wesnoth/wesnoth/d865cd6aba70022767c904b427e95e40f51883e1/data/core/images/story/landscape-coast.jpg' ;;
+            zeroad-*) url='https://play0ad.com/wp-content/gallery/screenshots/behind_the_skenes_hu_b4de7780e0e8ead2.webp' ;;
             *) exit 1 ;;
           esac
           # Independent sample only: this does not prove the app requested the same URL.

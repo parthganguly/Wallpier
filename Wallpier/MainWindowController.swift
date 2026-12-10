@@ -59,6 +59,8 @@ private enum DiscoverQuery: Equatable {
         case .wallhaven(let o): return o.resultsDescription
         case .openverse(let o): return o.resultsDescription
         case .cma(let o): return o.resultsDescription
+        case .catalog(.rijksmuseum, let options) where !trimmedQuery.isEmpty:
+            return "\(options.rijksScope.displayName) “\(trimmedQuery)”"
         case .catalog: return trimmedQuery.isEmpty ? "Browse" : "“\(trimmedQuery)”"
         }
     }
@@ -295,7 +297,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .cma: return .cma(state.cmaSearch)
         default:
             let id = state.discoverProvider
-            return .catalog(id, CatalogSearchOptions(query: state.catalogQueries[id.rawValue] ?? ""))
+            let query = state.catalogQueries[id.rawValue] ?? ""
+            return .catalog(id, CatalogSearchOptions(query: query, rijksScope: id == .rijksmuseum ? state.rijksSearchScope : .title))
         }
     }
     /// Closing the preview, by any path, cancels its pending detail request so reopening can ask again.
@@ -314,6 +317,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     // Search and filters
     let searchField: NSSearchField = SearchField()
     private var searchToolbarItem: NSSearchToolbarItem?
+    let rijksScopeControl = NSSegmentedControl(labels: RijksSearchScope.allCases.map(\.displayName), trackingMode: .selectOne,
+                                               target: nil, action: nil)
     let categoryPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     private let resolutionPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     private let aspectPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -616,6 +621,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         searchField.target = self; searchField.action = #selector(search(_:))
         searchField.delegate = self
         searchField.sendsWholeSearchString = true
+        rijksScopeControl.controlSize = .small
+        rijksScopeControl.target = self
+        rijksScopeControl.action = #selector(changeRijksScope(_:))
+        rijksScopeControl.setAccessibilityLabel("Rijksmuseum search scope")
+        rijksScopeControl.toolTip = "Search the Rijksmuseum by work title or maker name"
         configureSearchField()
         categoryPopUp.addItems(withTitles: WallhavenCategory.allCases.map(\.displayName))
         resolutionPopUp.addItems(withTitles: ["At Least Display Size", "Any Resolution", "1080p or Larger", "1440p or Larger", "4K or Larger"])
@@ -741,7 +751,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         loadMoreButton.toolTip = "Load the next page of Openverse results"
         reviewSourceButton.toolTip = selectedReference?.useRestriction?.errorDescription
         loadMoreButton.isHidden = true
-        discoverBar.leadingGroup.setViews([categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp, openverseLicensePopUp, openverseNoticeLabel, cmaNoticeLabel, weasylNoticeLabel], in: .leading)
+        discoverBar.leadingGroup.setViews([categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp, openverseLicensePopUp,
+                                           openverseNoticeLabel, cmaNoticeLabel, weasylNoticeLabel, rijksScopeControl], in: .leading)
         pendingSearchLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         pendingSearchLabel.textColor = .secondaryLabelColor
         pendingSearchLabel.lineBreakMode = .byTruncatingTail
@@ -1308,6 +1319,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                : state.discoverProvider == .opengameart ? "Filter this OpenGameArt sample" : "Filter \(discoverName) wallpapers")
             : "Search \(discoverName)"
         switch state.discoverProvider {
+        case .rijksmuseum:
+            rijksScopeControl.selectedSegment = RijksSearchScope.allCases.firstIndex(of: state.rijksSearchScope) ?? 0
+            searchField.placeholderString = state.rijksSearchScope == .title ? "Search Rijksmuseum titles" : "Search Rijksmuseum makers"
+            searchField.setAccessibilityHelp(searchField.placeholderString)
         case .wallhaven: searchField.setAccessibilityHelp("Searches safe-for-work wallpapers on Wallhaven")
         case .openverse: searchField.setAccessibilityHelp("Searches openly licensed Wikimedia Commons images on Openverse")
         case .portfolios: searchField.setAccessibilityHelp("Searches Wallpier’s reviewed collection of openly licensed illustrations and game scenes")
@@ -1413,6 +1428,13 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
               state.discoverProvider == .plasma || state.discoverProvider == .nasa else { return }
         searchField.stringValue = ""
         search(sender)
+    }
+
+    @objc private func changeRijksScope(_ sender: NSSegmentedControl) {
+        guard state.discoverProvider == .rijksmuseum, RijksSearchScope.allCases.indices.contains(sender.selectedSegment) else { return }
+        state.rijksSearchScope = RijksSearchScope.allCases[sender.selectedSegment]
+        configureSearchField()
+        searchOptionChanged(sender)
     }
 
     @objc private func searchOptionChanged(_ sender: Any?) {
@@ -2399,9 +2421,12 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             }
             try Task.checkCancellation()
             let offersCreditFile = !labels.attribution.isEmpty
+            let requiresCreditFile = labels.attribution["provider"] == RemoteProviderID.wellcome.rawValue
+                && labels.attribution["license"] == "CC BY 4.0"
             choice = await chooseDestination(name: name, kind: kind, isLocal: isLocal,
                                              protectedRoots: protectedRoots, credit: panelCredit, isDataset: isDatasetImage(item),
-                                             publishedJPEG: isPublishedJPEGExport(item), offersCreditFile: offersCreditFile)
+                                             publishedJPEG: isPublishedJPEGExport(item), offersCreditFile: offersCreditFile,
+                                             requiresCreditFile: requiresCreditFile)
             try Task.checkCancellation()
             guard let destination = choice else {
                 showStatus("", isError: false)
@@ -2413,7 +2438,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             }
             defer { savingNote.cancel() }
             let froms = labels.whereFroms, attribution = labels.attribution
-            let withCredit = offersCreditFile && savesCreditFile
+            let withCredit = offersCreditFile && (requiresCreditFile || savesCreditFile)
             let write = Task.detached(priority: .userInitiated) {
                 try OriginalExport.write(source, to: destination, protectedRoots: protectedRoots, whereFroms: froms,
                                          attribution: attribution, creditFile: withCredit)
@@ -2457,7 +2482,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             return "\(label). Rights not stated; the original owner retains copyright. For personal use."
         }
         // SAAM's own credit line already opens with the museum's name; don't repeat it.
-        if reference.provider == .saam {
+        if reference.provider == .saam || reference.provider == .wellcome {
             return [reference.exportCredit, reference.licenseDescription].compactMap { $0 }.joined(separator: " · ")
         }
         var fields = [reference.sourceDisplayName] + [reference.exportCredit, reference.licenseDescription].compactMap { $0 }
@@ -2518,7 +2543,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func chooseDestination(name: String, kind: OriginalKind, isLocal: Bool, protectedRoots: [URL],
                                    credit: String?, isDataset: Bool = false, publishedJPEG: Bool = false,
-                                   offersCreditFile: Bool = false) async -> URL? {
+                                   offersCreditFile: Bool = false, requiresCreditFile: Bool = false) async -> URL? {
         if let exportDestinationOverride { return await exportDestinationOverride(name, kind) }
         guard !Task.isCancelled else { return nil }
         let panel = NSSavePanel()
@@ -2526,8 +2551,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         // labels are the same either way; the text file is what survives mail, uploads and non-Mac disks.
         let creditCheckbox = offersCreditFile ? NSButton(checkboxWithTitle: "Save credit as a text file alongside", target: nil, action: nil) : nil
         if let creditCheckbox {
-            creditCheckbox.state = savesCreditFile ? .on : .off
-            creditCheckbox.toolTip = "Title, artist, source and license in a small text file that travels with the image."
+            creditCheckbox.state = requiresCreditFile || savesCreditFile ? .on : .off
+            creditCheckbox.isEnabled = !requiresCreditFile
+            creditCheckbox.toolTip = "Title, credit, source and license in a small text file that travels with the image."
             let accessory = NSView()
             creditCheckbox.translatesAutoresizingMaskIntoConstraints = false
             accessory.addSubview(creditCheckbox)
@@ -2565,7 +2591,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         } onCancel: {
             Task { @MainActor in panel.cancel(nil) }
         }
-        if chosen != nil, let creditCheckbox { savesCreditFile = creditCheckbox.state == .on }
+        if chosen != nil, !requiresCreditFile, let creditCheckbox { savesCreditFile = creditCheckbox.state == .on }
         return chosen
     }
 
@@ -4573,6 +4599,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let source = state.discoverProvider
         [categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp].forEach { $0.isHidden = source != .wallhaven }
         [openverseLicensePopUp, openverseNoticeLabel].forEach { $0.isHidden = source != .openverse }
+        rijksScopeControl.isHidden = source != .rijksmuseum
         cmaNoticeLabel.isHidden = source != .cma
         weasylNoticeLabel.isHidden = source != .weasyl
         // Blank browsing lists open-access works with images; typed text searches all public records.
@@ -4771,6 +4798,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 } else {
                     emptyStateView.show(symbolName: "magnifyingglass", title: "No Results",
                                         message: "No wide, large Wikimedia Commons JPEGs with this public-domain license matched on Openverse." + hidden)
+                }
+            } else if state.discoverProvider == .rijksmuseum, state.rijksSearchScope == .maker, !draftQuery.trimmedQuery.isEmpty {
+                if totalResults == 0 {
+                    emptyStateView.show(symbolName: "magnifyingglass", title: "No Matching Works",
+                                        message: "The Rijksmuseum returned no works with images for this maker name.")
+                } else {
+                    emptyStateView.show(symbolName: "magnifyingglass", title: "No Verified Works",
+                                        message: "The Rijksmuseum returned matches, but Wallpier couldn’t verify an eligible work on the pages loaded.",
+                                        action: hasUnloadedResults ? ("Load More", #selector(loadMoreResults(_:)), self) : ("Search Again", #selector(search(_:)), self))
                 }
             } else if state.discoverProvider == .weasyl {
                 emptyStateView.show(symbolName: "magnifyingglass", title: "No Results",

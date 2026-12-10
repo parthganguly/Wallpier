@@ -148,6 +148,11 @@ final class WallpierUITests: XCTestCase {
         try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys])
             .write(to: root.appendingPathComponent("provider-observation.json"), options: .withoutOverwriting)
 
+        if let journey = testCase["case"], ["morevna-sorry", "wellcome-original"].contains(journey) {
+            try verifyPackagedOriginal(in: app, window: window, from: visible, journey: journey,
+                                       executableSHA: expectedSHA, output: root)
+        }
+
         if testCase["case"] == "saam-default" {
             // Select only an identified, hittable gallery card. Never dispatch Return or a wallpaper command.
             guard let selected = visible.first(where: { $0.isHittable }) else {
@@ -184,6 +189,63 @@ final class WallpierUITests: XCTestCase {
             try JSONSerialization.data(withJSONObject: previewReceipt, options: [.prettyPrinted, .sortedKeys])
                 .write(to: root.appendingPathComponent("preview-observation.json"), options: .withoutOverwriting)
         }
+    }
+
+    private func verifyPackagedOriginal(in app: XCUIApplication, window: XCUIElement, from cards: [XCUIElement],
+                                        journey: String, executableSHA: String, output: URL) throws {
+        let morevna = journey == "morevna-sorry"
+        let card = try XCTUnwrap(cards.first { $0.isHittable && (morevna ? $0.label == "Sorry" : $0.label.hasPrefix("Curtis")) })
+        let title = card.label
+        card.click()
+
+        let files = FileManager.default
+        let downloads = try XCTUnwrap(files.urls(for: .downloadsDirectory, in: .userDomainMask).first)
+        func contents() throws -> Set<URL> {
+            Set(try files.contentsOfDirectory(at: downloads, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]))
+        }
+        let before = try contents()
+        let menu = app.menuBars.menuBarItems["Wallpaper"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.click()
+        let download = menu.menuItems["Download Original…"]
+        XCTAssertTrue(download.exists && download.isEnabled)
+        download.click()
+        let sheet = window.sheets.firstMatch
+        let save = sheet.buttons["Save"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 35), "The original never reached its Save panel")
+        let credit = sheet.checkBoxes["Save credit as a text file alongside"].firstMatch
+        XCTAssertTrue(credit.exists)
+        if morevna, (credit.value as? Int) == 0 { credit.click() }
+        if !morevna { XCTAssertFalse(credit.isEnabled, "The original must carry its publisher credit") }
+        save.click()
+
+        let deadline = Date().addingTimeInterval(20)
+        var added = try contents().subtracting(before)
+        while added.count < 2 && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            added = try contents().subtracting(before)
+        }
+        let image = try XCTUnwrap(added.first { ["jpg", "jpeg", "png"].contains($0.pathExtension.lowercased()) })
+        let creditURL = image.deletingLastPathComponent().appendingPathComponent(image.lastPathComponent + ".credit.txt")
+        XCTAssertTrue(added.contains(creditURL))
+        let bytes = try Data(contentsOf: image)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let text = try String(contentsOf: creditURL, encoding: .utf8)
+        XCTAssertTrue(text.contains("SHA-256: \(digest)"))
+        XCTAssertTrue(text.contains("License: CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/"))
+        if morevna {
+            XCTAssertEqual(digest, "e58481de7e609c802a0742c2b08c48557b83bfaf638b2de9e0e2b9e8d63d2192")
+            XCTAssertTrue(text.contains("Credit: Anastasia Majzhegisheva · Morevna Project"))
+        } else {
+            XCTAssertTrue(text.contains("Wellcome Collection"))
+            XCTAssertTrue(text.contains("Original: https://iiif.wellcomecollection.org/image/"))
+            XCTAssertTrue(text.contains("/full/full/0/default.jpg"))
+        }
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: bytes))
+        let receipt: [String: Any] = ["selectedTitle": title, "executableSHA256": executableSHA,
+            "originalSHA256": digest, "bytes": bytes.count, "width": bitmap.pixelsWide, "height": bitmap.pixelsHigh, "credit": text]
+        try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys, .prettyPrinted])
+            .write(to: output.appendingPathComponent("original-observation.json"), options: .withoutOverwriting)
     }
 
     private func galleryFixtureSamples(in data: Data) throws -> Int {

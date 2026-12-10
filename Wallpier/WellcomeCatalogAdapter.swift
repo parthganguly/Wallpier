@@ -13,9 +13,8 @@ import Foundation
 // no version), the location must carry the publisher's own `credit` line (never the "Wellcome Collection" fallback that
 // PDM/CC0 rows get), that line plus any named creator must fit on screen without truncation, and the IIIF info.json must
 // echo the exact canonical `@id` (a missing one is not accepted for CC BY). Anything less is hidden, not downgraded.
-// Browse-only CC BY records retain the complete credit and official artwork link. Wallpier's generic saved-copy
-// workflow does not guarantee that the licence and attribution accompany a file shared outside the app.
-
+// CC BY records retain the publisher's complete credit. Original retrieval revalidates the open image location
+// and exact IIIF identifier. An exported CC BY copy is paired with its portable credit file.
 struct WellcomeCatalogAdapter: CatalogAdapter {
     static let apiHost = "api.wellcomecollection.org"
     static let iiifHost = "iiif.wellcomecollection.org"
@@ -229,11 +228,11 @@ struct WellcomeCatalogAdapter: CatalogAdapter {
         guard !isCCBY || title?.isEmpty == false else { return nil }
         return WallpaperReference(
             providerIdentifier: RemoteProviderID.wellcome.rawValue, wallpaperID: record.id, sourcePageURL: page,
-            originalURL: isCCBY ? page : original, previewURL: preview, thumbnailURL: thumbnail, width: width, height: height,
+            originalURL: original, previewURL: preview, thumbnailURL: thumbnail, width: width, height: height,
             uploader: creator?.name, tags: [], cachedLocalPath: nil,
             title: (title?.isEmpty ?? true) ? nil : title, sourceName: "Wellcome Collection",
             license: isCCBY ? "cc-by" : licenseID == "cc-0" ? "cc0" : "pdm",
             licenseVersion: isCCBY ? "4.0" : "1.0", licenseURL: URL(string: deed),
-            catalog: CatalogRecord(creator: creator, credit: credit, browseOnly: isCCBY))
+            catalog: CatalogRecord(creator: creator, credit: credit))
     }
 }
