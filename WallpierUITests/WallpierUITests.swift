@@ -148,12 +148,12 @@ final class WallpierUITests: XCTestCase {
         try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys])
             .write(to: root.appendingPathComponent("provider-observation.json"), options: .withoutOverwriting)
 
-        if let journey = testCase["case"], ["morevna-sorry", "wellcome-original", "openverse-ccby-original", "nasa-staff-original"].contains(journey) {
+        if let journey = testCase["case"], ["morevna-sorry", "wellcome-original", "openverse-ccby-original", "nasa-staff-original", "inat-verified-original", "artic-monet-visual"].contains(journey) {
             try verifyPackagedOriginal(in: app, window: window, from: visible, journey: journey,
                                        executableSHA: expectedSHA, output: root)
         }
 
-        if ["saam-default", "openverse-ccby-search"].contains(testCase["case"] ?? "") {
+        if ["saam-default", "openverse-ccby-search", "openverse-windmill-verified", "openverse-windmill-cc0", "openverse-windmill-pdm", "inat-kingfisher-verified", "inat-kingfisher-cc0"].contains(testCase["case"] ?? "") {
             // Select only an identified, hittable gallery card. Never dispatch Return or a wallpaper command.
             guard let selected = visible.first(where: { $0.isHittable }) else {
                 try Data("No hittable provider card; preview not run".utf8)
@@ -205,6 +205,12 @@ final class WallpierUITests: XCTestCase {
         case "openverse-ccby-original":
             expected = ("Basilica of Saint Denis, Paris, France", "710704811e46450354941d21fcbb29b362361535f098a38c0d1e5681f66e4444",
                         "Ninaras", 2915, 2057, true)
+        case "inat-verified-original":
+            expected = ("Bird photograph by Toby A", "0bea73a16150cf9d5483b19cd2ca0f358fa75205f57a63e1219ee39bf273df0e",
+                        "(c) Toby A, some rights reserved (CC BY)", 1723, 2048, true)
+        case "artic-monet-visual":
+            expected = ("Cliff Walk at Pourville", "f2953408154b2d8d39b4da88a4492463b3a987b21f7cf7ea00a9346b407982c7",
+                        "Claude Monet", 2807, 2251, false)
         case "nasa-staff-original":
             expected = ("Orion's Neutral Buoyancy Lab (NBL) Activities",
                         "5d019e9eb17ec2cbe98b9fa808de6e3a10c7d69edce4294d563a8688d3f20625",
@@ -212,9 +218,14 @@ final class WallpierUITests: XCTestCase {
         default:
             throw XCTSkip("No original verification is defined for this journey")
         }
-        licence = journey == "nasa-staff-original"
-            ? "License: NASA media guidelines — https://www.nasa.gov/nasa-brand-center/images-and-media/"
-            : "License: CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/"
+        switch journey {
+        case "nasa-staff-original":
+            licence = "License: NASA media guidelines — https://www.nasa.gov/nasa-brand-center/images-and-media/"
+        case "artic-monet-visual":
+            licence = "License: Public Domain Mark 1.0 — https://creativecommons.org/publicdomain/mark/1.0/"
+        default:
+            licence = "License: CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/"
+        }
         let card = try XCTUnwrap(cards.first { $0.isHittable && $0.label == expected.title })
         let title = card.label
         card.click()

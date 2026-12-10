@@ -7130,6 +7130,10 @@ extension WallpierTests {
         XCTAssertEqual(ref.catalog?.originalContentSHA1, sha)
         XCTAssertEqual(ref.licenseDescription, "CC BY 4.0")
         XCTAssertEqual(ref.displayTitle, "Publisher Artwork")
+        let caption = await MainWindowController.attribution(for: ref)
+        XCTAssertEqual(caption?.string, "CC BY 4.0 · Verified by Wallpier · Source: Wikimedia Commons")
+        let count = await MainWindowController.discoverResultCount(loaded: 3, total: 240, provider: .openverse)
+        XCTAssertEqual(count, "3 shown · 240 source matches")
         let restored = try JSONDecoder().decode(WallpaperReference.self, from: JSONEncoder().encode(ref))
         XCTAssertEqual(restored, ref)
         XCTAssertNil(restored.useRestriction)
@@ -10420,7 +10424,7 @@ extension WallpierTests {
             XCTAssertEqual(entry.footerGuidance, provider.sourceCapability.footerGuidance)
             XCTAssertEqual(entry.isSelected, provider == .blenderArchive)
         }
-        XCTAssertEqual(RemoteProviderID.artic.sourceCapability, .textCatalogLinks)
+        XCTAssertEqual(RemoteProviderID.artic.sourceCapability, .mixedImagesAndLinks)
         XCTAssertEqual(RemoteProviderID.weasyl.sourceCapability, .textCatalogLinks)
         XCTAssertEqual(RemoteProviderID.flickr.sourceCapability, .textCatalogLinks)
         XCTAssertEqual(RemoteProviderID.blenderArchive.sourceCapability, .mixedImagesAndLinks)
@@ -10465,7 +10469,7 @@ extension WallpierTests {
 
         let textMatches = SourceNavigatorModel.rows(for: snapshot, scope: .inApp, query: "text catalog").compactMap(\.entry)
         XCTAssertEqual(Set(textMatches.map(\.destination)),
-                       Set([.sidebar(.catalog(.artic)), .sidebar(.catalog(.weasyl)), .sidebar(.catalog(.flickr))]))
+                       Set([.sidebar(.catalog(.weasyl)), .sidebar(.catalog(.flickr))]))
 
         let collectionMatches = SourceNavigatorModel.rows(for: snapshot, scope: .all, query: "quiet mornings").compactMap(\.entry)
         XCTAssertEqual(collectionMatches.map(\.destination), [.sidebar(.collection(quietID))])

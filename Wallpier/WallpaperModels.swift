@@ -203,6 +203,14 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         }
     }
 
+    /// These services count publisher or index matches before Wallpier checks individual works.
+    var hasUpstreamSearchTotal: Bool {
+        switch self {
+        case .wallhaven, .openverse, .cma, .met, .wellcome, .inaturalist, .nasa, .rijksmuseum: return true
+        default: return false
+        }
+    }
+
     var filtersPublishedCatalog: Bool { self == .plasma || self == .pepper || self == .portfolios || self == .opengameart || self == .saam }
 
     var displayName: String {
@@ -470,6 +478,9 @@ struct ImageAttribution: Equatable {
 }
 
 extension WallpaperReference {
+    // This opt-in scope checks the publisher only during explicit browsing and original actions.
+    var requiresManualOriginal: Bool { provider == .inaturalist && license == "cc-by" }
+
     /// Scoped to providers with a per-image grant. An unknown grant here must fail closed before
     /// a saved original is used. Other providers retain their own reviewed access and export rules.
     var requiresPortableCredit: Bool {
@@ -489,6 +500,9 @@ extension WallpaperReference {
         switch provider {
         case .openverse?:
             guard OpenverseURLPolicy.hasCommonsAttribution(self) else { return nil }
+            return ImageAttribution(reference: self, credit: catalog?.credit)
+        case .inaturalist?:
+            guard INaturalistCatalogAdapter().hasVerifiedAttribution(self) else { return nil }
             return ImageAttribution(reference: self, credit: catalog?.credit)
         case .wellcome?:
             let adapter = WellcomeCatalogAdapter()
@@ -664,6 +678,7 @@ struct WallpaperState: Codable, Equatable {
     var cmaSearch = CMASearchOptions()
     var catalogQueries: [String: String] = [:]
     var rijksSearchScope: RijksSearchScope = .title
+    var inaturalistLicenseScope: INaturalistLicenseScope = .cc0
     var favorites: [WallpaperReference] = []
     var collections: [WallpaperCollection] = []
     var selectedCollectionID: UUID?
@@ -734,7 +749,7 @@ struct WallpaperState: Codable, Equatable {
         case version, folderPath, selectedImagePath, selectedDisplayID
         case scalingMode, rotationInterval, shuffleEnabled, displayAssignments, history
         case currentSource, selectedRemoteIdentity, wallhavenSearch, favorites, collections
-        case discoverProvider, openverseSearch, cmaSearch, catalogQueries, rijksSearchScope
+        case discoverProvider, openverseSearch, cmaSearch, catalogQueries, rijksSearchScope, inaturalistLicenseScope
         case selectedCollectionID, activeRotationCollectionID, rotationCursor
     }
 
@@ -766,6 +781,7 @@ struct WallpaperState: Codable, Equatable {
         cmaSearch = (try? container.decodeIfPresent(CMASearchOptions.self, forKey: .cmaSearch)) ?? CMASearchOptions()
         catalogQueries = (try? container.decodeIfPresent([String: String].self, forKey: .catalogQueries)) ?? [:]
         rijksSearchScope = (try? container.decode(RijksSearchScope.self, forKey: .rijksSearchScope)) ?? .title
+        inaturalistLicenseScope = (try? container.decode(INaturalistLicenseScope.self, forKey: .inaturalistLicenseScope)) ?? .cc0
         favorites = try container.decodeIfPresent([WallpaperReference].self, forKey: .favorites) ?? []
         collections = try container.decodeIfPresent([WallpaperCollection].self, forKey: .collections) ?? []
         selectedCollectionID = try container.decodeIfPresent(UUID.self, forKey: .selectedCollectionID)

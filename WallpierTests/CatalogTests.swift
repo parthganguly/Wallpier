@@ -844,6 +844,95 @@ extension WallpierTests {
         XCTAssertFalse(adapter.allowsMedia(reference.originalURL, id: "2-101", original: true))
     }
 
+    private func naturalistVerifiedServer(deny: Bool = false, hold: Bool = false) throws -> CatalogRouteClient {
+        func base(_ id: Int) -> String { "https://inaturalist-open-data.s3.amazonaws.com/photos/\(id + 100)" }
+        let rows: [[String: Any]] = (1...5).map { id in
+            ["id": id, "taxon": ["name": "Kingfisher"], "photos": [[
+                "id": id + 100, "license_code": "cc-by", "hidden": false,
+                "url": base(id) + "/square.jpg", "attribution": "(c) Wildlife Photographer, some rights reserved (CC BY)",
+                "original_dimensions": ["width": 1920, "height": 1080]
+            ]]]
+        }
+        let indexed = try JSONSerialization.data(withJSONObject: ["page": 1, "total_results": 55, "results": rows])
+        let records = try (1...4).map { id -> Data in
+            let photo: [String: Any] = [
+                "id": id + 100, "width": 1920, "height": 1080, "license_code": "CC-BY",
+                "license_url": "https://creativecommons.org/licenses/by/\(id == 2 ? "3.0" : "4.0")/",
+                "attribution": "(c) Wildlife Photographer, some rights reserved (CC BY), uploaded by Observer",
+                "square_url": base(id) + "/square.jpg", "medium_url": base(id == 3 ? 4 : id) + "/medium.jpg",
+                "large_url": base(id) + "/large.jpg", "hidden": id == 4
+            ]
+            return try JSONSerialization.data(withJSONObject: ["id": id, "observation_photos": [["photo": photo]]])
+        }
+        let client = CatalogRouteClient { url in
+            if url.host == "api.inaturalist.org" { return (200, indexed, "application/json") }
+            guard !deny else { return (403, Data(), "application/json") }
+            guard let id = Int(url.deletingPathExtension().lastPathComponent), records.indices.contains(id - 1) else {
+                return (404, Data(), "application/json")
+            }
+            return (200, records[id - 1], "application/json")
+        }
+        if hold {
+            client.beforeReply = { url in
+                if url.host == "www.inaturalist.org" { try await Task.sleep(nanoseconds: 10_000_000_000) }
+            }
+        }
+        return client
+    }
+
+    func testCatalogInaturalistVerifiesExactPerPhotoDeedAndBoundsRequests() async throws {
+        let adapter = INaturalistCatalogAdapter(sharesThrottle: false)
+        let client = try naturalistVerifiedServer()
+        let transport = CatalogTransport(hosts: adapter.hosts, client: client)
+        let page = try await adapter.search(CatalogSearchOptions(query: "kingfisher", inaturalistLicense: .verifiedCCBY),
+                                            page: 1, transport: transport)
+        XCTAssertEqual(client.requests.count, 5)
+        XCTAssertEqual(client.peak, 1)
+        XCTAssertTrue(client.requests[0].query?.contains("photo_license=cc-by") == true)
+        XCTAssertTrue(client.requests[0].query?.contains("per_page=4") == true)
+        XCTAssertEqual(page.wallpapers.map(\.wallpaperID), ["1-101"])
+        XCTAssertEqual(page.total, 55)
+        let item = try XCTUnwrap(page.wallpapers.first)
+        XCTAssertEqual(item.imageAttribution?.deed, ImageAttribution.ccBy4Deed)
+        XCTAssertEqual(item.imageAttribution?.credit, "(c) Wildlife Photographer, some rights reserved (CC BY)")
+        XCTAssertEqual(item.displayCreator, "Wildlife Photographer")
+        XCTAssertNil(item.useRestriction)
+        XCTAssertTrue(item.requiresManualOriginal)
+        let restored = try JSONDecoder().decode(WallpaperReference.self, from: JSONEncoder().encode(item))
+        let refreshed = try await adapter.refresh(restored, transport: transport)
+        XCTAssertTrue(refreshed.allowsAttributedRefresh(from: restored))
+    }
+
+    func testCatalogInaturalistStopsOnDeniedPublisherAndCancelsRemainingChecks() async throws {
+        let options = CatalogSearchOptions(query: "kingfisher", inaturalistLicense: .verifiedCCBY)
+        let deniedAdapter = INaturalistCatalogAdapter(sharesThrottle: false)
+        let deniedClient = try naturalistVerifiedServer(deny: true)
+        let deniedTransport = CatalogTransport(hosts: deniedAdapter.hosts, client: deniedClient)
+        for _ in 0..<2 {
+            do {
+                _ = try await deniedAdapter.search(options, page: 1, transport: deniedTransport)
+                XCTFail("A denied publisher response cannot qualify a photo")
+            } catch { XCTAssertEqual(error as? RemoteProviderError, .httpStatus(403)) }
+        }
+        XCTAssertEqual(deniedClient.requests.filter { $0.host == "www.inaturalist.org" }.count, 1)
+
+        let cancelAdapter = INaturalistCatalogAdapter(sharesThrottle: false)
+        let heldClient = try naturalistVerifiedServer(hold: true)
+        let heldTransport = CatalogTransport(hosts: cancelAdapter.hosts, client: heldClient)
+        let search = Task { try await cancelAdapter.search(options, page: 1, transport: heldTransport) }
+        defer { search.cancel() }
+        for _ in 0..<120 where heldClient.requests.count < 2 {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(heldClient.requests.count, 2)
+        search.cancel()
+        do {
+            _ = try await search.value
+            XCTFail("Cancelled publisher verification delivered results")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertEqual(heldClient.requests.count, 2)
+    }
+
     func testCatalogTransportRetractRedirectAndBackOffOn429() async throws {
         let endpoint = try XCTUnwrap(URL(string: "https://catalog.example/search"))
         let throttled = CatalogFixtureClient(status: 429, headers: ["Retry-After": "8"])
@@ -1968,7 +2057,7 @@ extension WallpierTests {
                     fold(["t", "d", "a", "n", "m", "y", "o", "r"].compactMap { row[$0] as? String }
                         .joined(separator: "\u{0}")).contains(fold(query))
                 }
-                XCTAssertEqual(corpus.matching(query, creator: nil).map(\.id), expected.compactMap { $0["i"] as? Int })
+                XCTAssertEqual(corpus.matchingOffsets(query, creator: nil).map { corpus.works[$0].id }, expected.compactMap { $0["i"] as? Int })
             }
         }
         var tooLarge = valid
@@ -2075,7 +2164,7 @@ extension WallpierTests {
         }
     }
 
-    func testCatalogArticIsTextOnlyAndLinksTheOfficialRecord() async throws {
+    func testCatalogArticUnreviewedWorkLinksOnlyToOfficialRecord() async throws {
         let corpus = try articCorpus(rows: [
             articRow(26627, title: "A Sunday on La Grande Jatte — 1884", date: "1884/86",
                      artistDisplay: "Georges Seurat\nFrench, 1859-1891", artistTitle: "Georges Seurat",
@@ -2117,7 +2206,7 @@ extension WallpierTests {
         XCTAssertFalse(CatalogLibrary.canUse(reference))
         XCTAssertEqual(reference.useRestriction, .catalogBrowseOnly)
         XCTAssertTrue(reference.isBrowseOnly)
-        XCTAssertEqual(adapter.hosts, ["www.artic.edu"])
+        XCTAssertEqual(adapter.hosts, ["www.artic.edu", "upload.wikimedia.org"])
         XCTAssertNil(adapter.expectedSHA256(for: "26627"))
 
         // Only the record's own exact official page opens; another id's page never does.
@@ -2145,7 +2234,7 @@ extension WallpierTests {
 
     /// The bundled snapshot must decode and read as the generator wrote it; a broken resource is a
     /// broken build, not an empty source.
-    func testCatalogArticBundledSnapshotIsThePinnedTextOnlySource() async throws {
+    func testCatalogArticBundledSnapshotHasSixReviewedReproductions() async throws {
         let adapter = ArticCatalogAdapter()
         let corpus = try XCTUnwrap(adapter.corpus, "the bundled AIC snapshot must decode; regenerate Wallpier/Resources/artic-corpus.bin.zlib")
         XCTAssertEqual(corpus.header.source, "artic")
@@ -2167,9 +2256,29 @@ extension WallpierTests {
 
         let page = try await adapter.search(CatalogSearchOptions(query: ""), page: 1, transport: CatalogTransport(hosts: [], client: CatalogFixtureClient()))
         XCTAssertEqual(page.wallpapers.count, 20)
-        XCTAssertTrue(page.wallpapers.allSatisfy { $0.useRestriction == .catalogBrowseOnly && $0.provider == .artic })
+        let illustrated = page.wallpapers.prefix(while: { !$0.isBrowseOnly })
+        XCTAssertEqual(illustrated.count, 6)
+        XCTAssertEqual(Set(illustrated.map(\.wallpaperID)), Set(ArticCatalogAdapter.reproductions.keys))
+        XCTAssertTrue(page.wallpapers.dropFirst(6).allSatisfy { $0.useRestriction == .catalogBrowseOnly })
+        XCTAssertTrue(page.wallpapers.allSatisfy { $0.provider == .artic })
+        let cliff = try XCTUnwrap(illustrated.first { $0.wallpaperID == "14620" })
+        XCTAssertEqual(cliff.displayTitle, "Cliff Walk at Pourville")
+        XCTAssertEqual(cliff.catalog?.creator?.name, "Claude Monet")
+        XCTAssertEqual(cliff.width, 2807)
+        XCTAssertEqual(cliff.height, 2251)
+        XCTAssertEqual(cliff.licenseDescription, "Public Domain Mark 1.0")
+        XCTAssertTrue(try XCTUnwrap(cliff.catalog?.credit).contains("Wikimedia Commons"))
+        XCTAssertEqual(adapter.expectedSHA256(for: cliff.wallpaperID), "f2953408154b2d8d39b4da88a4492463b3a987b21f7cf7ea00a9346b407982c7")
+        XCTAssertTrue(CatalogLibrary.canUse(cliff))
+        XCTAssertFalse(adapter.allowsMedia(cliff.thumbnailURL, id: cliff.wallpaperID, original: true))
+        XCTAssertFalse(adapter.allowsMedia(cliff.originalURL, id: "16571", original: true))
+        XCTAssertFalse(adapter.allowsMedia(cliff.originalURL, id: "014620", original: true))
+        let changed = try XCTUnwrap(URL(string: cliff.originalURL.absoluteString + "?different=1"))
+        XCTAssertFalse(adapter.allowsMedia(changed, id: cliff.wallpaperID, original: true))
+        let wrongAccession = try articCorpus(rows: [articRow(14620, title: cliff.displayTitle, referenceNumber: "other")])
+        XCTAssertTrue(try XCTUnwrap(ArticCatalogAdapter.reference(for: XCTUnwrap(wrongAccession.work(id: 14620)))).isBrowseOnly)
         XCTAssertTrue(page.wallpapers.allSatisfy { $0.sourcePageURL.absoluteString.hasPrefix("https://www.artic.edu/artworks/") })
-        XCTAssertNil(page.wallpapers.first?.galleryThumbnailURL(large: true))
+        XCTAssertEqual(cliff.galleryThumbnailURL(large: true), cliff.thumbnailURL)
     }
 }
 

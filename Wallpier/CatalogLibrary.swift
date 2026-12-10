@@ -58,9 +58,12 @@ struct CatalogSearchOptions: Equatable {
     let account: CatalogCreator?
 
     let rijksScope: RijksSearchScope
+    let inaturalistLicense: INaturalistLicenseScope
 
-    init(query: String, creator: CatalogCreator? = nil, account: CatalogCreator? = nil, rijksScope: RijksSearchScope = .title) {
+    init(query: String, creator: CatalogCreator? = nil, account: CatalogCreator? = nil,
+         rijksScope: RijksSearchScope = .title, inaturalistLicense: INaturalistLicenseScope = .cc0) {
         self.rijksScope = rijksScope
+        self.inaturalistLicense = inaturalistLicense
         self.query = query
         self.creator = creator
         self.account = account
@@ -217,7 +220,10 @@ final class CatalogLibrary {
 
     init(client: NetworkClient? = nil) {
         live = Self.makeAdapters(sharesPepperCache: client == nil)
-        transports = Self.adapters.mapValues { CatalogTransport(hosts: $0.hosts, client: client) }
+        transports = Self.adapters.mapValues { adapter in
+            let userAgent = adapter.id == .artic ? ArticCatalogAdapter.mediaUserAgent : CatalogTransport.userAgent
+            return CatalogTransport(hosts: adapter.hosts, client: client, userAgent: userAgent)
+        }
     }
 
     static func endpoint(for provider: RemoteProviderID) -> URL? { adapters[provider]?.endpoint }
@@ -283,7 +289,7 @@ final class CatalogLibrary {
               Self.canUse(current) else {
             throw RemoteProviderError.catalogOriginalIneligible
         }
-        let maximumBytes = provider == .morevna || provider == .wesnoth || provider == .portfolios || provider == .plasma
+        let maximumBytes = provider == .artic || provider == .morevna || provider == .wesnoth || provider == .portfolios || provider == .plasma
             ? adapter.expectedByteCount(for: current.wallpaperID) ?? Self.maximumOriginalBytes
             : Self.maximumOriginalBytes
         let (file, response) = try await transport.download(from: current.originalURL, maximumBytes: maximumBytes,

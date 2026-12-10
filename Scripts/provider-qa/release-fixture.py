@@ -51,6 +51,14 @@ CASES = {
     "morevna-cold-autumn": ("morevna", "Cold autumn"),
     "wesnoth-plain": ("wesnoth", "Plain Landscape"),
     "nga-monet-exact": ("nga", "Monet"),
+    "openverse-windmill-verified": ("openverse", "windmill"),
+    "openverse-windmill-cc0": ("openverse", "windmill"),
+    "openverse-windmill-pdm": ("openverse", "windmill"),
+    "openverse-negative": ("openverse", "wallpierzzqv48291"),
+    "inat-kingfisher-verified": ("inaturalist", "kingfisher"),
+    "inat-kingfisher-cc0": ("inaturalist", "kingfisher"),
+    "inat-verified-original": ("inaturalist", ""),
+    "artic-monet-visual": ("artic", "Cliff Walk at Pourville"),
 }
 
 
@@ -95,6 +103,25 @@ def prepare(case=None):
             state["cmaSearch"] = {"query": query}
         if case == "openverse-ccby-search":
             state["openverseSearch"] = {"query": query, "license": "by"}
+        if case.startswith("openverse-windmill-") or case == "openverse-negative":
+            filters = {"openverse-windmill-cc0": "cc0", "openverse-windmill-pdm": "pdm"}
+            state["openverseSearch"] = {"query": query, "license": filters.get(case, "by")}
+        if case == "inat-kingfisher-verified":
+            state["inaturalistLicenseScope"] = "verifiedCCBY"
+        if case == "inat-verified-original":
+            asset = "https://inaturalist-open-data.s3.amazonaws.com/photos/773231609/"
+            record = {
+                "providerIdentifier": "inaturalist", "wallpaperID": "419555287-773231609",
+                "sourcePageURL": "https://www.inaturalist.org/observations/419555287",
+                "originalURL": asset + "original.jpg", "previewURL": asset + "large.jpg",
+                "thumbnailURL": asset + "medium.jpg", "uncroppedPreviewURL": asset + "large.jpg",
+                "width": 1723, "height": 2048, "uploader": "Toby A", "tags": [],
+                "title": "Bird photograph by Toby A", "sourceName": "iNaturalist",
+                "license": "cc-by", "licenseVersion": "4.0",
+                "licenseURL": "https://creativecommons.org/licenses/by/4.0/",
+                "catalog": {"credit": "(c) Toby A, some rights reserved (CC BY)", "browseOnly": False}
+            }
+            state = {"version": 2, "currentSource": "favorites", "favorites": [record], "rotationInterval": "off"}
         if case == "openverse-ccby-original":
             original = "https://upload.wikimedia.org/wikipedia/commons/5/5c/Basilica_of_Saint_Denis%2C_Paris%2C_France.JPG"
             thumbnail = "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5c/Basilica_of_Saint_Denis%2C_Paris%2C_France.JPG/500px-Basilica_of_Saint_Denis%2C_Paris%2C_France.JPG"

@@ -3,24 +3,64 @@ import zlib
 
 /// Art Institute of Chicago collection metadata, as a pinned snapshot bundled with the app.
 ///
-/// The corpus is built offline by `Scripts/build-artic-corpus.py` from the museum's official
-/// `api-data` archive at one recorded snapshot (the same rows the documented API serves), filtered to
-/// the documented CC0 factual fields and stored in a compact, checksummed zlib stream. The program is text-only by
-/// design: Wallpier never fetches AIC media — the API and IIIF image endpoints refuse unauthorised
-/// clients — so a row carries no image address and `allowsMedia` rejects every URL. The record's
-/// verbatim attribution line (`artist_display`, qualifiers intact) is the credit; a creator pivot
-/// carries the row's own `artist_id`, and only when the row vouches for it with a matching
-/// `artist_titles`. Search, paging and creator filtering run locally; regular use contacts nothing,
-/// and no live search is claimed.
+/// Search and artist pivots use the museum's bundled factual metadata. Six records also
+/// have individually reviewed Commons reproductions. The museum's accession number joins
+/// each painting to its file record, where Commons marks the reproduction as public domain.
 struct ArticCatalogAdapter: CatalogAdapter {
     let id: RemoteProviderID = .artic
-    /// The official documentation for the program the bundled snapshot was built from.
     let endpoint = URL(string: "https://api.artic.edu/docs/")!
-    /// The record page host only. No AIC API, IIIF or media host is ever contacted: the source is text-only.
-    let hosts: Set<String> = ["www.artic.edu"]
+    let hosts: Set<String> = ["www.artic.edu", "upload.wikimedia.org"]
+    static let mediaUserAgent = "Wallpier/0.2 (https://github.com/parthganguly/Wallpier)"
+
+    struct Reproduction {
+        let accession: String
+        let path: String
+        let width: Int
+        let height: Int
+        let bytes: Int64
+        let sha256: String
+        let thumbnailBytes: Int64
+        let thumbnailSHA256: String
+
+        var original: URL { URL(string: "https://upload.wikimedia.org/wikipedia/commons/\(path)")! }
+        var thumbnail: URL {
+            let filename = path.split(separator: "/").last!
+            return URL(string: "https://thumb.wikimedia.org/wikipedia/commons/thumb/\(path)/500px-\(filename)")!
+        }
+    }
+
+    /// Both URLs and byte digests come from the same reviewed file. The separate museum
+    /// record must mark the work as public domain and agree on its accession and creator.
+    static let reproductions: [String: Reproduction] = [
+        "5848": Reproduction(accession: "1930.500", path: "5/50/Nicolas_Poussin_-_Landscape_with_Saint_John_on_Patmos_-_Google_Art_Project.jpg",
+            width: 7001, height: 5197, bytes: 5308397,
+            sha256: "de44eff0748bdf3d97e3d4317a6ffaea2df1d912c6906013f8e69f92e32065b1",
+            thumbnailBytes: 45840, thumbnailSHA256: "61ed6f3e78f1ea5148da20f2d448b99956d7aa0d4506c28acea2a6370cc03016"),
+        "28560": Reproduction(accession: "1926.417", path: "0/0b/Vincent_van_Gogh_-_The_Bedroom_-_Google_Art_Project.jpg",
+            width: 7171, height: 5596, bytes: 11347170,
+            sha256: "71e22ae06e0472d3748a779211eab8fc8746366626a6601341e5c38b1844d937",
+            thumbnailBytes: 81507, thumbnailSHA256: "437b324017a1c4d341420de22f00f7e7560a74a3f7391ce0aeb92f7b98e2110b"),
+        "76395": Reproduction(accession: "1990.165", path: "1/15/Odilon_Redon_-_Flower_Clouds_-_Google_Art_Project.jpg",
+            width: 7521, height: 6231, bytes: 11274627,
+            sha256: "6b903d524fab2abaccb2bde8f6db9d021cdef3ca043ecb5e4725260965eb46a4",
+            thumbnailBytes: 68209, thumbnailSHA256: "36e436d23d4923eaa4763737a641059583457277c2763493846a146d286f3e7f"),
+        "110761": Reproduction(accession: "1933.1217", path: "7/71/John_Singer_Sargent_-_Venetian_Glass_Workers_-_Google_Art_Project.jpg",
+            width: 5590, height: 3650, bytes: 3423165,
+            sha256: "65fb2bb644a5efc85bb9dee4fe9da7ec446b6ec447a167b6bb17175a9a6c8037",
+            thumbnailBytes: 31618, thumbnailSHA256: "188d72a94b7af39f52b4cffd45f52ae08253badfb5dea21482dca4790bb46bd0"),
+        "16571": Reproduction(accession: "1933.1158", path: "f/f2/Claude_Monet_-_Arrival_of_the_Normandy_Train%2C_Gare_Saint-Lazare_-_Google_Art_Project.jpg",
+            width: 5890, height: 4418, bytes: 6670935,
+            sha256: "49d43e61d3a2afc4c668205cc52fa39e254ddf10b18e2ed1584c842f7ee13944",
+            thumbnailBytes: 62067, thumbnailSHA256: "adf2d5a45e90977214962955185fc20d836facf09d61abe4d83155eb721e0af6"),
+        "14620": Reproduction(accession: "1933.443", path: "a/a4/Claude_Monet_-_Cliff_Walk_at_Pourville_-_Google_Art_Project.jpg",
+            width: 2807, height: 2251, bytes: 3284146,
+            sha256: "f2953408154b2d8d39b4da88a4492463b3a987b21f7cf7ea00a9346b407982c7",
+            thumbnailBytes: 75122, thumbnailSHA256: "18f37cfee9b42e605de78d5c1629914f1ecc11fac7ea5c8c4e2ca1393e0f9d57")
+    ]
+    static let thumbnails = Dictionary(uniqueKeysWithValues: reproductions.values.map { ($0.thumbnail.absoluteString, $0) })
 
     /// Dated source label: the pinned snapshot the bundled corpus was built from.
-    static let snapshotDescription = "Search the Art Institute of Chicago collection snapshot from 18 Oct 2026."
+    static let snapshotDescription = "Search the Art Institute of Chicago collection snapshot from 18 Oct 2026, including six illustrated works."
 
     /// Decoded once, on first use. A missing or malformed corpus leaves the source empty rather than
     /// inventing rows; the fix is regenerating the resource, not patching over it.
@@ -37,36 +77,43 @@ struct ArticCatalogAdapter: CatalogAdapter {
 
     init(corpus: ArticCorpus? = nil) { self.injectedCorpus = corpus }
 
-    /// The museum's own ID-shaped record address, the only page a row may open.
+    /// Catalogue records open on the museum website.
     static func sourcePage(id: Int) -> URL? {
         guard id > 0 else { return nil }
         return URL(string: "https://www.artic.edu/artworks/\(id)")
     }
 
-    /// Builds the reference exactly as the archive reports it, or nil for a row Wallpier cannot
-    /// serve faithfully. The never-fetched originals stand at the inert record page, exactly as a
-    /// CMA metadata-only row does, so no code path can mistake the source for one with media.
     static func reference(for work: ArticCorpus.Work) -> WallpaperReference? {
         guard let page = sourcePage(id: work.id) else { return nil }
         let credit = DisplayText.clean(work.credit)
         let date = DisplayText.clean(work.date)
+        let image = reproduction(for: work)
+        let sourceCredit = image == nil ? credit : [credit, "Google Art Project via Wikimedia Commons"]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
         return WallpaperReference(
             providerIdentifier: RemoteProviderID.artic.rawValue, wallpaperID: String(work.id),
-            sourcePageURL: page, originalURL: page, previewURL: page, thumbnailURL: page,
-            width: 0, height: 0, uploader: work.artistTitle, tags: [], cachedLocalPath: nil,
-            title: work.title,
-            catalog: CatalogRecord(creator: work.creator, credit: credit.isEmpty ? nil : credit,
-                                   browseOnly: true, dateText: date.isEmpty ? nil : date))
+            sourcePageURL: page, originalURL: image?.original ?? page, previewURL: image?.thumbnail ?? page,
+            thumbnailURL: image?.thumbnail ?? page, width: image?.width ?? 0, height: image?.height ?? 0,
+            uploader: work.artistTitle, tags: [], cachedLocalPath: nil, title: work.title,
+            license: image == nil ? nil : "pdm", licenseVersion: image == nil ? nil : "1.0",
+            licenseURL: image == nil ? nil : URL(string: "https://creativecommons.org/publicdomain/mark/1.0/"),
+            catalog: CatalogRecord(creator: work.creator, credit: sourceCredit.isEmpty ? nil : sourceCredit,
+                                   browseOnly: image == nil, dateText: date.isEmpty ? nil : date))
+    }
+
+    static func reproduction(for work: ArticCorpus.Work) -> Reproduction? {
+        guard let image = reproductions[String(work.id)], work.referenceNumber == image.accession else { return nil }
+        return image
     }
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
         guard let corpus else { throw RemoteProviderError.invalidData }
-        let matches = corpus.matching(options.trimmedQuery, creator: options.creator)
+        let matches = corpus.matchingOffsets(options.trimmedQuery, creator: options.creator)
         let size = 20
         let currentPage = max(1, page)
         let lastPage = max(1, (matches.count + size - 1) / size)
         let works = currentPage <= lastPage ? matches.dropFirst((currentPage - 1) * size).prefix(size) : []
-        return RemoteSearchPage(wallpapers: works.compactMap(Self.reference(for:)), currentPage: currentPage,
+        return RemoteSearchPage(wallpapers: works.compactMap { Self.reference(for: corpus.works[$0]) }, currentPage: currentPage,
                                 lastPage: lastPage, total: matches.count,
                                 rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil))
     }
@@ -79,8 +126,21 @@ struct ArticCatalogAdapter: CatalogAdapter {
         return current
     }
 
-    /// Text-only: no media exists for this source, so no URL is ever a media rendition.
-    func allowsMedia(_ url: URL, id: String, original: Bool) -> Bool { false }
+    func allowsMedia(_ url: URL, id: String, original: Bool) -> Bool {
+        guard let image = Self.reproductions[id] else { return false }
+        return CatalogURL.sameResource(original ? image.original : image.thumbnail, url)
+    }
+
+    func expectedSHA256(for id: String) -> String? { Self.reproductions[id]?.sha256 }
+    func expectedByteCount(for id: String) -> Int64? { Self.reproductions[id]?.bytes }
+
+    func validateDownload(_ file: URL, response: HTTPURLResponse, for reference: WallpaperReference) throws {
+        guard let image = Self.reproductions[reference.wallpaperID], reference.originalURL == image.original,
+              response.mimeType?.lowercased() == "image/jpeg",
+              let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              Int64(size) == image.bytes else { throw RemoteProviderError.mediaRejected }
+        // CatalogLibrary verifies the decoded dimensions and the complete SHA-256.
+    }
 
     func allowsPage(_ url: URL, id: String) -> Bool {
         guard let workID = Int(id), let expected = Self.sourcePage(id: workID) else { return false }
@@ -141,6 +201,7 @@ struct ArticCorpus: Equatable {
 
     let header: Header
     let works: [Work]
+    private let searchOrder: [Int]
     private let searchText: [NSString]
     private let locale: Locale
 
@@ -154,16 +215,16 @@ struct ArticCorpus: Equatable {
         return low < works.count && works[low].id == id ? works[low] : nil
     }
 
-    func matching(_ query: String, creator: CatalogCreator?) -> [Work] {
-        if query.isEmpty, creator == nil { return works }
+    func matchingOffsets(_ query: String, creator: CatalogCreator?) -> [Int] {
+        if query.isEmpty, creator == nil { return searchOrder }
         let needle = Self.fold(query, locale: locale)
         let artistID = creator.flatMap { Int($0.id) }
-        return works.indices.compactMap { offset in
+        return searchOrder.filter { offset in
             let work = works[offset]
-            if creator != nil, work.artistID != artistID || work.creator == nil { return nil }
+            if creator != nil, work.artistID != artistID || work.creator == nil { return false }
             // Keep the folded haystack in Foundation form. NSString.contains preserves canonical
             // substring matches (including decomposed Hangul) without bridging each row again.
-            return needle.isEmpty || searchText[offset].contains(needle) ? work : nil
+            return needle.isEmpty || searchText[offset].contains(needle)
         }
     }
 
@@ -265,6 +326,15 @@ struct ArticCorpus: Equatable {
             // Materialize the Foundation string once. A bridged Swift string is slower to search.
             keys.append(NSString(string: key))
         }
+        // Present illustrated matches first without changing the ID-sorted storage or copying
+        // the full corpus on each page request. Keep catalogue order within both groups.
+        var illustrated: [Int] = [], textOnly: [Int] = []
+        textOnly.reserveCapacity(decoded.count)
+        for offset in decoded.indices {
+            if ArticCatalogAdapter.reproduction(for: decoded[offset]) != nil { illustrated.append(offset) }
+            else { textOnly.append(offset) }
+        }
+        searchOrder = illustrated + textOnly
         works = decoded
         searchText = keys
     }

@@ -21,6 +21,7 @@ class RemoteThumbnailProvider {
     private lazy var blenderTransport = CatalogTransport(hosts: [BlenderArchiveCatalogAdapter.host])
     private lazy var morevnaTransport = CatalogTransport(hosts: [MorevnaCatalogAdapter.host])
     private lazy var plasmaTransport = CatalogTransport(hosts: [PlasmaCatalogAdapter.mediaHost])
+    private lazy var articThumbnailTransport = CatalogTransport(hosts: ["thumb.wikimedia.org"], userAgent: ArticCatalogAdapter.mediaUserAgent)
     private lazy var wesnothTransport = CatalogTransport(hosts: [WesnothCatalogAdapter.host])
     private lazy var portfolioPreviewTransport = CatalogTransport(hosts: ["naikomy.art"])
     private lazy var towerPreviewTransport = CatalogTransport(hosts: ["files.silverwing.one"])
@@ -203,6 +204,18 @@ class RemoteThumbnailProvider {
                 let result = try? await Self.loadPlasmaThumbnail(url: rendition.url, pin: rendition.pin,
                                                                   size: maximumPixelSize, transport: transport)
                 self?.finish(key: key, urlKey: nil, generation: requestGeneration, result: result)
+            }
+            lock.unlock()
+            return
+        }
+        if let image = ArticCatalogAdapter.thumbnails[url.absoluteString] {
+            let transport = articThumbnailTransport
+            pinnedTasks[key as String] = Task { [weak self] in
+                let result = try? await Self.loadPinnedThumbnail(url: url, bytes: image.thumbnailBytes, mime: "image/jpeg",
+                                                                 size: maximumPixelSize, transport: transport) { file in
+                    try WallpaperHistoryStore.sha256(of: file) == image.thumbnailSHA256
+                }
+                self?.finish(key: key, urlKey: url.absoluteString as NSString, generation: requestGeneration, result: result)
             }
             lock.unlock()
             return
