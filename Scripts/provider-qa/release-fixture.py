@@ -26,6 +26,31 @@ CASES = {
     "wellcome-original": ("wellcome", "botanical"),
     "wesnoth-coast": ("wesnoth", "Coast"),
     "zeroad-webp": ("zeroAD", "Behind the Skenes"),
+    "cma-water-lilies": ("cma", "water lilies"),
+    "met-hokusai": ("met", "Hokusai"),
+    "rijks-title": ("rijksmuseum", "Night Watch"),
+    "rijks-maker": ("rijksmuseum", "Vermeer"),
+    "loc-cats": ("locFreeToUse", "cats"),
+    "nga-homer": ("nga", "Homer"),
+    "artic-default": ("artic", ""),
+    "openverse-default": ("openverse", ""),
+    "inaturalist-default": ("inaturalist", ""),
+    "flickr-default": ("flickr", ""),
+    "tyson-konqi": ("tysonTan", "Konqi"),
+    "revoy-krita": ("revoyFramasoft", "Krita"),
+    "wallhaven-default": ("wallhaven", ""),
+    "portfolios-default": ("portfolios", ""),
+    "opengameart-default": ("opengameart", ""),
+    "endlessky-default": ("endlessSky", ""),
+    "nga-negative": ("nga", "wallpierzzqv48291"),
+    "openverse-ccby-search": ("openverse", "gothic architecture"),
+    "openverse-ccby-original": ("openverse", ""),
+    "nasa-orion": ("nasa", "Orion"),
+    "nasa-staff-original": ("nasa", ""),
+    "pepper-merci": ("pepper", "Merci"),
+    "morevna-cold-autumn": ("morevna", "Cold autumn"),
+    "wesnoth-plain": ("wesnoth", "Plain Landscape"),
+    "nga-monet-exact": ("nga", "Monet"),
 }
 
 
@@ -64,6 +89,41 @@ def prepare(case=None):
         provider, query = CASES[case]
         state = {"version": 2, "currentSource": "discover", "discoverProvider": provider,
                  "catalogQueries": {provider: query}, "rotationInterval": "off"}
+        if case.startswith("rijks-"):
+            state["rijksSearchScope"] = "maker" if case == "rijks-maker" else "title"
+        if case == "cma-water-lilies":
+            state["cmaSearch"] = {"query": query}
+        if case == "openverse-ccby-search":
+            state["openverseSearch"] = {"query": query, "license": "by"}
+        if case == "openverse-ccby-original":
+            original = "https://upload.wikimedia.org/wikipedia/commons/5/5c/Basilica_of_Saint_Denis%2C_Paris%2C_France.JPG"
+            thumbnail = "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5c/Basilica_of_Saint_Denis%2C_Paris%2C_France.JPG/500px-Basilica_of_Saint_Denis%2C_Paris%2C_France.JPG"
+            record = {
+                "providerIdentifier": "openverse", "wallpaperID": "45e03e70-06df-49f6-ab12-384696e336f5",
+                "sourcePageURL": "https://commons.wikimedia.org/w/index.php?curid=46727937",
+                "originalURL": original, "previewURL": thumbnail, "thumbnailURL": thumbnail,
+                "width": 2915, "height": 2057, "uploader": "Ninaras", "tags": [],
+                "title": "Basilica of Saint Denis, Paris, France", "sourceName": "wikimedia",
+                "license": "cc-by", "licenseVersion": "4.0",
+                "licenseURL": "https://creativecommons.org/licenses/by/4.0/",
+                "catalog": {"credit": "Ninaras", "browseOnly": False,
+                            "originalContentSHA1": "17924195cc4246f2462a62f19d616ce4496f5b64"}
+            }
+            state = {"version": 2, "currentSource": "favorites", "favorites": [record], "rotationInterval": "off"}
+        if case == "nasa-staff-original":
+            media_id = "JSC-20160921-PH_JNB01_0003"
+            asset = f"https://images-assets.nasa.gov/image/{media_id}/{media_id}~"
+            record = {
+                "providerIdentifier": "nasa", "wallpaperID": media_id,
+                "sourcePageURL": f"https://images.nasa.gov/details/{media_id}",
+                "originalURL": asset + "orig.jpg", "previewURL": asset + "medium.jpg",
+                "thumbnailURL": asset + "thumb.jpg", "width": 3000, "height": 2155,
+                "tags": [], "title": "Orion's Neutral Buoyancy Lab (NBL) Activities",
+                "sourceName": "NASA Image and Video Library", "license": "nasa",
+                "licenseURL": "https://www.nasa.gov/nasa-brand-center/images-and-media/",
+                "catalog": {"credit": "NASA/James Blair · NASA Image and Video Library", "browseOnly": False}
+            }
+            state = {"version": 2, "currentSource": "favorites", "favorites": [record], "rotationInterval": "off"}
         if case == "wellcome-original":
             iiif = "https://iiif.wellcomecollection.org/image/L0067157/full"
             record = {

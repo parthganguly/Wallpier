@@ -260,6 +260,7 @@ extension WallpierTests {
                       try record(url: "https://creativecommons.org/licenses/by/3.0/"),
                       try record(url: "https://creativecommons.org/licenses/by-nc/4.0/"),
                       try record(url: "https://example.com/licenses/by/4.0/"),
+                      try record(url: "https://creativecommons.org/licenses/%62y/4.0/"), try record(credit: "Unattributed"),
                       try record(license: "cc-by-nc"), try record(license: "cc-by-sa"), try record(status: "restricted"),
                       try record(location: "https://example.com/image/V0026440ER/info.json"), try record(credit: longCredit)]
         for candidate in denied { XCTAssertNil(reference(candidate)) }
@@ -287,6 +288,28 @@ extension WallpierTests {
         let restored = try JSONDecoder().decode(WallpaperReference.self, from: JSONEncoder().encode(named))
         XCTAssertEqual(restored, named)
         XCTAssertNil(restored.exportRestriction)
+        XCTAssertEqual(restored.imageAttribution, named.imageAttribution)
+        XCTAssertFalse(pdm.requiresPortableCredit)
+        XCTAssertNil(pdm.imageAttribution)
+
+        // The source may correct its own credit, but a new page, IIIF asset or grant requires a new selection.
+        let corrected = try XCTUnwrap(reference(try record(credit: "Wellcome Collection · Updated credit")))
+        XCTAssertTrue(corrected.allowsAttributedRefresh(from: restored))
+        let otherImage = try XCTUnwrap(reference(try record(location: "https://iiif.wellcomecollection.org/image/Other/info.json")))
+        XCTAssertFalse(otherImage.allowsAttributedRefresh(from: restored))
+        XCTAssertFalse(pdm.allowsAttributedRefresh(from: restored))
+        var damaged = restored
+        damaged.licenseURL = URL(string: "https://creativecommons.org/licenses/by/3.0/")
+        XCTAssertNil(damaged.imageAttribution)
+        XCTAssertNotNil(damaged.exportRestriction)
+        damaged = restored
+        damaged.catalog = CatalogRecord(credit: nil)
+        XCTAssertNil(damaged.imageAttribution, "A stored uploader cannot replace the publisher's credit")
+        XCTAssertNotNil(damaged.useRestriction)
+        XCTAssertFalse(corrected.allowsAttributedRefresh(from: damaged))
+        damaged = restored
+        damaged.license = "cc0"
+        XCTAssertNotNil(damaged.useRestriction, "A changed code alone cannot remove the attribution obligation")
     }
 
     func testCatalogNASARejectsThirdPartyCredits() throws {
@@ -305,6 +328,27 @@ extension WallpierTests {
                                                 photographer: nil, secondary_creator: "NASA/JPL",
                                                 description: "Jupiter System Montage", keywords: ["Jupiter", "Voyager"])
         XCTAssertNil(NASACatalogAdapter.credit(for: jpl), "The general rule never admits JPL; only the reviewed list does")
+    }
+
+    func testCatalogNASAReviewsOfficialStaffCreditAgainstJohnsonPhotoFamily() {
+        func record(_ id: String, photographer: String? = "NASA/James Blair",
+                    secondary: String? = nil, description: String = "Official Orion engineering photography.") -> NASACatalogAdapter.DataRecord {
+            NASACatalogAdapter.DataRecord(center: "KSC", nasa_id: id, title: "Orion", media_type: "image",
+                                          photographer: photographer, secondary_creator: secondary,
+                                          description: description, keywords: nil)
+        }
+        let ids = ["JSC-20160921-PH_JNB01_0001", "JSC-20160921-PH_JNB01_0002", "JSC-20160921-PH_JNB01_0003",
+                   "JSC-20160921-PH_JNB01_0004", "JSC-20160920-PH_JNB01_0001", "JSC-20160920-PH_JNB01_0002",
+                   "JSC-20160920-PH_JNB01_0003"]
+        for id in ids { XCTAssertEqual(NASACatalogAdapter.credit(for: record(id)), "NASA/James Blair") }
+        XCTAssertEqual(NASACatalogAdapter.credit(for: record(ids[0], secondary: "NASA/James Blair",
+                                                             description: "Photo credit: NASA/James Blair.")), "NASA/James Blair")
+        XCTAssertNil(NASACatalogAdapter.credit(for: record("JSC-20160921-PH_OTHER01_0001")))
+        XCTAssertNil(NASACatalogAdapter.credit(for: record(ids[0], secondary: "NASA/KSC")))
+        XCTAssertNil(NASACatalogAdapter.credit(for: record(ids[0], description: "Image courtesy of another agency.")))
+        XCTAssertNil(NASACatalogAdapter.credit(for: record(ids[0], description: "Credit: NASA/ESA.")))
+        XCTAssertNil(NASACatalogAdapter.credit(for: record(ids[0], photographer: nil, secondary: "NASA/James Blair")))
+        XCTAssertNil(NASACatalogAdapter.credit(for: record("KSC-20241107-PH-KLS01_0011", photographer: "NASA/Kim Shiflett")))
     }
 
     // The two reviewed JPL works (PIA01481, PIA01369), built from the essentials of the captured NASA records.
@@ -451,6 +495,42 @@ extension WallpierTests {
         }
     }
 
+    func testCatalogNASAOriginalUsesTheManifestExtensionSpellingWithoutChangingMediaIdentity() async throws {
+        let id = "JSC-20160921-PH_JNB01_0003"
+        let root = "https://images-assets.nasa.gov/image/\(id)/\(id)~"
+        let item = Self.jplItem(id, title: "Orion's Neutral Buoyancy Lab (NBL) Activities", size: (3000, 2155)) {
+            $0["center"] = "KSC"
+            $0["photographer"] = "NASA/James Blair"
+            $0["secondary_creator"] = nil
+        }
+        func library(_ listed: [String]) -> CatalogLibrary {
+            CatalogLibrary(client: CatalogRouteClient { url in
+                if url.path.hasPrefix("/asset/") {
+                    let body = ["collection": ["items": listed.map { ["href": $0] }]]
+                    return (200, try! JSONSerialization.data(withJSONObject: body), "application/json")
+                }
+                return Self.jplReply([item])
+            })
+        }
+        let source = library([root + "orig.JPG"])
+        let results = try await source.search(.nasa, query: .init(query: "Orion"), page: 1)
+        let saved = try XCTUnwrap(results.wallpapers.first)
+        XCTAssertEqual(saved.originalURL.absoluteString, root + "orig.jpg")
+        let ready = try await source.checkedReference(for: saved)
+        XCTAssertEqual(ready.originalURL.absoluteString, root + "orig.JPG")
+        XCTAssertEqual(ready.exportCredit, "NASA/James Blair")
+        XCTAssertEqual(ready.identityKey, saved.identityKey)
+        XCTAssertEqual(ready.thumbnailURL, saved.thumbnailURL)
+        for rejected in [[root + "orig.PNG"], [root + "thumb.JPG"], [root + "orig.JPG", root + "orig.Jpg"]] {
+            do {
+                _ = try await library(rejected).checkedReference(for: saved)
+                XCTFail("Different or ambiguous media must not be substituted")
+            } catch {
+                XCTAssertEqual(error as? RemoteProviderError, .catalogOriginalIneligible)
+            }
+        }
+    }
+
     func testCatalogNASAReviewedJPLDownloadMustMatchThePinnedBytes() async throws {
         let listed = try await CatalogLibrary(client: CatalogRouteClient { _ in Self.jplReply([Self.jplItem()]) })
             .search(.nasa, query: .init(query: "jupiter"), page: 1)
@@ -571,7 +651,9 @@ extension WallpierTests {
         XCTAssertFalse(pepper.allowsMedia(try XCTUnwrap(URL(string: base + other + ".jpg")), id: other, original: true))
         let lowBase = base.replacingOccurrences(of: "hi-res", with: "low-res")
         let page = "https://www.peppercarrot.com/en/viewer/wallpapers-src__"
-        for added in ["2021-12-15_Episode-36-The-temple-of-Ah_by-David-Revoy", "2019-07-20_Episode-30-page-1_by-David-Revoy"] {
+        for added in ["2021-12-15_Episode-36-The-temple-of-Ah", "2019-07-20_Episode-30-page-1", "2022-05-31_Episode-37-page-1",
+                      "2020-08-07_Episode-27-page-1", "2019-04-25_Episode-29-page-1", "2017-04-24_Merci",
+                      "2016-12-04_Shichimi-and-Yuzu"].map({ $0 + "_by-David-Revoy" }) {
             XCTAssertTrue(pepper.allowsMedia(try XCTUnwrap(URL(string: base + added + ".jpg")), id: added, original: true))
             XCTAssertTrue(pepper.allowsMedia(try XCTUnwrap(URL(string: lowBase + added + ".jpg")), id: added, original: false))
             XCTAssertFalse(pepper.allowsMedia(try XCTUnwrap(URL(string: lowBase + added + ".jpg")), id: added, original: true))
@@ -580,7 +662,8 @@ extension WallpierTests {
         }
         // Neighbouring files from the same publisher folders stay outside the reviewed set.
         for neighbour in ["2021-12-15_Episode-36-The-temple-of-Ah-dark_by-David-Revoy", "2019-07-20_Episode-30-page-2_by-David-Revoy",
-                          "2021-12-15_Episode-36-The-temple-of-Ah", "2019-07-20_Episode-30-page-1_by-Someone"] {
+                          "2021-12-15_Episode-36-The-temple-of-Ah", "2019-07-20_Episode-30-page-1_by-Someone",
+                          "2022-05-31_Episode-37-page-2_by-David-Revoy", "2017-04-24_Merci-dark_by-David-Revoy"] {
             XCTAssertFalse(pepper.allowsMedia(try XCTUnwrap(URL(string: base + neighbour + ".jpg")), id: neighbour, original: true), neighbour)
             XCTAssertFalse(pepper.allowsPage(try XCTUnwrap(URL(string: page + neighbour + ".html")), id: neighbour), neighbour)
         }
@@ -1632,6 +1715,79 @@ extension WallpierTests {
                 XCTAssertEqual(actual.lastPage, last)
             }
         }
+    }
+
+    func testCatalogNGAMakerSearchStartsAtAWordAndIgnoresPunctuation() throws {
+        func row(_ id: String, _ title: String, _ attribution: String, _ artists: [[String]]) -> [String: Any] {
+            ngaWork(id, title: title, attribution: attribution, width: 4, height: 2, artists: artists)
+        }
+        let corpus = try ngaCorpus(works: [
+            row("composed", "First plate", "각", []),
+            row("decomposed", "Second plate", "\u{1100}\u{1161}\u{11A8}", []),
+            row("monet", "Water Lilies", "Claude Monet", [["1", "Claude Monet"]]),
+            row("simonet", "Plate 3", "Jean-Baptiste Blaise Simonet after Jean-Michel Moreau",
+                [["2", "Jean-Baptiste Blaise Simonet"], ["3", "Jean-Michel Moreau"]]),
+            row("moneta", "Plate 4", "Antonello della Moneta", [["4", "Antonello della Moneta"]]),
+            row("lautrec", "Divan Japonais", "Henri de Toulouse-Lautrec", [["5", "Henri de Toulouse-Lautrec"]]),
+            row("turner", "Plate 5", "Harriet Gunn after E.J. Turner", [["6", "Harriet Gunn"], ["7", "E.J. Turner"]]),
+            row("manet", "Olympia", "Édouard Manet", [["8", "Édouard Manet"]]),
+            row("both", "Pair", "Gunn and Moreau", [["6", "Harriet Gunn"], ["3", "Jean-Michel Moreau"]]),
+            ngaWork("title", title: "After Monet's Garden", width: 4, height: 2, artists: [["9", "Anon"]])
+        ])
+        func ids(_ query: String, creator: String? = nil) throws -> Set<String> {
+            Set(try corpus.page(query: query, creatorID: creator, number: 1, size: 20).works.map(\.id))
+        }
+        // The original literal folded matcher distinguishes these two Hangul spellings.
+        XCTAssertEqual(try ids("각"), ["composed"])
+        XCTAssertEqual(try ids("\u{1100}\u{1161}\u{11A8}"), ["decomposed"])
+        // A word of a name starts a match; the middle of another name is a different person.
+        XCTAssertEqual(try ids("Monet"), ["monet", "moneta", "title"])
+        XCTAssertEqual(try ids("monet"), try ids("MONET"))
+        XCTAssertEqual(try ids("Claude Monet"), ["monet"])
+        // A partial word keeps matching as it is typed, with or without the accent.
+        XCTAssertEqual(try ids("Mon"), ["monet", "moneta", "title"])
+        XCTAssertEqual(try ids("Edouard Man"), ["manet"])
+        XCTAssertEqual(try ids("Édouard Manet"), ["manet"])
+        // Hyphens, periods and spacing in the record or in the query do not decide a match.
+        XCTAssertEqual(try ids("Toulouse Lautrec"), ["lautrec"])
+        XCTAssertEqual(try ids("Toulouse-Lautrec"), ["lautrec"])
+        XCTAssertEqual(try ids("Jean Baptiste Blaise"), ["simonet"])
+        XCTAssertEqual(try ids("E. J. Turner"), ["turner"])
+        XCTAssertEqual(try ids("e.j. turner"), ["turner"])
+        // Two makers never join into one name.
+        XCTAssertEqual(try ids("Moreau Harriet"), [])
+        XCTAssertEqual(try ids("Gunn and Moreau"), ["both"])
+        // Other fields stay a literal substring search, and a query with no word falls back to the literal test.
+        XCTAssertEqual(try ids("ater Lil"), ["monet"])
+        XCTAssertTrue(try ids(".").contains("turner"))
+        // Creator pivots still follow every relationship the record states, and still narrow a text search.
+        XCTAssertEqual(try ids("", creator: "6"), ["turner", "both"])
+        XCTAssertEqual(try ids("Moreau", creator: "6"), ["both"])
+        XCTAssertEqual(try ids("Monet", creator: "2"), [])
+    }
+
+    func testCatalogNGABundledMakerSearchKeepsWholeNamesAndRemovesInfixCollisions() throws {
+        let corpus = try XCTUnwrap(NGACatalogAdapter().corpus)
+        func works(_ query: String) throws -> [NGACorpus.Work] {
+            try corpus.page(query: query, creatorID: nil, number: 1, size: corpus.works.count).works
+        }
+        let monet = try works("Monet")
+        XCTAssertFalse(monet.isEmpty)
+        for work in monet {
+            // Every hit has the word in a description field or at the start of a maker word, never inside another one.
+            let makers = ([work.attribution].compactMap { $0 } + work.artists.map(\.name))
+            let inFields = [work.title, work.medium, work.classification, work.date].compactMap { $0 }
+            XCTAssertTrue(makers.contains { $0.range(of: "\\bmonet", options: [.regularExpression, .caseInsensitive]) != nil }
+                          || inFields.contains { $0.localizedStandardContains("Monet") }, work.id)
+        }
+        XCTAssertEqual(try works("Toulouse Lautrec").map(\.id), try works("Toulouse-Lautrec").map(\.id))
+        XCTAssertFalse(try works("Toulouse Lautrec").isEmpty)
+        XCTAssertEqual(try works("Édouard Manet").map(\.id), try works("Edouard Manet").map(\.id))
+        // A work with an exact creator ID is still found by that creator's complete published name.
+        let cassatt = try works("Mary Cassatt")
+        let pivot = try corpus.page(query: "", creatorID: "1107", number: 1, size: corpus.works.count).works
+        XCTAssertFalse(pivot.isEmpty)
+        XCTAssertTrue(Set(pivot.map(\.id)).isSubset(of: Set(cassatt.map(\.id))))
     }
 
     func testCatalogNGAAllowsOnlyItsOwnExactOfficialMediaURLs() throws {

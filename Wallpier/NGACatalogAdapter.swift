@@ -170,14 +170,36 @@ struct NGACorpus: Equatable {
         /// Makers in the record's `displayorder`, as `(constituent id, forward display name)`.
         let artists: [Artist]
 
-        fileprivate func matches(_ query: String) -> Bool {
+        /// Title, medium, classification and date stay a literal substring search.
+        fileprivate func matchesDescription(_ query: String) -> Bool {
             title?.localizedStandardContains(query) == true
-                || attribution?.localizedStandardContains(query) == true
                 || medium?.localizedStandardContains(query) == true
                 || classification?.localizedStandardContains(query) == true
                 || date?.localizedStandardContains(query) == true
+        }
+
+        /// The legacy literal test for the maker fields, used only for a query with no letters or digits.
+        fileprivate func matchesMakerLiterally(_ query: String) -> Bool {
+            attribution?.localizedStandardContains(query) == true
                 || artists.contains { $0.name.localizedStandardContains(query) }
         }
+    }
+
+    /// Case-, diacritic- and width-folded words of `text` joined by single spaces, empty if it has none.
+    fileprivate static func words(_ text: String) -> String {
+        var result = ""
+        var gap = false
+        let alphanumerics = CharacterSet.alphanumerics
+        for scalar in text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil).unicodeScalars {
+            if alphanumerics.contains(scalar) {
+                if gap, !result.isEmpty { result.append(" ") }
+                gap = false
+                result.unicodeScalars.append(scalar)
+            } else {
+                gap = true
+            }
+        }
+        return result
     }
 
     struct Header: Decodable, Equatable {
@@ -193,6 +215,61 @@ struct NGACorpus: Equatable {
     let works: [Work]
     private let rowByID: [String: Int]
     private let rowsByArtist: [String: [Int]]
+    private let makerKeys: MakerKeys
+
+    /// Each distinct published maker field is folded and searched once. Its rows stay separate from
+    /// other fields, so a multiword query cannot span names. The index is built only for text search.
+    private final class MakerKeys: Equatable {
+        private struct Entry {
+            let key: String
+            var rows: [Int]
+        }
+
+        private let works: [Work]
+        private let lock = NSLock()
+        private var entries: [Entry]?
+
+        init(_ works: [Work]) { self.works = works }
+
+        private func index() throws -> [Entry] {
+            lock.lock()
+            defer { lock.unlock() }
+            if let entries { return entries }
+            var built: [Entry] = []
+            var positions: [Data: Int] = [:]
+            func add(_ field: String, row: Int) {
+                // The matcher uses literal Unicode sequences. Canonically equivalent strings can
+                // differ after folding, so share a row list only for byte-identical source fields.
+                let spelling = Data(field.utf8)
+                if let index = positions[spelling] {
+                    if built[index].rows.last != row { built[index].rows.append(row) }
+                } else {
+                    positions[spelling] = built.count
+                    built.append(Entry(key: " " + NGACorpus.words(field), rows: [row]))
+                }
+            }
+            for (row, work) in works.enumerated() {
+                try Task.checkCancellation()
+                if let attribution = work.attribution { add(attribution, row: row) }
+                for artist in work.artists { add(artist.name, row: row) }
+            }
+            entries = built
+            return built
+        }
+
+        func matchingRows(_ needle: String) throws -> [Bool] {
+            var matches = [Bool](repeating: false, count: works.count)
+            for entry in try index() {
+                try Task.checkCancellation()
+                if entry.key.range(of: needle, options: .literal) != nil {
+                    for row in entry.rows { matches[row] = true }
+                }
+            }
+            return matches
+        }
+
+        static func == (lhs: MakerKeys, rhs: MakerKeys) -> Bool { lhs.works == rhs.works }
+    }
 
     func work(id: String) -> Work? { rowByID[id].map { works[$0] } }
 
@@ -210,16 +287,23 @@ struct NGACorpus: Equatable {
         }
         self.rowByID = rowByID
         self.rowsByArtist = rowsByArtist
+        self.makerKeys = MakerKeys(works)
     }
 
     func page(query: String, creatorID: String?, number: Int, size: Int,
               mediumFallback: MediumQuery? = nil) throws -> (works: [Work], total: Int, usedMediumFallback: Bool) {
         let candidates = creatorID.map { rowsByArtist[$0] ?? [] } ?? Array(works.indices)
+        // " monet" starts a word; the space also keeps the first word from matching the middle of one.
+        let queryWords = Self.words(query)
+        let makerNeedle = queryWords.isEmpty ? "" : " " + queryWords
+        let makerRows = makerNeedle.isEmpty ? [] : try makerKeys.matchingRows(makerNeedle)
         var alternatives: [Int] = []
         var foundLiteral = false
         let literal = query.isEmpty ? candidates : try candidates.filter { row in
             try Task.checkCancellation()
-            if works[row].matches(query) {
+            let work = works[row]
+            if (!makerRows.isEmpty && makerRows[row]) || work.matchesDescription(query) ||
+                (makerNeedle.isEmpty && work.matchesMakerLiterally(query)) {
                 foundLiteral = true
                 return true
             }

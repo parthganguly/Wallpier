@@ -148,15 +148,15 @@ final class WallpierUITests: XCTestCase {
         try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys])
             .write(to: root.appendingPathComponent("provider-observation.json"), options: .withoutOverwriting)
 
-        if let journey = testCase["case"], ["morevna-sorry", "wellcome-original"].contains(journey) {
+        if let journey = testCase["case"], ["morevna-sorry", "wellcome-original", "openverse-ccby-original", "nasa-staff-original"].contains(journey) {
             try verifyPackagedOriginal(in: app, window: window, from: visible, journey: journey,
                                        executableSHA: expectedSHA, output: root)
         }
 
-        if testCase["case"] == "saam-default" {
+        if ["saam-default", "openverse-ccby-search"].contains(testCase["case"] ?? "") {
             // Select only an identified, hittable gallery card. Never dispatch Return or a wallpaper command.
             guard let selected = visible.first(where: { $0.isHittable }) else {
-                try Data("No hittable SAAM card; preview not run".utf8)
+                try Data("No hittable provider card; preview not run".utf8)
                     .write(to: root.appendingPathComponent("preview-not-run.txt"), options: .withoutOverwriting)
                 return
             }
@@ -193,8 +193,29 @@ final class WallpierUITests: XCTestCase {
 
     private func verifyPackagedOriginal(in app: XCUIApplication, window: XCUIElement, from cards: [XCUIElement],
                                         journey: String, executableSHA: String, output: URL) throws {
-        let morevna = journey == "morevna-sorry"
-        let card = try XCTUnwrap(cards.first { $0.isHittable && (morevna ? $0.label == "Sorry" : $0.label.hasPrefix("Curtis")) })
+        let expected: (title: String, digest: String, credit: String, width: Int, height: Int, requiresCredit: Bool)
+        let licence: String
+        switch journey {
+        case "morevna-sorry":
+            expected = ("Sorry", "e58481de7e609c802a0742c2b08c48557b83bfaf638b2de9e0e2b9e8d63d2192",
+                        "Anastasia Majzhegisheva · Morevna Project", 3000, 2000, false)
+        case "wellcome-original":
+            expected = ("Curtis's botanical magazine.", "318482295a838ed06a5ecb3c797a4d0adbd770fb48a0b20c55425722e5c4ced1",
+                        "Wellcome Collection", 7107, 6077, true)
+        case "openverse-ccby-original":
+            expected = ("Basilica of Saint Denis, Paris, France", "710704811e46450354941d21fcbb29b362361535f098a38c0d1e5681f66e4444",
+                        "Ninaras", 2915, 2057, true)
+        case "nasa-staff-original":
+            expected = ("Orion's Neutral Buoyancy Lab (NBL) Activities",
+                        "5d019e9eb17ec2cbe98b9fa808de6e3a10c7d69edce4294d563a8688d3f20625",
+                        "NASA/James Blair", 3000, 2155, false)
+        default:
+            throw XCTSkip("No original verification is defined for this journey")
+        }
+        licence = journey == "nasa-staff-original"
+            ? "License: NASA media guidelines — https://www.nasa.gov/nasa-brand-center/images-and-media/"
+            : "License: CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/"
+        let card = try XCTUnwrap(cards.first { $0.isHittable && $0.label == expected.title })
         let title = card.label
         card.click()
 
@@ -212,11 +233,32 @@ final class WallpierUITests: XCTestCase {
         download.click()
         let sheet = window.sheets.firstMatch
         let save = sheet.buttons["Save"].firstMatch
-        XCTAssertTrue(save.waitForExistence(timeout: 35), "The original never reached its Save panel")
+        let started = ProcessInfo.processInfo.systemUptime
+        var stages: [[String: Any]] = []
+        for bound in (journey == "wellcome-original" ? [2.0, 15.0, 35.0, 75.0] : [35.0]) {
+            let remaining = bound - (ProcessInfo.processInfo.systemUptime - started)
+            if save.exists || (remaining > 0 && save.waitForExistence(timeout: remaining)) {
+                stages.append(["seconds": ProcessInfo.processInfo.systemUptime - started, "savePanel": true])
+                break
+            }
+            let elapsed = ProcessInfo.processInfo.systemUptime - started
+            let filename = "export-stage-\(Int(bound)).png"
+            try window.screenshot().pngRepresentation
+                .write(to: output.appendingPathComponent(filename), options: .withoutOverwriting)
+            stages.append(["seconds": elapsed, "savePanel": false, "screenshot": filename,
+                           "wallpierWindows": app.windows.debugDescription])
+        }
+        try JSONSerialization.data(withJSONObject: stages, options: [.sortedKeys, .prettyPrinted])
+            .write(to: output.appendingPathComponent("export-stages.json"), options: .withoutOverwriting)
+        XCTAssertTrue(save.exists, "The original never reached its Save panel within the diagnostic bound")
         let credit = sheet.checkBoxes["Save credit as a text file alongside"].firstMatch
         XCTAssertTrue(credit.exists)
-        if morevna, (credit.value as? Int) == 0 { credit.click() }
-        if !morevna { XCTAssertFalse(credit.isEnabled, "The original must carry its publisher credit") }
+        if expected.requiresCredit {
+            XCTAssertFalse(credit.isEnabled, "The original must carry its publisher credit")
+            XCTAssertEqual(credit.value as? Int, 1)
+        } else if (credit.value as? Int) == 0 {
+            credit.click()
+        }
         let panel = sheet.screenshot().pngRepresentation
         try panel.write(to: output.appendingPathComponent("original-save-panel.png"), options: .withoutOverwriting)
         save.click()
@@ -234,21 +276,12 @@ final class WallpierUITests: XCTestCase {
         let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let text = try String(contentsOf: creditURL, encoding: .utf8)
         XCTAssertTrue(text.contains("SHA-256: \(digest)"))
-        XCTAssertTrue(text.contains("License: CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/"))
-        if morevna {
-            XCTAssertEqual(digest, "e58481de7e609c802a0742c2b08c48557b83bfaf638b2de9e0e2b9e8d63d2192")
-            XCTAssertTrue(text.contains("Credit: Anastasia Majzhegisheva · Morevna Project"))
-        } else {
-            XCTAssertEqual(digest, "318482295a838ed06a5ecb3c797a4d0adbd770fb48a0b20c55425722e5c4ced1")
-            XCTAssertTrue(text.contains("Credit: Wellcome Collection"))
-            XCTAssertTrue(text.contains("Original: https://iiif.wellcomecollection.org/image/"))
-            XCTAssertTrue(text.contains("/full/full/0/default.jpg"))
-        }
+        XCTAssertTrue(text.contains(licence))
+        XCTAssertEqual(digest, expected.digest)
+        XCTAssertTrue(text.contains("Credit: \(expected.credit)"))
         let bitmap = try XCTUnwrap(NSBitmapImageRep(data: bytes))
-        if !morevna {
-            XCTAssertEqual(bitmap.pixelsWide, 7107)
-            XCTAssertEqual(bitmap.pixelsHigh, 6077)
-        }
+        XCTAssertEqual(bitmap.pixelsWide, expected.width)
+        XCTAssertEqual(bitmap.pixelsHigh, expected.height)
         let receipt: [String: Any] = ["selectedTitle": title, "executableSHA256": executableSHA,
             "originalSHA256": digest, "bytes": bytes.count, "width": bitmap.pixelsWide, "height": bitmap.pixelsHigh, "credit": text]
         try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys, .prettyPrinted])

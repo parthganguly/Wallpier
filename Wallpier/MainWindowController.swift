@@ -2244,6 +2244,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             return (try await provider.downloadExportOriginal(original), original.reference, false)
         }
         var current = reference.provider?.isCatalog == true ? try await catalogLibrary.checkedReference(for: reference) : reference
+        if reference.provider == .openverse, reference.license == "cc-by" {
+            current = try await openverseProvider.checkedAttributedReference(reference)
+        }
         if forExport, let restriction = current.exportRestriction { throw restriction }
         let check = Self.originalCheck(for: current)
         if forExport {
@@ -2255,7 +2258,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let temporary: URL
         // The museum's record is refreshed first; the refreshed record is what the download is checked against.
         switch reference.provider {
-        case .openverse?: temporary = try await openverseProvider.downloadOriginal(for: reference)
+        case .openverse?: temporary = try await openverseProvider.downloadOriginal(for: current)
         case .wallhaven?: temporary = try await provider.downloadOriginal(for: reference)
         case .cma?:
             let result = try await cmaProvider.downloadPrint(for: reference)
@@ -2384,6 +2387,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         var sourceName = discoverName
         var choice: URL?
         var panelCredit: String?
+        var requiredCredit: ImageAttribution?
         let protectedRoots = [originalCache.rootURL, historyStore.root, stateStore.stateURL.deletingLastPathComponent()]
         do {
             let source: URL, kind: OriginalKind, name: String
@@ -2416,13 +2420,16 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 let current = found.reference
                 name = OriginalExport.fileName(base: DisplayText.clean(current.displayTitle, limit: 80),
                                                fallback: "\(current.providerIdentifier)-\(current.wallpaperID)", kind: kind)
+                if current.requiresPortableCredit {
+                    guard let credit = current.imageAttribution else { throw RemoteProviderError.licenseNeedsReview }
+                    requiredCredit = credit
+                }
                 labels = exportLabels(for: current)
                 panelCredit = exportPanelCredit(for: current)
             }
             try Task.checkCancellation()
             let offersCreditFile = !labels.attribution.isEmpty
-            let requiresCreditFile = labels.attribution["provider"] == RemoteProviderID.wellcome.rawValue
-                && labels.attribution["license"] == "CC BY 4.0"
+            let requiresCreditFile = requiredCredit != nil
             choice = await chooseDestination(name: name, kind: kind, isLocal: isLocal,
                                              protectedRoots: protectedRoots, credit: panelCredit, isDataset: isDatasetImage(item),
                                              publishedJPEG: isPublishedJPEGExport(item), offersCreditFile: offersCreditFile,
@@ -2437,11 +2444,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 self?.showStatus("Saving “\(destination.lastPathComponent)”…", isError: false, action: .cancel)
             }
             defer { savingNote.cancel() }
-            let froms = labels.whereFroms, attribution = labels.attribution
+            let froms = labels.whereFroms, attribution = labels.attribution, mandatory = requiredCredit
             let withCredit = offersCreditFile && (requiresCreditFile || savesCreditFile)
             let write = Task.detached(priority: .userInitiated) {
                 try OriginalExport.write(source, to: destination, protectedRoots: protectedRoots, whereFroms: froms,
-                                         attribution: attribution, creditFile: withCredit)
+                                         attribution: attribution, creditFile: withCredit, requiredCredit: mandatory)
             }
             let saved = try await withTaskCancellationHandler { try await write.value } onCancel: { write.cancel() }
             lastExportURL = saved
@@ -3126,6 +3133,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private func fetchDetailsIfNeeded(for reference: WallpaperReference) {
         // A museum work's record is complete as listed; its detail is only refreshed when a new download needs it.
         guard let providerID = reference.provider, providerID != .cma, !providerID.isCatalog,
+              !(providerID == .openverse && reference.license == "cc-by"),
               reference.uploader == nil || reference.tags.isEmpty || reference.remotePreview?.fidelity == .croppedThumbnail,
               detailIdentity != reference.identityKey else { return }
         detailTask?.cancel()

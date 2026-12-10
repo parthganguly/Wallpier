@@ -7,7 +7,7 @@ extension WallpierTests {
     private static let morevnaUploads = "https://morevnaproject.org/wp-content/uploads/2024/03/"
     private static let morevnaBackgroundIDs = ["bar-burning-1", "bar-burning-2", "laboratory", "ruins-of-a-scientific-research-institute-0"]
     private static let morevnaArtworkIDs = ["inner-light", "truth", "morevna-evening", "two-souls"]
-    private static let morevnaPostIDs = ["sorry", "eleanora"]
+    private static let morevnaPostIDs = ["sorry", "eleanora", "lubov-in-love", "cold-autumn"]
     private static let morevnaIDs = morevnaBackgroundIDs + morevnaArtworkIDs + morevnaPostIDs
 
     /// A real PNG, so a stand-in manifest can pin its true length and digest without any network.
@@ -68,7 +68,7 @@ extension WallpierTests {
         let adapter = MorevnaCatalogAdapter()
         let illustrations = adapter.works.filter { $0.creator == MorevnaCatalogAdapter.illustrator }
         XCTAssertEqual(illustrations.map(\.id), Self.morevnaArtworkIDs + Self.morevnaPostIDs)
-        XCTAssertEqual(illustrations.map(\.mimeType), ["image/png", "image/png", "image/png", "image/jpeg", "image/png", "image/png"])
+        XCTAssertEqual(illustrations.map(\.mimeType), ["image/png", "image/png", "image/png", "image/jpeg", "image/png", "image/png", "image/png", "image/png"])
         for work in illustrations {
             let ref = MorevnaCatalogAdapter.reference(for: work)
             let spelling = work.creditedPost == nil ? "Mayzhegisheva" : "Majzhegisheva"
@@ -103,6 +103,25 @@ extension WallpierTests {
         XCTAssertTrue(MorevnaCatalogAdapter.pageConfirms(post, work: sorry))
         XCTAssertFalse(MorevnaCatalogAdapter.pageConfirms(post.replacingOccurrences(of: "4.0", with: "3.0"), work: sorry))
         XCTAssertFalse(MorevnaCatalogAdapter.pageConfirms(post, work: try XCTUnwrap(adapter.entry("eleanora"))))
+        // Each later post is its own exact page, with no inferred character tags.
+        for (id, post) in [("lubov-in-love", "2017/08/30/new-artwork-lubov-love"), ("cold-autumn", "2016/11/20/cold-autumn")] {
+            let work = try XCTUnwrap(adapter.entry(id))
+            XCTAssertEqual(work.creditedPost?.absoluteString, "https://morevnaproject.org/\(post)/")
+            XCTAssertEqual(work.creator, MorevnaCatalogAdapter.illustrator)
+            XCTAssertEqual(work.tags, ["artworks", "anime", "illustration"])
+            XCTAssertTrue(adapter.allowsPage(try XCTUnwrap(work.creditedPost), id: id))
+            XCTAssertFalse(adapter.allowsPage(source, id: id))
+            XCTAssertTrue(adapter.allowsMedia(try XCTUnwrap(work.thumbnail).url, id: id, original: false))
+            XCTAssertTrue(adapter.allowsMedia(try XCTUnwrap(work.preview).url, id: id, original: false))
+            XCTAssertFalse(adapter.allowsMedia(try XCTUnwrap(work.preview).url, id: id, original: true))
+            let html = """
+                <a href="\(MorevnaCatalogAdapter.originalURL(for: work).absoluteString)">Image</a>
+                <p>Artwork by Anastasia Majzhegisheva (Morevna Project).</p>
+                <p>License: Creative Commons Attribution 4.0.</p>
+                """
+            XCTAssertTrue(MorevnaCatalogAdapter.pageConfirms(html, work: work))
+            XCTAssertFalse(MorevnaCatalogAdapter.pageConfirms(html, work: sorry))
+        }
     }
 
     func testMorevnaFailsClosedWhileADigestIsPending() {
@@ -293,7 +312,8 @@ extension WallpierTests {
         seed.title = "Biker Bar"
         seed.tags = ["background", "anime", "Ivan Tsarevich"]
         let results = try SimilarWorks.contemporarySuggestions(for: [seed])
-        XCTAssertEqual(results.map(\.reference.wallpaperID), ["inner-light", "truth", "morevna-evening", "sorry", "eleanora"])
+        XCTAssertEqual(results.map(\.reference.wallpaperID), ["inner-light", "truth", "morevna-evening", "sorry", "eleanora", "lubov-in-love"],
+                       "seven same-creator Artworks match; the six-result limit leaves out the latest, cold-autumn")
         for (index, result) in results.enumerated() {
             XCTAssertTrue(CatalogLibrary.canUse(result.reference))
             XCTAssertEqual(result.reason.contains("Character · Marya Morevna"), index < 3)

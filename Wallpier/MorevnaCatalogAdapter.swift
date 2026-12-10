@@ -140,7 +140,25 @@ struct MorevnaCatalogAdapter: CatalogAdapter {
              preview: Rendition(file: "2018/02/2018-02-03-ele-1024x908.png", bytes: 1_100_225,
                                 sha256: "0601695ef7c27ab8d4c9167be06304f271a51f41353c4d43990abbab53b3f835"),
              creator: illustrator, tags: ["artworks", "anime", "illustration", "Sister-Priestess"],
-             creditedPost: URL(string: "https://morevnaproject.org/2018/02/04/new-artwork-eleanora-2/")!)
+             creditedPost: URL(string: "https://morevnaproject.org/2018/02/04/new-artwork-eleanora-2/")!),
+        Work(slug: "lubov-in-love", title: "Lubov’ in Love", file: "2017/08/2017-08-23.png",
+             width: 2355, height: 2073, bytes: 2_711_299,
+             sha256: "42f01100a8d0efc795c4623933fa075c06a94c1aa68c88a897954f10fd195de5",
+             thumbnail: Rendition(file: "2017/08/2017-08-23-300x264.png", bytes: 98_451,
+                                  sha256: "048ccdd20035caaeb26f36a521eee8b657a70bfe30520474a8ee3f3bd75b745f"),
+             preview: Rendition(file: "2017/08/2017-08-23-1024x901.png", bytes: 622_084,
+                                sha256: "ddcdfe5f4749f70b371aefcfd64e52de0ea4143e543463cd1ae46eb423afafa1"),
+             creator: illustrator, tags: ["artworks", "anime", "illustration"],
+             creditedPost: URL(string: "https://morevnaproject.org/2017/08/30/new-artwork-lubov-love/")!),
+        Work(slug: "cold-autumn", title: "Cold autumn", file: "2016/11/2016-11-02-mechanic-2.png",
+             width: 1100, height: 1567, bytes: 1_686_245,
+             sha256: "f26d19bc1e2c05420bccc3efed19e31c6bca0c9c68ccf19da466bea92f36d0ed",
+             thumbnail: Rendition(file: "2016/11/2016-11-02-mechanic-2-211x300.png", bytes: 80_088,
+                                  sha256: "dce01df434578c820731d0549d9360861990fdbda6d3d6ba5f345a330e67cbfe"),
+             preview: Rendition(file: "2016/11/2016-11-02-mechanic-2-768x1094.png", bytes: 790_245,
+                                sha256: "b79400e26f999cdee9a58f0b537f5a005831e2a92764f2f918249735095464ad"),
+             creator: illustrator, tags: ["artworks", "anime", "illustration"],
+             creditedPost: URL(string: "https://morevnaproject.org/2016/11/20/cold-autumn/")!)
     ]
 
     func entry(_ id: String) -> Work? { works.first { $0.id == id } }

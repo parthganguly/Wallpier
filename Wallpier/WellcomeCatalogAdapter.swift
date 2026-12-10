@@ -23,7 +23,7 @@ struct WellcomeCatalogAdapter: CatalogAdapter {
     static let maximumPages = 100
     static let allowedLicenses: [String: String] = ["pdm": "mark", "cc-0": "zero"]
     static let ccByLicenseID = "cc-by"
-    static let ccByDeed = "https://creativecommons.org/licenses/by/4.0/"
+    static let ccByDeed = ImageAttribution.ccBy4Deed.absoluteString
     static let creatorRoles: Set<String> = ["artist", "photographer"]
     static let thumbnailSize = "!640,640"
     static let previewSize = "!1280,1280"
@@ -176,10 +176,11 @@ struct WellcomeCatalogAdapter: CatalogAdapter {
     /// `cc-by` with the canonical 4.0 deed URL (either scheme, optional trailing slash; the stored deed is always the
     /// https one), and a non-empty `credit` that survives display cleanup unchanged, so nothing shown or saved is cut.
     static func ccByCredit(of location: Location) -> String? {
-        guard location.license?.id == ccByLicenseID, let text = location.license?.url, let deed = URL(string: text),
+        guard location.license?.id == ccByLicenseID, let text = location.license?.url,
+              let deed = URLComponents(string: text),
               ["http", "https"].contains(deed.scheme?.lowercased()), deed.host?.lowercased() == "creativecommons.org",
               deed.user == nil, deed.password == nil, deed.port == nil, deed.query == nil, deed.fragment == nil,
-              deed.path == "/licenses/by/4.0" || deed.path == "/licenses/by/4.0/",
+              deed.percentEncodedPath == "/licenses/by/4.0" || deed.percentEncodedPath == "/licenses/by/4.0/",
               let raw = location.credit else { return nil }
         let credit = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return !credit.isEmpty && DisplayText.clean(credit) == credit ? credit : nil
@@ -226,7 +227,7 @@ struct WellcomeCatalogAdapter: CatalogAdapter {
         guard !isCCBY || DisplayText.clean(credit) == credit else { return nil }
         let title = record.source?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isCCBY || title?.isEmpty == false else { return nil }
-        return WallpaperReference(
+        let reference = WallpaperReference(
             providerIdentifier: RemoteProviderID.wellcome.rawValue, wallpaperID: record.id, sourcePageURL: page,
             originalURL: original, previewURL: preview, thumbnailURL: thumbnail, width: width, height: height,
             uploader: creator?.name, tags: [], cachedLocalPath: nil,
@@ -234,5 +235,6 @@ struct WellcomeCatalogAdapter: CatalogAdapter {
             license: isCCBY ? "cc-by" : licenseID == "cc-0" ? "cc0" : "pdm",
             licenseVersion: isCCBY ? "4.0" : "1.0", licenseURL: URL(string: deed),
             catalog: CatalogRecord(creator: creator, credit: credit))
+        return !isCCBY || reference.imageAttribution != nil ? reference : nil
     }
 }

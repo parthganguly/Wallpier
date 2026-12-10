@@ -1,6 +1,6 @@
 import Foundation
 
-// Six Battle for Wesnoth story landscapes, as one pinned snapshot of the project's own repository.
+// Eight Battle for Wesnoth story landscapes, as one pinned snapshot of the project's own repository.
 //
 // These JPEGs are the last checked-in versions before the official WebP conversion.
 // Each image is small enough to use through the same exact, bounded route for browsing
@@ -17,7 +17,7 @@ struct WesnothCatalogAdapter: CatalogAdapter {
     static let copyrightPage = URL(string: "https://wiki.wesnoth.org/Wesnoth:Copyrights")!
     static let tags = ["game artwork", "landscape"]
     static let licenseURL = URL(string: "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html")!
-    static let snapshotDescription = "Searches Wallpier’s pinned snapshot of six \(project) landscapes"
+    static let snapshotDescription = "Searches Wallpier’s pinned snapshot of eight \(project) landscapes"
     private static let storyPath = "data/core/images/story/"
 
     static let rotival = CatalogCreator(id: "wesnoth:emilien-rotival", name: "Emilien Rotival (LordBob)")
@@ -66,7 +66,13 @@ struct WesnothCatalogAdapter: CatalogAdapter {
              sha256: "2ac2c0657ade6d26299f60434a8d7c18ff7bc4531c89e7bfbebf017176e4bf7c"),
         Work(id: "landscape-hills-02", file: "landscape-hills-02.jpg", title: "Hills Landscape 2", creator: rotival,
              width: 1280, height: 960, bytes: 236_762, blobSHA1: "db2c5ed1a1d0ff0727ce364c6d93403ec3868f19",
-             sha256: "a868d3988bc00d9e418058e86e5a038153cf9eff5fa80863332a1647f1725be2")
+             sha256: "a868d3988bc00d9e418058e86e5a038153cf9eff5fa80863332a1647f1725be2"),
+        Work(id: "landscape-mountains-03", file: "landscape-mountains-03.jpg", title: "Mountains Landscape 3", creator: rotival,
+             width: 1280, height: 960, bytes: 161_635, blobSHA1: "5372af03ddc91f4e0e9877d3588dbbddf34d87cf",
+             sha256: "53f43ae61e753ccfd100c5c3f0ff5462798076613d6f030bfb8d5923f148f8b2"),
+        Work(id: "landscape-plain", file: "landscape-plain.jpg", title: "Plain Landscape", creator: polikeit,
+             width: 1300, height: 970, bytes: 231_792, blobSHA1: "350c0efb422d7c416e8f40cc7afd9aea66ebda0a",
+             sha256: "325a40d4d1c7645176db660f5f3bbfc6dc8d72f2be1815bc200df98858e66ea8")
     ]
 
     /// The manifest this adapter serves: the reviewed one, or a test's own stand-in.
