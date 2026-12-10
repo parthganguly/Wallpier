@@ -94,8 +94,8 @@ def morevna(page, name, thumbnail, preview, mime="image/png"):
 
 
 def butterfly():
-    fields = "id,photos.id,photos.url,photos.attribution,photos.license_code,photos.hidden,photos.original_dimensions"
-    result = json.loads(get("https://api.inaturalist.org/v2/observations/419415186?fields=" + fields, 600_000)[0])
+    fields = "id,photos.id,photos.url,photos.attribution,photos.license_code,photos.hidden,photos.original_dimensions.width,photos.original_dimensions.height"
+    result = json.loads(get("https://api.inaturalist.org/v2/observations?id=419415186&per_page=1&fields=" + fields, 600_000)[0])
     observation = next(item for item in result["results"] if item["id"] == 419415186)
     photo = next(item for item in observation["photos"] if item["id"] == 772939655)
     if photo["license_code"] != "cc-by" or photo["hidden"] or not photo["attribution"]:
@@ -107,18 +107,16 @@ def butterfly():
     return dict(photo=photo, original=official)
 
 tasks = {
-    "morevna-two-souls-original": lambda: image(
-        "https://morevnaproject.org/wp-content/uploads/2021/02/02-03-m.jpg", 1_000_000, ("image/jpeg",)
-    ),
-    "wellcome-botanical-original": wellcome,
     "inaturalist-butterfly-original": butterfly,
-    "zeroad-pinned-webp": lambda: image("https://play0ad.com/wp-content/gallery/screenshots/behind_the_skenes_hu_b4de7780e0e8ead2.webp",
-                                         500_000, ("image/webp",)),
-    "pepper-temple-of-ah": lambda: pepper("2021-12-15_Episode-36-The-temple-of-Ah"),
-    "pepper-episode-30": lambda: pepper("2019-07-20_Episode-30-page-1"),
-    "morevna-sorry": lambda: morevna("https://morevnaproject.org/2017/07/19/new-artwork-sorry/", "https://morevnaproject.org/wp-content/uploads/2017/07/2017-07-13-1.png", "https://morevnaproject.org/wp-content/uploads/2017/07/2017-07-13-1-300x200.png", "https://morevnaproject.org/wp-content/uploads/2017/07/2017-07-13-1-1024x683.png"),
-    "morevna-eleanora": lambda: morevna("https://morevnaproject.org/2018/02/04/new-artwork-eleanora-2/", "https://morevnaproject.org/wp-content/uploads/2018/02/2018-02-03-ele.png", "https://morevnaproject.org/wp-content/uploads/2018/02/2018-02-03-ele-300x266.png", "https://morevnaproject.org/wp-content/uploads/2018/02/2018-02-03-ele-1024x908.png"),
+    "commons-saint-denis-original": lambda: image(
+        "https://upload.wikimedia.org/wikipedia/commons/5/5c/Basilica_of_Saint_Denis%2C_Paris%2C_France.JPG", 8_000_000, ("image/jpeg",)
+    ),
+    "commons-mumbai-station-original": lambda: image(
+        "https://upload.wikimedia.org/wikipedia/commons/1/1f/Mumbai%2C_India%2C_Chhatrapati_Shivaji_Maharaj_Terminus_%28Victoria_Terminus%29%2C_Railway_station.jpg",
+        8_000_000, ("image/jpeg",)
+    ),
 }
+
 for name, task in tasks.items():
     try:
         print(json.dumps(dict(sample=name, result=task()), ensure_ascii=False), flush=True)
