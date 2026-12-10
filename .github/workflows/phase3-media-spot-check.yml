@@ -14,5 +14,6 @@ jobs:
           persist-credentials: false
       - name: Verify bounded primary publisher samples
         run: |
-          python3 -m pip install --disable-pip-version-check Pillow==11.3.0
-          python3 -I Scripts/provider-qa/phase3-media-spot-check.py
+          python3 -m venv "$RUNNER_TEMP/media-env"
+          "$RUNNER_TEMP/media-env/bin/python" -m pip install --disable-pip-version-check Pillow==11.3.0
+          "$RUNNER_TEMP/media-env/bin/python" -I Scripts/provider-qa/phase3-media-spot-check.py
