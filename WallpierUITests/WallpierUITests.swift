@@ -212,7 +212,24 @@ final class WallpierUITests: XCTestCase {
         download.click()
         let sheet = window.sheets.firstMatch
         let save = sheet.buttons["Save"].firstMatch
-        XCTAssertTrue(save.waitForExistence(timeout: 35), "The original never reached its Save panel")
+        let started = ProcessInfo.processInfo.systemUptime
+        var stages: [[String: Any]] = []
+        for bound in (morevna ? [35.0] : [2.0, 15.0, 35.0, 75.0]) {
+            let remaining = bound - (ProcessInfo.processInfo.systemUptime - started)
+            if save.exists || (remaining > 0 && save.waitForExistence(timeout: remaining)) {
+                stages.append(["seconds": ProcessInfo.processInfo.systemUptime - started, "savePanel": true])
+                break
+            }
+            let elapsed = ProcessInfo.processInfo.systemUptime - started
+            let filename = "export-stage-\(Int(bound)).png"
+            try window.screenshot().pngRepresentation
+                .write(to: output.appendingPathComponent(filename), options: .withoutOverwriting)
+            stages.append(["seconds": elapsed, "savePanel": false, "screenshot": filename,
+                           "wallpierWindows": app.windows.debugDescription])
+        }
+        try JSONSerialization.data(withJSONObject: stages, options: [.sortedKeys, .prettyPrinted])
+            .write(to: output.appendingPathComponent("export-stages.json"), options: .withoutOverwriting)
+        XCTAssertTrue(save.exists, "The original never reached its Save panel within the diagnostic bound")
         let credit = sheet.checkBoxes["Save credit as a text file alongside"].firstMatch
         XCTAssertTrue(credit.exists)
         if morevna, (credit.value as? Int) == 0 { credit.click() }

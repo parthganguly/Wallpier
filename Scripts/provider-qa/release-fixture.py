@@ -26,6 +26,23 @@ CASES = {
     "wellcome-original": ("wellcome", "botanical"),
     "wesnoth-coast": ("wesnoth", "Coast"),
     "zeroad-webp": ("zeroAD", "Behind the Skenes"),
+    "cma-water-lilies": ("cma", "water lilies"),
+    "met-hokusai": ("met", "Hokusai"),
+    "rijks-title": ("rijksmuseum", "Night Watch"),
+    "rijks-maker": ("rijksmuseum", "Vermeer"),
+    "loc-cats": ("locFreeToUse", "cats"),
+    "nga-homer": ("nga", "Homer"),
+    "artic-default": ("artic", ""),
+    "openverse-default": ("openverse", ""),
+    "inaturalist-default": ("inaturalist", ""),
+    "flickr-default": ("flickr", ""),
+    "tyson-konqi": ("tysonTan", "Konqi"),
+    "revoy-krita": ("revoyFramasoft", "Krita"),
+    "wallhaven-default": ("wallhaven", ""),
+    "portfolios-default": ("portfolios", ""),
+    "opengameart-default": ("opengameart", ""),
+    "endlessky-default": ("endlessSky", ""),
+    "nga-negative": ("nga", "wallpierzzqv48291"),
 }
 
 
@@ -64,6 +81,10 @@ def prepare(case=None):
         provider, query = CASES[case]
         state = {"version": 2, "currentSource": "discover", "discoverProvider": provider,
                  "catalogQueries": {provider: query}, "rotationInterval": "off"}
+        if case.startswith("rijks-"):
+            state["rijksSearchScope"] = "maker" if case == "rijks-maker" else "title"
+        if case == "cma-water-lilies":
+            state["cmaSearch"] = {"query": query}
         if case == "wellcome-original":
             iiif = "https://iiif.wellcomecollection.org/image/L0067157/full"
             record = {
