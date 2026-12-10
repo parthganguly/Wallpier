@@ -217,6 +217,8 @@ final class WallpierUITests: XCTestCase {
         XCTAssertTrue(credit.exists)
         if morevna, (credit.value as? Int) == 0 { credit.click() }
         if !morevna { XCTAssertFalse(credit.isEnabled, "The original must carry its publisher credit") }
+        let panel = sheet.screenshot().pngRepresentation
+        try panel.write(to: output.appendingPathComponent("original-save-panel.png"), options: .withoutOverwriting)
         save.click()
 
         let deadline = Date().addingTimeInterval(20)
@@ -237,11 +239,16 @@ final class WallpierUITests: XCTestCase {
             XCTAssertEqual(digest, "e58481de7e609c802a0742c2b08c48557b83bfaf638b2de9e0e2b9e8d63d2192")
             XCTAssertTrue(text.contains("Credit: Anastasia Majzhegisheva · Morevna Project"))
         } else {
-            XCTAssertTrue(text.contains("Wellcome Collection"))
+            XCTAssertEqual(digest, "318482295a838ed06a5ecb3c797a4d0adbd770fb48a0b20c55425722e5c4ced1")
+            XCTAssertTrue(text.contains("Credit: Wellcome Collection"))
             XCTAssertTrue(text.contains("Original: https://iiif.wellcomecollection.org/image/"))
             XCTAssertTrue(text.contains("/full/full/0/default.jpg"))
         }
         let bitmap = try XCTUnwrap(NSBitmapImageRep(data: bytes))
+        if !morevna {
+            XCTAssertEqual(bitmap.pixelsWide, 7107)
+            XCTAssertEqual(bitmap.pixelsHigh, 6077)
+        }
         let receipt: [String: Any] = ["selectedTitle": title, "executableSHA256": executableSHA,
             "originalSHA256": digest, "bytes": bytes.count, "width": bitmap.pixelsWide, "height": bitmap.pixelsHigh, "credit": text]
         try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys, .prettyPrinted])

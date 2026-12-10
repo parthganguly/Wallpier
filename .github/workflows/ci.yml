@@ -94,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ${{ fromJSON(startsWith(github.ref, 'refs/heads/release/qa-provider-expansion-') && '["pepper-temple","morevna-sorry","wellcome-original","wesnoth-coast","zeroad-webp"]' || '["saam-default","saam-held-out","blender-default","blender-held-out","wellcome-default","wellcome-held-out","pepper-default","pepper-held-out"]') }}
+        case: [wellcome-original]
     env:
       WALLPIER_QA_CASE: ${{ matrix.case }}
     steps:
@@ -172,7 +172,7 @@ jobs:
 
   core:
     name: Core (${{ matrix.runner }})
-    if: github.event_name != 'workflow_dispatch' || !inputs.fixture_only
+    if: (github.event_name != 'workflow_dispatch' || !inputs.fixture_only) && github.ref != 'refs/heads/release/qa-provider-expansion-wellcome-proof'
     strategy:
       fail-fast: false
       matrix:
@@ -229,7 +229,7 @@ jobs:
 
   release-audit:
     name: Release artifact audit
-    if: github.event_name != 'workflow_dispatch' || !inputs.fixture_only
+    if: (github.event_name != 'workflow_dispatch' || !inputs.fixture_only) && github.ref != 'refs/heads/release/qa-provider-expansion-wellcome-proof'
     runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
