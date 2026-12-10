@@ -236,18 +236,19 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     }
 }
 
-/// Openverse's own, deliberately narrow filters: wide, large, non-mature Commons JPEGs are fixed;
-/// only the public-domain license choice is offered. Nothing here broadens licensing.
+/// Openverse searches wide, large, non-mature Commons JPEGs. Attributed works also require Commons verification.
 enum OpenverseLicenseFilter: String, Codable, CaseIterable {
     case cc0AndPublicDomain = "cc0,pdm"
     case cc0 = "cc0"
     case publicDomainMark = "pdm"
+    case verifiedCCBY = "by"
 
     var displayName: String {
         switch self {
         case .cc0AndPublicDomain: return "CC0 & Public Domain"
         case .cc0: return "CC0 Only"
         case .publicDomainMark: return "Public Domain Mark Only"
+        case .verifiedCCBY: return "CC BY 4.0 (Verified)"
         }
     }
 }
@@ -352,12 +353,13 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
     /// Anything else is browse-only until the original source is reviewed; nothing is filled in.
     var licenseIsConsistent: Bool {
         provider == .openverse && OpenverseURLPolicy.isCanonicalLicenseURL(licenseURL, license: license, version: licenseVersion)
+            && (license != "cc-by" || OpenverseURLPolicy.hasCommonsAttribution(self))
     }
     var useRestriction: RemoteProviderError? {
         switch provider {
         case .openverse?:
             if OpenverseURLPolicy.isThumbnailOnly(originalURL, source: sourceName) { return .originalUnavailable }
-            return licenseIsConsistent ? nil : .licenseNeedsReview
+            return licenseIsConsistent && (!requiresPortableCredit || imageAttribution != nil) ? nil : .licenseNeedsReview
         case .wallhaven?: return nil
         case .cma?: return cmaUseRestriction
         case nil: return .unsupportedProvider
@@ -420,6 +422,92 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
         if abs(Double(height) * 432 / Double(width) - 243) <= 1 { return (previewURL, .lowResolution) }
         if let uncroppedPreviewURL { return (uncroppedPreviewURL, .lowResolution) }
         return (previewURL, .croppedThumbnail)
+    }
+}
+
+/// The complete credit for one image, built from the provider's verified record. Reconstruct it on read
+/// so saved collections keep the same schema and a stale or partial record cannot carry permission.
+struct ImageAttribution: Equatable {
+    static let ccBy4Deed = URL(string: "https://creativecommons.org/licenses/by/4.0/")!
+
+    let title: String
+    let credit: String
+    let creator: String?
+    let source: String
+    let providerID: String
+    let workID: String
+    let page: URL
+    let original: URL
+    let deed: URL
+
+    /// Each adapter decides which works it admits and verifies their media and source URLs. The common
+    /// record requires the exact, independently reported grant and a credit that can be shown in full.
+    fileprivate init?(reference: WallpaperReference, credit: String?) {
+        guard reference.license == "cc-by", reference.licenseVersion == "4.0",
+              reference.licenseURL?.absoluteString == Self.ccBy4Deed.absoluteString,
+              let credit, !credit.isEmpty, credit != "Unattributed", DisplayText.clean(credit) == credit,
+              let rawTitle = reference.title else { return nil }
+        let title = DisplayText.clean(rawTitle, limit: max(rawTitle.count, DisplayText.defaultLimit))
+        guard !title.isEmpty else { return nil }
+        self.title = title
+        self.credit = credit
+        creator = reference.displayCreator.flatMap { credit.contains($0) ? nil : $0 }
+        source = reference.sourceDisplayName
+        providerID = reference.providerIdentifier
+        workID = reference.wallpaperID
+        page = reference.sourcePageURL
+        original = reference.originalURL
+        deed = Self.ccBy4Deed
+    }
+
+    var exportFields: [String: String] {
+        var fields = ["title": title, "credit": credit, "source": source, "license": "CC BY 4.0",
+                      "licenseURL": deed.absoluteString, "sourcePage": page.absoluteString,
+                      "originalURL": original.absoluteString, "provider": providerID, "id": workID]
+        fields["creator"] = creator
+        return fields
+    }
+}
+
+extension WallpaperReference {
+    /// Scoped to providers with a per-image grant. An unknown grant here must fail closed before
+    /// a saved original is used. Other providers retain their own reviewed access and export rules.
+    var requiresPortableCredit: Bool {
+        switch provider {
+        case .openverse?: return !["cc0", "pdm"].contains(license?.lowercased() ?? "")
+        case .wellcome?, .inaturalist?:
+            // These adapters have always stored the canonical 1.0 deed on a public-domain row.
+            guard let license, license == "cc0" || (provider == .wellcome && license == "pdm"),
+                  let deed = OpenverseURLPolicy.canonicalLicenseURLs[license] else { return true }
+            return licenseVersion != "1.0" || licenseURL?.absoluteString != deed
+        default: return false
+        }
+    }
+
+    var imageAttribution: ImageAttribution? {
+        guard requiresPortableCredit else { return nil }
+        switch provider {
+        case .openverse?:
+            guard OpenverseURLPolicy.hasCommonsAttribution(self) else { return nil }
+            return ImageAttribution(reference: self, credit: catalog?.credit)
+        case .wellcome?:
+            let adapter = WellcomeCatalogAdapter()
+            guard WellcomeCatalogAdapter.isSafeComponent(wallpaperID),
+                  adapter.allowsPage(sourcePageURL, id: wallpaperID),
+                  adapter.allowsMedia(originalURL, id: wallpaperID, original: true) else { return nil }
+            return ImageAttribution(reference: self, credit: catalog?.credit)
+        default: return nil
+        }
+    }
+
+    /// A record can update its credit when refreshed, but it cannot transfer that grant to another
+    /// source page or image, or silently shed the required credit during the operation.
+    func allowsAttributedRefresh(from saved: WallpaperReference) -> Bool {
+        guard saved.requiresPortableCredit || requiresPortableCredit else { return true }
+        guard identityKey == saved.identityKey, originalURL.absoluteString == saved.originalURL.absoluteString,
+              sourcePageURL.absoluteString == saved.sourcePageURL.absoluteString,
+              let current = imageAttribution else { return false }
+        return !saved.requiresPortableCredit || saved.imageAttribution?.deed == current.deed
     }
 }
 

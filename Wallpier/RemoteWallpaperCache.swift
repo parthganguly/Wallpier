@@ -68,12 +68,20 @@ actor RemoteWallpaperCache {
 
     /// The saved path when it is a direct child of the cache, then the file this reference would be installed as.
     private func candidates(for reference: WallpaperReference) -> [URL] {
-        var urls: [URL] = []
-        if let path = reference.cachedLocalPath {
-            let saved = URL(fileURLWithPath: path).standardizedFileURL
-            if saved.deletingLastPathComponent() == rootURL.standardizedFileURL { urls.append(saved) }
+        let canonical = rootURL.appendingPathComponent(Self.filename(for: reference), isDirectory: false)
+        guard let path = reference.cachedLocalPath else { return [canonical] }
+        let saved = URL(fileURLWithPath: path).standardizedFileURL
+        guard saved != canonical, saved.deletingLastPathComponent() == rootURL.standardizedFileURL else { return [canonical] }
+        if reference.requiresPortableCredit {
+            // Recovered cache entries share the exact provider, work ID and original-URL digest.
+            // A saved path from another image of the same dimensions cannot carry this image's credit.
+            let stem = saved.deletingPathExtension()
+            guard saved.pathExtension == canonical.pathExtension,
+                  stem.deletingPathExtension().lastPathComponent == canonical.deletingPathExtension().lastPathComponent,
+                  stem.pathExtension.hasPrefix("recovered-"),
+                  UUID(uuidString: String(stem.pathExtension.dropFirst("recovered-".count))) != nil else { return [canonical] }
         }
-        return urls + [rootURL.appendingPathComponent(Self.filename(for: reference), isDirectory: false)]
+        return [saved, canonical]
     }
 
     /// A private copy (an APFS clone where possible) of a cached original, for saving a copy elsewhere. Reading never
@@ -333,6 +341,7 @@ enum OriginalExport {
         let lines: [String?] = [
             a["title"],
             a["credit"].map { "Credit: \($0)" },
+            a["creator"].map { "Creator: \($0)" },
             joined(a["source"], a["sourcePage"]).map { "Source: \($0)" },
             joined(a["license"], a["licenseURL"]).map { "License: \($0)" },
             a["rightsNotice"],
@@ -388,9 +397,12 @@ enum OriginalExport {
     /// published, the credit is withdrawn, so a failed or cancelled save leaves neither file.
     @discardableResult
     static func write(_ source: URL, to choice: URL, protectedRoots: [URL] = [],
-                      whereFroms: [String] = [], attribution: [String: String] = [:], creditFile: Bool = false) throws -> URL {
+                      whereFroms: [String] = [], attribution optionalFields: [String: String] = [:], creditFile: Bool = false,
+                      requiredCredit: ImageAttribution? = nil) throws -> URL {
         try Task.checkCancellation()
-        let withCredit = creditFile && !attribution.isEmpty
+        let attribution = requiredCredit?.exportFields ?? optionalFields
+        let origins = requiredCredit.map { [$0.original.absoluteString, $0.page.absoluteString, $0.deed.absoluteString] } ?? whereFroms
+        let withCredit = requiredCredit != nil || (creditFile && !attribution.isEmpty)
         let destination = try checkedDestination(choice, protectedRoots: protectedRoots, creditFile: withCredit)
         let directory = destination.deletingLastPathComponent()
         let failure = OriginalExportError.cannotWrite(folder: directory.lastPathComponent)
@@ -410,7 +422,7 @@ enum OriginalExport {
         }
         guard let size = fileSize(source), size > 0, fileSize(part) == size else { throw failure }
         do {
-            if !whereFroms.isEmpty { try setAttribute(whereFromsKey, value: whereFroms, at: part) }
+            if !origins.isEmpty { try setAttribute(whereFromsKey, value: origins, at: part) }
             if !attribution.isEmpty { try setAttribute(attributionKey, value: attribution, at: part) }
         } catch { throw failure }
         guard synchronized(part) else { throw failure }

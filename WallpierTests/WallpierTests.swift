@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import CoreGraphics
+import CryptoKit
 import ImageIO
 import XCTest
 @testable import Wallpier
@@ -7037,11 +7038,12 @@ extension WallpierTests {
         let plus = OpenverseEndpoint.searchURL(options: OpenverseSearchOptions(query: "c++ sky"), page: 1)
         XCTAssertTrue(plus.absoluteString.contains("q=c%2B%2B%20sky"), plus.absoluteString)
         XCTAssertEqual(try items(plus)["q"], "c++ sky")
-        // No search text: no `q`. Never a page below 1. Each license choice stays within CC0/public domain.
+        // No search text: no `q`. Never a page below 1. The attributed option fetches leads, then checks Commons.
         let empty = try items(OpenverseEndpoint.searchURL(options: OpenverseSearchOptions(query: " "), page: 0))
         XCTAssertNil(empty["q"]); XCTAssertEqual(empty["page"], "1")
         XCTAssertEqual(try items(OpenverseEndpoint.searchURL(options: OpenverseSearchOptions(license: .cc0), page: 1))["license"], "cc0")
         XCTAssertEqual(try items(OpenverseEndpoint.searchURL(options: OpenverseSearchOptions(license: .publicDomainMark), page: 1))["license"], "pdm")
+        XCTAssertEqual(try items(OpenverseEndpoint.searchURL(options: OpenverseSearchOptions(license: .verifiedCCBY), page: 1))["license"], "by")
         XCTAssertFalse(url.absoluteString.contains("filter_dead"), "filter_dead keeps the API's default (true)")
         let id = try XCTUnwrap(UUID(uuidString: "0AFF3595-8168-440B-83FF-7A80B65DEA42"))
         XCTAssertEqual(OpenverseEndpoint.detailsURL(id: id).absoluteString, "https://api.openverse.org/v1/images/0aff3595-8168-440b-83ff-7a80b65dea42/")
@@ -7088,6 +7090,73 @@ extension WallpierTests {
         let last = try JSONSerialization.data(withJSONObject: ["result_count": 1, "page_count": 1, "page": 1, "results": []])
         let lastPage = try await OpenverseProvider(client: StubNetworkClient(data: last)).search(options: OpenverseSearchOptions(), page: 1)
         XCTAssertFalse(lastPage.hasMorePages); XCTAssertTrue(lastPage.wallpapers.isEmpty)
+    }
+
+    func testOpenverseAttributedResultsRequireExactCommonsGrantAndOriginalBytes() async throws {
+        let originalURL = "https://upload.wikimedia.org/wikipedia/commons/a/aa/Fixture.jpg"
+        let workID = "0aff3595-8168-440b-83ff-7a80b65dea42"
+        let page = "https://commons.wikimedia.org/w/index.php?curid=100001"
+        let jpeg = Self.imageData(width: 1280, height: 720, type: "public.jpeg")
+        let sha = Insecure.SHA1.hash(data: jpeg).map { String(format: "%02x", $0) }.joined()
+        let result: [String: Any] = [
+            "id": workID, "title": "Indexed", "url": originalURL, "foreign_landing_url": page,
+            "license": "by", "source": "wikimedia", "width": 1280, "height": 720, "mature": false
+        ]
+        let indexed = try JSONSerialization.data(withJSONObject: ["result_count": 2, "page_count": 1, "page": 1,
+                                                                   "results": [result, result]])
+        let metadata = ["License": "cc-by-4.0", "AttributionRequired": "true", "Restrictions": "",
+                        "LicenseUrl": "https://creativecommons.org/licenses/by/4.0",
+                        "Artist": "<a>Publisher Creator</a>", "Attribution": "© Publisher Creator / Agency",
+                        "ObjectName": "Publisher Artwork"]
+        func response(metadata: [String: String], digest: String? = nil, url: String? = nil) throws -> Data {
+            let image: [String: Any] = ["mime": "image/jpeg", "url": url ?? originalURL, "width": 1280, "height": 720,
+                                        "size": jpeg.count, "sha1": digest ?? sha, "extmetadata": metadata.mapValues { ["value": $0] }]
+            let record: [String: Any] = ["pageid": 100001, "ns": 6, "imagerepository": "local", "imageinfo": [image]]
+            return try JSONSerialization.data(withJSONObject: ["query": ["pages": [record]]])
+        }
+        let commons = OpenverseDownloadClient()
+        let tracked = originalURL + "?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+        commons.body = try response(metadata: metadata, url: tracked)
+        let provider = OpenverseProvider(client: StubNetworkClient(data: indexed), commonsClient: commons)
+        let options = OpenverseSearchOptions(query: "artwork", license: .verifiedCCBY)
+        let verified = try await provider.search(options: options, page: 1)
+        XCTAssertEqual(verified.wallpapers.count, 1)
+        XCTAssertEqual(verified.hiddenCount, 1)
+        XCTAssertEqual(commons.downloads.count, 1, "One publisher lookup for the page")
+        let ref = try XCTUnwrap(verified.wallpapers.first)
+        XCTAssertEqual(ref.originalURL.absoluteString, originalURL)
+        XCTAssertEqual(ref.uploader, "Publisher Creator")
+        XCTAssertEqual(ref.exportCredit, "© Publisher Creator / Agency")
+        XCTAssertEqual(ref.catalog?.originalContentSHA1, sha)
+        XCTAssertEqual(ref.licenseDescription, "CC BY 4.0")
+        XCTAssertEqual(ref.displayTitle, "Publisher Artwork")
+        let restored = try JSONDecoder().decode(WallpaperReference.self, from: JSONEncoder().encode(ref))
+        XCTAssertEqual(restored, ref)
+        XCTAssertNil(restored.useRestriction)
+
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("Wallpier-Commons-\(UUID()).jpg")
+        defer { try? FileManager.default.removeItem(at: source) }
+        try jpeg.write(to: source)
+        XCTAssertTrue(OpenverseProvider.isFaithfulOriginal(at: source, for: restored))
+        var wrongHash = restored
+        wrongHash.catalog = CatalogRecord(credit: ref.exportCredit, originalContentSHA1: String(repeating: "0", count: 40))
+        XCTAssertFalse(OpenverseProvider.isFaithfulOriginal(at: source, for: wrongHash))
+
+        let fresh = try await provider.checkedAttributedReference(restored)
+        XCTAssertEqual(fresh, restored)
+        commons.body = try response(metadata: metadata, digest: String(repeating: "0", count: 40))
+        do {
+            _ = try await provider.checkedAttributedReference(restored)
+            XCTFail("A changed publisher file must revoke cached-original reuse")
+        } catch { XCTAssertEqual(error as? RemoteProviderError, .notOpenAccess) }
+
+        var unknownDeed = metadata; unknownDeed.removeValue(forKey: "LicenseUrl")
+        commons.body = try response(metadata: unknownDeed)
+        let withoutDeed = try await provider.search(options: options, page: 1)
+        XCTAssertTrue(withoutDeed.wallpapers.isEmpty, "The bare 'by' index code does not choose a licence version")
+        commons.body = try response(metadata: metadata, url: originalURL.replacingOccurrences(of: "Fixture", with: "Other"))
+        let alternate = try await provider.search(options: options, page: 1)
+        XCTAssertTrue(alternate.wallpapers.isEmpty, "A different publisher file cannot satisfy the indexed identity")
     }
 
     func testOpenverseDetailDecodesAndNeverPatchesChangedMetadata() async throws {
@@ -9635,6 +9704,53 @@ extension WallpierTests {
         let failure = await cancelled.value
         XCTAssertTrue(failure is CancellationError)
         XCTAssertEqual(listing(out), ["folder.png", "fresh.png", "link.png", "taken.png"])
+    }
+
+    func testRequiredPublisherCreditSurvivesExportPreferenceAndRejectsAnotherCachedImage() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = URL(string: "https://iiif.wellcomecollection.org/image/L0067157/full/full/0/default.jpg")!
+        var reference = WallpaperReference(
+            providerIdentifier: "wellcome", wallpaperID: "y5y34jdb",
+            sourcePageURL: URL(string: "https://wellcomecollection.org/works/example/images?id=y5y34jdb")!,
+            originalURL: original, previewURL: original, thumbnailURL: original,
+            width: 8, height: 8, uploader: nil, tags: [], cachedLocalPath: nil,
+            title: "Publisher title", license: "cc-by", licenseVersion: "4.0", licenseURL: ImageAttribution.ccBy4Deed,
+            catalog: CatalogRecord(credit: "Publisher credit"))
+        let attribution = try XCTUnwrap(reference.imageAttribution)
+        let source = root.appendingPathComponent("different-record.png")
+        let bytes = Self.pngData(width: 8, height: 8)
+        try bytes.write(to: source)
+        reference.cachedLocalPath = source.path
+        let cache = RemoteWallpaperCache(rootURL: root)
+        let wrongImage = try await cache.cachedURL(for: reference)
+        XCTAssertNil(wrongImage, "Matching geometry and a saved cache path do not bind the bytes to the credited work")
+        let canonical = root.appendingPathComponent(RemoteWallpaperCache.filename(for: reference))
+        let recovered = canonical.deletingPathExtension().appendingPathExtension("recovered-\(UUID().uuidString)").appendingPathExtension("jpg")
+        try bytes.write(to: recovered)
+        reference.cachedLocalPath = recovered.path
+        let recoveredImage = try await cache.cachedURL(for: reference)
+        XCTAssertEqual(recoveredImage?.path, recovered.path)
+
+        let output = root.appendingPathComponent("copy.png")
+        try OriginalExport.write(source, to: output, attribution: ["credit": "stale credit"], creditFile: false,
+                                 requiredCredit: attribution)
+        XCTAssertEqual(try Data(contentsOf: output), bytes)
+        let sidecar = OriginalExport.creditURL(for: output)
+        let savedCredit = try String(contentsOf: sidecar, encoding: .utf8)
+        for field in ["Publisher title", "Publisher credit", attribution.page.absoluteString,
+                      attribution.original.absoluteString, attribution.deed.absoluteString, try WallpaperHistoryStore.sha256(of: source)] {
+            XCTAssertTrue(savedCredit.contains(field), field)
+        }
+        XCTAssertFalse(savedCredit.contains("stale credit"))
+        XCTAssertEqual(extendedAttribute(OriginalExport.attributionKey, at: output) as? [String: String], attribution.exportFields)
+        XCTAssertEqual(extendedAttribute(OriginalExport.whereFromsKey, at: output) as? [String],
+                       [attribution.original.absoluteString, attribution.page.absoluteString, attribution.deed.absoluteString])
+        try FileManager.default.removeItem(at: output)
+        XCTAssertThrowsError(try OriginalExport.write(source, to: output, requiredCredit: attribution))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        XCTAssertEqual(try String(contentsOf: sidecar, encoding: .utf8), savedCredit)
     }
 
     /// The credit text is saved beside the unchanged image as a pair: both or neither, never replacing anything.

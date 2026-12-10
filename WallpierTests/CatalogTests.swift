@@ -260,6 +260,7 @@ extension WallpierTests {
                       try record(url: "https://creativecommons.org/licenses/by/3.0/"),
                       try record(url: "https://creativecommons.org/licenses/by-nc/4.0/"),
                       try record(url: "https://example.com/licenses/by/4.0/"),
+                      try record(url: "https://creativecommons.org/licenses/%62y/4.0/"), try record(credit: "Unattributed"),
                       try record(license: "cc-by-nc"), try record(license: "cc-by-sa"), try record(status: "restricted"),
                       try record(location: "https://example.com/image/V0026440ER/info.json"), try record(credit: longCredit)]
         for candidate in denied { XCTAssertNil(reference(candidate)) }
@@ -287,6 +288,28 @@ extension WallpierTests {
         let restored = try JSONDecoder().decode(WallpaperReference.self, from: JSONEncoder().encode(named))
         XCTAssertEqual(restored, named)
         XCTAssertNil(restored.exportRestriction)
+        XCTAssertEqual(restored.imageAttribution, named.imageAttribution)
+        XCTAssertFalse(pdm.requiresPortableCredit)
+        XCTAssertNil(pdm.imageAttribution)
+
+        // The source may correct its own credit, but a new page, IIIF asset or grant requires a new selection.
+        let corrected = try XCTUnwrap(reference(try record(credit: "Wellcome Collection · Updated credit")))
+        XCTAssertTrue(corrected.allowsAttributedRefresh(from: restored))
+        let otherImage = try XCTUnwrap(reference(try record(location: "https://iiif.wellcomecollection.org/image/Other/info.json")))
+        XCTAssertFalse(otherImage.allowsAttributedRefresh(from: restored))
+        XCTAssertFalse(pdm.allowsAttributedRefresh(from: restored))
+        var damaged = restored
+        damaged.licenseURL = URL(string: "https://creativecommons.org/licenses/by/3.0/")
+        XCTAssertNil(damaged.imageAttribution)
+        XCTAssertNotNil(damaged.exportRestriction)
+        damaged = restored
+        damaged.catalog = CatalogRecord(credit: nil)
+        XCTAssertNil(damaged.imageAttribution, "A stored uploader cannot replace the publisher's credit")
+        XCTAssertNotNil(damaged.useRestriction)
+        XCTAssertFalse(corrected.allowsAttributedRefresh(from: damaged))
+        damaged = restored
+        damaged.license = "cc0"
+        XCTAssertNotNil(damaged.useRestriction, "A changed code alone cannot remove the attribution obligation")
     }
 
     func testCatalogNASARejectsThirdPartyCredits() throws {

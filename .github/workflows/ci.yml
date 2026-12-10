@@ -94,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ${{ fromJSON(startsWith(github.ref, 'refs/heads/release/qa-provider-expansion-') && '["pepper-temple","morevna-sorry","wellcome-original","wesnoth-coast","zeroad-webp"]' || '["saam-default","saam-held-out","blender-default","blender-held-out","wellcome-default","wellcome-held-out","pepper-default","pepper-held-out"]') }}
+        case: ${{ fromJSON(startsWith(github.ref, 'refs/heads/release/qa-provider-phase4-candidate') && '["openverse-ccby-search","openverse-ccby-original","wellcome-original","nasa-orion"]' || startsWith(github.ref, 'refs/heads/release/qa-provider-phase4-audit') && '["cma-water-lilies","met-hokusai","rijks-title","rijks-maker","loc-cats","nga-homer","artic-default","openverse-default","inaturalist-default","flickr-default","tyson-konqi","revoy-krita","wallhaven-default","portfolios-default","opengameart-default","endlessky-default","nga-negative","wellcome-original"]' || startsWith(github.ref, 'refs/heads/release/qa-provider-expansion-') && '["pepper-temple","morevna-sorry","wellcome-original","wesnoth-coast","zeroad-webp"]' || '["saam-default","saam-held-out","blender-default","blender-held-out","wellcome-default","wellcome-held-out","pepper-default","pepper-held-out"]') }}
     env:
       WALLPIER_QA_CASE: ${{ matrix.case }}
     steps:
@@ -134,7 +134,7 @@ jobs:
             morevna-*) url='https://morevnaproject.org/wp-content/uploads/2017/07/2017-07-13-1-300x200.png' ;;
             wesnoth-*) url='https://raw.githubusercontent.com/wesnoth/wesnoth/d865cd6aba70022767c904b427e95e40f51883e1/data/core/images/story/landscape-coast.jpg' ;;
             zeroad-*) url='https://play0ad.com/wp-content/gallery/screenshots/behind_the_skenes_hu_b4de7780e0e8ead2.webp' ;;
-            *) exit 1 ;;
+            *) printf '%s\n' 'No separate publisher request for this journey' > "$root/endpoint-result.txt"; exit 0 ;;
           esac
           # Independent sample only: this does not prove the app requested the same URL.
           printf '%s\n' "$url" > "$root/endpoint.txt"
@@ -158,6 +158,17 @@ jobs:
             -parallel-testing-enabled NO \
             -only-testing:WallpierUITests/WallpierUITests/testObservePackagedProviderJourney test-without-building
           test -s "$root/provider-observation.json"
+      - name: Record Wellcome endpoint and app failure diagnostics
+        if: always() && matrix.case == 'wellcome-original'
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/wallpier-release-fixture"
+          if [[ -d "$root" ]]; then
+            /usr/bin/log show --last 10m --style compact --predicate 'process == "Wallpier" AND eventMessage CONTAINS "Saving a copy failed"' > "$root/export-log.txt" 2>&1 || true
+            curl -sS --fail --max-time 18 --max-filesize 2000000 -o /dev/null -w 'record http=%{http_code} first_byte=%{time_starttransfer} complete=%{time_total}\n' -H 'Accept: application/json' -H 'Cache-Control: no-cache' -A 'Wallpier/0.2' 'https://api.wellcomecollection.org/catalogue/v2/images/y5y34jdb?include=source.contributors' >> "$root/wellcome-endpoints.txt" 2>&1 || true
+            curl -sS --fail --max-time 18 --max-filesize 2000000 -o /dev/null -w 'info http=%{http_code} first_byte=%{time_starttransfer} complete=%{time_total}\n' -H 'Accept: application/json' -H 'Cache-Control: no-cache' -A 'Wallpier/0.2' 'https://iiif.wellcomecollection.org/image/L0067157/info.json' >> "$root/wellcome-endpoints.txt" 2>&1 || true
+            curl -sS --fail --max-time 20 --max-filesize 41943040 -o /dev/null -w 'original http=%{http_code} first_byte=%{time_starttransfer} complete=%{time_total} bytes=%{size_download}\n' -H 'Accept: image/jpeg, image/png' -A 'Wallpier/0.2' 'https://iiif.wellcomecollection.org/image/L0067157/full/full/0/default.jpg' >> "$root/wellcome-endpoints.txt" 2>&1 || true
+          fi
       - name: Preserve observation even on failure
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -172,7 +183,7 @@ jobs:
 
   core:
     name: Core (${{ matrix.runner }})
-    if: github.event_name != 'workflow_dispatch' || !inputs.fixture_only
+    if: (github.event_name != 'workflow_dispatch' || !inputs.fixture_only) && !startsWith(github.ref, 'refs/heads/release/qa-provider-phase4-audit')
     strategy:
       fail-fast: false
       matrix:
@@ -229,7 +240,7 @@ jobs:
 
   release-audit:
     name: Release artifact audit
-    if: github.event_name != 'workflow_dispatch' || !inputs.fixture_only
+    if: (github.event_name != 'workflow_dispatch' || !inputs.fixture_only) && !startsWith(github.ref, 'refs/heads/release/qa-provider-phase4-audit')
     runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
