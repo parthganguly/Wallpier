@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ImageIO
 
@@ -8,6 +9,8 @@ enum OpenverseURLPolicy {
     static let apiHost = "api.openverse.org"
     static let discoverySource = "wikimedia"
     static let commonsThumbnailHost = "thumb.wikimedia.org"
+    static let commonsHost = "commons.wikimedia.org"
+    static let ccByDeed = ImageAttribution.ccBy4Deed
 
     /// Image hosts per Openverse source. A leading dot matches that domain's subdomains.
     static let imageHosts: [String: [String]] = [
@@ -77,12 +80,46 @@ enum OpenverseURLPolicy {
 
     /// The reported code, version (if any) and URL name the same known deed. A missing, different or decorated URL doesn't.
     static func isCanonicalLicenseURL(_ url: URL?, license: String?, version: String?) -> Bool {
+        if license == "cc-by" { return version == "4.0" && url == ccByDeed }
         guard let url, let license, let canonical = canonicalLicenseURLs[license.lowercased()],
               version == nil || version == "1.0",
               url.query == nil, url.fragment == nil, isSafeHTTPS(url), url.host?.lowercased() == "creativecommons.org" else { return false }
         let path = url.path.hasSuffix("/") ? url.path : url.path + "/"
         let deed = "https://creativecommons.org" + path
         return deed == canonical || deed == canonical + "deed.en/"
+    }
+
+    static func commonsPageID(_ url: URL) -> Int? {
+        guard CatalogURL.isHTTPS(url), url.host == commonsHost, url.path == "/w/index.php",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              items.count == 1, items[0].name == "curid", let value = items[0].value,
+              let id = Int(value), id > 0, String(id) == value else { return nil }
+        return id
+    }
+
+    /// Accepts Commons' own imageinfo tracking parameters, then keeps only the exact canonical file path.
+    static func commonsOriginal(_ url: URL) -> URL? {
+        guard CatalogURL.isHTTPS(url), url.host == "upload.wikimedia.org", commonsThumbnail(for: url) != nil,
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let tracking = ["utm_source": "commons.wikimedia.org", "utm_campaign": "imageinfo", "utm_content": "original"]
+        let items = components.queryItems ?? []
+        guard items.isEmpty || (items.count == tracking.count && Set(items.map(\.name)).count == tracking.count
+              && items.allSatisfy { tracking[$0.name] == $0.value && tracking[$0.name] != nil }) else { return nil }
+        components.query = nil
+        return components.url
+    }
+
+    static func hasCommonsAttribution(_ reference: WallpaperReference) -> Bool {
+        reference.sourceName == discoverySource && commonsPageID(reference.sourcePageURL) != nil
+            && commonsOriginal(reference.originalURL) == reference.originalURL
+            && reference.catalog?.browseOnly == false
+            && isSHA1(reference.catalog?.originalContentSHA1)
+            && reference.exportCredit != nil && reference.title != nil
+    }
+
+    static func isSHA1(_ digest: String?) -> Bool {
+        guard let digest, digest.count == 40 else { return false }
+        return digest.allSatisfy { "abcdef0123456789".contains($0) }
     }
 
     /// API and thumbnail requests stay on the API host; an original's redirect stays on its source's CDN.
@@ -135,12 +172,16 @@ actor OpenverseProvider: RemoteWallpaperProvider {
 
     private let client: NetworkClient
     private let decoder = JSONDecoder()
+    private let commons: CatalogTransport
     private var detailCache: [String: WallpaperReference] = [:]
     private enum Origin { case api, originals }
     private var retryNotBefore: [Origin: Date] = [:]
 
-    init(client: NetworkClient = URLSessionNetworkClient(allowsRedirect: OpenverseURLPolicy.allowsRedirect)) {
+    init(client: NetworkClient = URLSessionNetworkClient(allowsRedirect: OpenverseURLPolicy.allowsRedirect),
+         commonsClient: NetworkClient? = nil) {
         self.client = client
+        self.commons = CatalogTransport(hosts: [OpenverseURLPolicy.commonsHost], client: commonsClient,
+                                         userAgent: "Wallpier/0.2 (https://github.com/parthganguly/Wallpier)")
     }
 
     func search(options: OpenverseSearchOptions, page: Int) async throws -> RemoteSearchPage {
@@ -151,12 +192,13 @@ actor OpenverseProvider: RemoteWallpaperProvider {
         guard let payload = try? decoder.decode(OpenverseSearchResponse.self, from: data),
               payload.page == nil || payload.page == requestedPage else { throw RemoteProviderError.invalidData }
         let licenses = Set(options.license.rawValue.split(separator: ",").map(String.init))
-        let wallpapers = payload.results.compactMap { entry -> WallpaperReference? in
+        let indexed = payload.results.prefix(OpenverseEndpoint.pageSize).compactMap { entry -> WallpaperReference? in
             guard let reference = entry.value?.reference(allowedLicenses: licenses),
                   reference.sourceName == OpenverseURLPolicy.discoverySource,
                   OpenverseURLPolicy.commonsThumbnail(for: reference.originalURL) != nil else { return nil }
             return reference
         }
+        let wallpapers = options.license == .verifiedCCBY ? try await verifiedCommons(indexed) : indexed
         let currentPage = requestedPage
         return RemoteSearchPage(
             wallpapers: wallpapers,
@@ -169,6 +211,7 @@ actor OpenverseProvider: RemoteWallpaperProvider {
     }
 
     func fetchDetails(for reference: WallpaperReference) async throws -> WallpaperReference {
+        if reference.license == "cc-by" { return try await checkedAttributedReference(reference) }
         if var cached = detailCache[reference.identityKey] {
             cached.cachedLocalPath = reference.cachedLocalPath
             return cached
@@ -187,6 +230,45 @@ actor OpenverseProvider: RemoteWallpaperProvider {
         return detailed
     }
 
+    /// Revalidates current publisher rights and file identity before a cached attributed original can be reused.
+    func checkedAttributedReference(_ reference: WallpaperReference) async throws -> WallpaperReference {
+        guard reference.provider == .openverse, reference.license == "cc-by",
+              OpenverseURLPolicy.hasCommonsAttribution(reference),
+              var fresh = try await verifiedCommons([reference], revalidate: true).first,
+              fresh.catalog?.originalContentSHA1 == reference.catalog?.originalContentSHA1,
+              fresh.allowsAttributedRefresh(from: reference) else {
+            throw RemoteProviderError.notOpenAccess
+        }
+        fresh.cachedLocalPath = reference.cachedLocalPath
+        return fresh
+    }
+
+    private func verifiedCommons(_ references: [WallpaperReference], revalidate: Bool = false) async throws -> [WallpaperReference] {
+        let ids = Set(references.compactMap { OpenverseURLPolicy.commonsPageID($0.sourcePageURL) })
+        guard !ids.isEmpty else { return [] }
+        let url = CatalogURL.make("https://\(OpenverseURLPolicy.commonsHost)/w/api.php", [
+            URLQueryItem(name: "action", value: "query"),
+            URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "formatversion", value: "2"),
+            URLQueryItem(name: "pageids", value: ids.sorted().map(String.init).joined(separator: "|")),
+            URLQueryItem(name: "prop", value: "imageinfo"),
+            URLQueryItem(name: "iiprop", value: "url|mime|size|sha1|extmetadata"),
+            URLQueryItem(name: "iiextmetadatafilter", value: "License|LicenseUrl|Artist|Attribution|AttributionRequired|ObjectName|Restrictions")
+        ])
+        let response = try await commons.json(CommonsImageInfoResponse.self, from: url, revalidate: revalidate)
+        try Task.checkCancellation()
+        var pages: [Int: CommonsImageInfoResponse.Page] = [:]
+        for page in response.query.pages {
+            if let id = page.pageid, ids.contains(id) { pages[id] = page }
+        }
+        var seen = Set<Int>()
+        return references.compactMap { reference in
+            guard let id = OpenverseURLPolicy.commonsPageID(reference.sourcePageURL),
+                  let enriched = pages[id]?.qualify(reference), seen.insert(id).inserted else { return nil }
+            return enriched
+        }
+    }
+
     /// Downloads only this original, re-checking a saved reference's URL and license, the final URL after
     /// redirects, the size, and that the bytes are an image of the reported shape.
     func downloadOriginal(for reference: WallpaperReference) async throws -> URL {
@@ -198,11 +280,17 @@ actor OpenverseProvider: RemoteWallpaperProvider {
         try checkBackoff(.originals)
         var downloadRequest = request(url: reference.originalURL)
         downloadRequest.setValue("image/*", forHTTPHeaderField: "Accept")
-        let (temporaryURL, response) = try await client.download(for: downloadRequest)
+        let attributed = reference.license == "cc-by"
+        let (temporaryURL, response) = try await (attributed
+            ? client.boundedDownload(for: downloadRequest, maximumBytes: CatalogLibrary.maximumOriginalBytes, maximumRedirects: 0)
+            : client.download(for: downloadRequest))
         do {
             try validate(response, origin: .originals)
             guard let finalURL = response.url, OpenverseURLPolicy.isAllowedImageURL(finalURL, source: source) else {
                 throw RemoteProviderError.untrustedURL
+            }
+            if attributed, finalURL != reference.originalURL || response.mimeType != "image/jpeg" {
+                throw RemoteProviderError.mediaRejected
             }
             guard !OpenverseURLPolicy.isThumbnailOnly(finalURL, source: source) else {
                 throw RemoteProviderError.originalUnavailable
@@ -231,8 +319,24 @@ actor OpenverseProvider: RemoteWallpaperProvider {
               width > 0, height > 0, reference.width > 0, reference.height > 0 else { return false }
         if let orientation = properties[kCGImagePropertyOrientation] as? Int, (5...8).contains(orientation) { swap(&width, &height) }
         guard width == reference.width, height == reference.height else { return false }
+        if reference.license == "cc-by" {
+            guard size <= CatalogLibrary.maximumOriginalBytes, width * height <= CatalogLibrary.maximumImagePixels,
+                  CGImageSourceGetCount(source) == 1, CGImageSourceGetType(source) as String? == "public.jpeg",
+                  let expected = reference.catalog?.originalContentSHA1,
+                  (try? contentSHA1(at: url)) == expected else { return false }
+        }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 32]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) != nil
+    }
+
+    private static func contentSHA1(at url: URL) throws -> String {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var hash = Insecure.SHA1()
+        while let data = try file.read(upToCount: 128 * 1024), !data.isEmpty {
+            hash.update(data: data)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private func request(url: URL) -> URLRequest {
@@ -354,5 +458,59 @@ private struct OpenverseImage: Decodable {
             licenseVersion: Self.text(licenseVersion, limit: 20),
             licenseURL: licenseURL
         )
+    }
+}
+
+private struct CommonsImageInfoResponse: Decodable {
+    let query: Query
+
+    struct Query: Decodable { let pages: [Page] }
+
+    struct Page: Decodable {
+        let pageid: Int?
+        let ns: Int?
+        let imagerepository: String?
+        let imageinfo: [Image]?
+
+        func qualify(_ reference: WallpaperReference) -> WallpaperReference? {
+            guard ns == 6, imagerepository == "local", let image = imageinfo?.first,
+                  let metadata = image.extmetadata, metadata["License"]?.value == "cc-by-4.0",
+                  metadata["AttributionRequired"]?.value == "true", metadata["Restrictions"]?.value == "",
+                  let deed = metadata["LicenseUrl"]?.value, [OpenverseURLPolicy.ccByDeed.absoluteString,
+                      String(OpenverseURLPolicy.ccByDeed.absoluteString.dropLast())].contains(deed),
+                  let original = image.url.flatMap(URL.init(string:)).flatMap(OpenverseURLPolicy.commonsOriginal),
+                  let indexed = OpenverseURLPolicy.commonsOriginal(reference.originalURL),
+                  original.path == indexed.path, image.mime == "image/jpeg", image.width == reference.width, image.height == reference.height,
+                  let size = image.size, size > 0, size <= CatalogLibrary.maximumOriginalBytes,
+                  reference.width <= 16_384, reference.height <= 16_384,
+                  reference.width * reference.height <= CatalogLibrary.maximumImagePixels,
+                  let digest = image.sha1, OpenverseURLPolicy.isSHA1(digest),
+                  let thumbnail = OpenverseURLPolicy.commonsThumbnail(for: original),
+                  let creator = Self.completeText(metadata["Artist"]?.value),
+                  let credit = Self.completeText(metadata["Attribution"]?.value ?? creator),
+                  let title = Self.completeText(metadata["ObjectName"]?.value ?? reference.title) else { return nil }
+            return WallpaperReference(providerIdentifier: reference.providerIdentifier, wallpaperID: reference.wallpaperID,
+                sourcePageURL: reference.sourcePageURL, originalURL: original, previewURL: thumbnail, thumbnailURL: thumbnail,
+                width: reference.width, height: reference.height, uploader: creator, tags: reference.tags,
+                cachedLocalPath: nil, title: title, sourceName: OpenverseURLPolicy.discoverySource, license: "cc-by",
+                licenseVersion: "4.0", licenseURL: OpenverseURLPolicy.ccByDeed,
+                catalog: CatalogRecord(credit: credit, originalContentSHA1: digest))
+        }
+
+        private static func completeText(_ raw: String?) -> String? {
+            let text = DisplayText.clean(raw, limit: 201)
+            return text.isEmpty || text.count > 200 || text.hasSuffix("…") ? nil : text
+        }
+    }
+
+    struct Image: Decodable {
+        struct Field: Decodable { let value: String }
+        let url: String?
+        let mime: String?
+        let size: Int64?
+        let width: Int?
+        let height: Int?
+        let sha1: String?
+        let extmetadata: [String: Field]?
     }
 }

@@ -22,10 +22,11 @@ struct CatalogRecord: Codable, Equatable, Hashable {
     let rightsStatement: String?
     let dateText: String?
     let gitBlobSHA1: String?
+    let originalContentSHA1: String?
 
     init(creator: CatalogCreator? = nil, account: CatalogCreator? = nil, credit: String? = nil, browseOnly: Bool = false,
          nativeWidth: Int? = nil, nativeHeight: Int? = nil, rightsStatement: String? = nil,
-         dateText: String? = nil, gitBlobSHA1: String? = nil) {
+         dateText: String? = nil, gitBlobSHA1: String? = nil, originalContentSHA1: String? = nil) {
         self.creator = creator
         self.account = account
         self.credit = credit
@@ -35,6 +36,7 @@ struct CatalogRecord: Codable, Equatable, Hashable {
         self.rightsStatement = rightsStatement
         self.dateText = dateText
         self.gitBlobSHA1 = gitBlobSHA1
+        self.originalContentSHA1 = originalContentSHA1
     }
 
     /// A downloaded image is acceptable when it is the native size, or a never-upscaled rendition within a pixel of the
@@ -55,7 +57,13 @@ struct CatalogSearchOptions: Equatable {
     /// never set together with a creator search.
     let account: CatalogCreator?
 
-    init(query: String, creator: CatalogCreator? = nil, account: CatalogCreator? = nil) {
+    let rijksScope: RijksSearchScope
+    let inaturalistLicense: INaturalistLicenseScope
+
+    init(query: String, creator: CatalogCreator? = nil, account: CatalogCreator? = nil,
+         rijksScope: RijksSearchScope = .title, inaturalistLicense: INaturalistLicenseScope = .cc0) {
+        self.rijksScope = rijksScope
+        self.inaturalistLicense = inaturalistLicense
         self.query = query
         self.creator = creator
         self.account = account
@@ -115,10 +123,12 @@ actor CatalogTransport {
     static let userAgent = "Wallpier/0.2"
     private let hosts: Set<String>
     private let client: NetworkClient
+    private let userAgent: String
     private var retryAfter: Date?
 
-    init(hosts: Set<String>, client: NetworkClient? = nil) {
+    init(hosts: Set<String>, client: NetworkClient? = nil, userAgent: String = CatalogTransport.userAgent) {
         self.hosts = hosts
+        self.userAgent = userAgent
         self.client = client ?? URLSessionNetworkClient.isolated(allowsRedirect: CatalogURL.sameResource)
     }
 
@@ -155,7 +165,7 @@ actor CatalogTransport {
             throw RemoteProviderError.rateLimited(retryAfter: retryAfter.timeIntervalSinceNow)
         }
         var request = URLRequest(url: url, cachePolicy: revalidate ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy)
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(accept, forHTTPHeaderField: "Accept")
         if revalidate { request.setValue("no-cache", forHTTPHeaderField: "Cache-Control") }
         if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
@@ -210,7 +220,10 @@ final class CatalogLibrary {
 
     init(client: NetworkClient? = nil) {
         live = Self.makeAdapters(sharesPepperCache: client == nil)
-        transports = Self.adapters.mapValues { CatalogTransport(hosts: $0.hosts, client: client) }
+        transports = Self.adapters.mapValues { adapter in
+            let userAgent = adapter.id == .artic ? ArticCatalogAdapter.mediaUserAgent : CatalogTransport.userAgent
+            return CatalogTransport(hosts: adapter.hosts, client: client, userAgent: userAgent)
+        }
     }
 
     static func endpoint(for provider: RemoteProviderID) -> URL? { adapters[provider]?.endpoint }
@@ -255,7 +268,8 @@ final class CatalogLibrary {
         if let restriction = reference.useRestriction { throw restriction }
         do {
             var current = try await adapter.refresh(reference, transport: transport)
-            guard current.identityKey == reference.identityKey, current.useRestriction == nil else {
+            guard current.identityKey == reference.identityKey, current.useRestriction == nil,
+                  current.allowsAttributedRefresh(from: reference) else {
                 throw RemoteProviderError.catalogOriginalIneligible
             }
             // A pinned source must have its digest and length in hand before anything is downloaded or reused.
@@ -275,7 +289,7 @@ final class CatalogLibrary {
               Self.canUse(current) else {
             throw RemoteProviderError.catalogOriginalIneligible
         }
-        let maximumBytes = provider == .morevna || provider == .wesnoth || provider == .portfolios
+        let maximumBytes = provider == .artic || provider == .morevna || provider == .wesnoth || provider == .portfolios || provider == .plasma
             ? adapter.expectedByteCount(for: current.wallpaperID) ?? Self.maximumOriginalBytes
             : Self.maximumOriginalBytes
         let (file, response) = try await transport.download(from: current.originalURL, maximumBytes: maximumBytes,
@@ -362,6 +376,7 @@ final class CatalogLibrary {
             return url.path.hasPrefix("/licenses/") || url.path.hasPrefix("/publicdomain/") ? url : nil
         case "www.gnu.org": return url.path.hasPrefix("/licenses/") ? url : nil
         case "www.nasa.gov": return url.path == "/nasa-brand-center/images-and-media" ? url : nil
+        case "www.jpl.nasa.gov": return ["/jpl-image-use-policy", "/jpl-image-use-policy/"].contains(url.path) ? url : nil
         case "www.nga.gov": return url.path == NGACatalogAdapter.policyPage.path ? url : nil
         default: return nil
         }
@@ -369,7 +384,7 @@ final class CatalogLibrary {
 
     static func canUse(_ reference: WallpaperReference) -> Bool {
         guard let provider = reference.provider, let adapter = adapters[provider], reference.catalog?.browseOnly == false,
-              reference.license != nil else { return false }
+              reference.license != nil, !reference.requiresPortableCredit || reference.imageAttribution != nil else { return false }
         return adapter.allowsMedia(reference.originalURL, id: reference.wallpaperID, original: true)
     }
 

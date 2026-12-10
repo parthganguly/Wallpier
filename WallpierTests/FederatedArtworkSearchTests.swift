@@ -34,7 +34,7 @@ extension WallpierTests {
     @MainActor
     func testFederatedPublishesEarlyBalancesSourcesAndPreservesBufferedPage() async throws {
         let quick = MorevnaCatalogAdapter.reviewed.map(MorevnaCatalogAdapter.reference(for:))
-        let slow = WesnothCatalogAdapter.reviewed.map(WesnothCatalogAdapter.reference(for:))
+        let slow = WesnothCatalogAdapter.reviewed.prefix(3).map(WesnothCatalogAdapter.reference(for:))
         let gate = FederatedGate(), calls = FederatedCalls()
         let early = expectation(description: "Quick source visible"), finished = expectation(description: "Both sources settled")
         let engine = FederatedArtworkSearch { provider, _, page, _ in

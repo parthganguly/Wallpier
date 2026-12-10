@@ -1,5 +1,17 @@
 import Foundation
 
+enum INaturalistLicenseScope: String, Codable, CaseIterable {
+    case cc0
+    case verifiedCCBY
+
+    var displayName: String {
+        switch self {
+        case .cc0: return "CC0 Only"
+        case .verifiedCCBY: return "CC BY 4.0 (Verified)"
+        }
+    }
+}
+
 struct INaturalistCatalogAdapter: CatalogAdapter {
     let id: RemoteProviderID = .inaturalist
     let endpoint = URL(string: "https://www.inaturalist.org/observations")!
@@ -9,16 +21,23 @@ struct INaturalistCatalogAdapter: CatalogAdapter {
     private static let bucket = "https://inaturalist-open-data.s3.amazonaws.com/photos"
     // A field projection also keeps location, observer profiles and identification histories off the wire.
     private static let fields = "id,taxon.name,taxon.preferred_common_name,photos.id,photos.url,photos.license_code,photos.hidden,photos.attribution,photos.original_dimensions.width,photos.original_dimensions.height"
-    private static let throttle = INaturalistThrottle()
+    private static let sharedThrottle = INaturalistThrottle()
+    private let throttle: INaturalistThrottle
+
+    init(sharesThrottle: Bool = true) {
+        throttle = sharesThrottle ? Self.sharedThrottle : INaturalistThrottle()
+    }
 
     func search(_ options: CatalogSearchOptions, page: Int, transport: CatalogTransport) async throws -> RemoteSearchPage {
-        let pageSize = 20
+        // The opt-in scope verifies at most one photo per observation on the page the user requests.
+        let verified = options.inaturalistLicense == .verifiedCCBY
+        let pageSize = verified ? 4 : 20
         guard options.creator == nil, (1...(10_000 / pageSize)).contains(page) else {
             throw RemoteProviderError.invalidData
         }
         var query = [
             URLQueryItem(name: "fields", value: Self.fields),
-            URLQueryItem(name: "photo_license", value: "cc0"),
+            URLQueryItem(name: "photo_license", value: verified ? "cc-by" : "cc0"),
             URLQueryItem(name: "photos", value: "true"),
             URLQueryItem(name: "quality_grade", value: "research"),
             URLQueryItem(name: "order_by", value: "votes"),
@@ -31,12 +50,29 @@ struct INaturalistCatalogAdapter: CatalogAdapter {
             query.append(URLQueryItem(name: "q", value: options.trimmedQuery))
             query.append(URLQueryItem(name: "search_on", value: "names"))
         }
-        try await Self.throttle.waitForTurn()
+        try await throttle.waitForTurn()
         let response = try await transport.json(ObservationPage.self, from: CatalogURL.make(Self.api, query))
         guard response.page == page, response.total_results >= 0 else { throw RemoteProviderError.invalidData }
         // One eligible photo per observation keeps browsing and pagination in the same units.
-        let references = response.results.compactMap { observation in
-            observation.photos?.lazy.compactMap { self.reference(observation, photo: $0) }.first
+        let references: [WallpaperReference]
+        if verified {
+            var works: [WallpaperReference] = []
+            for observation in response.results.prefix(pageSize) {
+                guard observation.photos?.contains(where: { Self.verifiedCandidate($0) }) == true else { continue }
+                do {
+                    let exact = try await publisherObservation(observation.id, transport: transport)
+                    if let work = observation.photos?.lazy.compactMap({ verifiedReference(observation, photo: $0, exact: exact) }).first {
+                        works.append(work)
+                    }
+                } catch RemoteProviderError.httpStatus(404) {
+                    continue
+                }
+            }
+            references = works
+        } else {
+            references = response.results.compactMap { observation in
+                observation.photos?.lazy.compactMap { self.reference(observation, photo: $0) }.first
+            }
         }
         let lastPage = max(1, (min(response.total_results, 10_000) + pageSize - 1) / pageSize)
         return RemoteSearchPage(wallpapers: references, currentPage: page, lastPage: lastPage,
@@ -50,12 +86,91 @@ struct INaturalistCatalogAdapter: CatalogAdapter {
         }
         let query = [URLQueryItem(name: "id", value: String(key.observation)),
                      URLQueryItem(name: "fields", value: Self.fields), URLQueryItem(name: "per_page", value: "1")]
-        try await Self.throttle.waitForTurn()
+        try await throttle.waitForTurn()
         let result = try await transport.json(ObservationPage.self, from: CatalogURL.make(Self.api, query), revalidate: true)
         guard let observation = result.results.first(where: { $0.id == key.observation }),
-              let photo = observation.photos?.first(where: { $0.id == key.photo }),
-              let refreshed = self.reference(observation, photo: photo) else { throw RemoteProviderError.notOpenAccess }
+              let photo = observation.photos?.first(where: { $0.id == key.photo }) else { throw RemoteProviderError.notOpenAccess }
+        if reference.license == "cc-by" {
+            guard Self.verifiedCandidate(photo) else { throw RemoteProviderError.notOpenAccess }
+            let exact = try await publisherObservation(key.observation, transport: transport)
+            guard let current = verifiedReference(observation, photo: photo, exact: exact) else { throw RemoteProviderError.notOpenAccess }
+            return current
+        }
+        guard let refreshed = self.reference(observation, photo: photo) else { throw RemoteProviderError.notOpenAccess }
         return refreshed
+    }
+
+    // Unlike the v2 index, the documented legacy read includes a deed for the exact nested photo.
+    // Decode only these photo fields. The other public observation fields are not kept.
+    private func publisherObservation(_ observationID: Int, transport: CatalogTransport) async throws -> PublisherObservation {
+        guard observationID > 0 else { throw RemoteProviderError.notOpenAccess }
+        let url = endpoint.appendingPathComponent("\(observationID).json")
+        try await throttle.waitForTurn(publisherRecord: true)
+        do {
+            let record = try await transport.json(PublisherObservation.self, from: url, revalidate: true)
+            guard record.id == observationID else { throw RemoteProviderError.notOpenAccess }
+            return record
+        } catch RemoteProviderError.httpStatus(403) {
+            await throttle.denyPublisherRecords()
+            throw RemoteProviderError.httpStatus(403)
+        } catch RemoteProviderError.httpStatus(let code) where (500...599).contains(code) {
+            await throttle.pausePublisherRecords()
+            throw RemoteProviderError.httpStatus(code)
+        }
+    }
+
+    private static func verifiedCandidate(_ photo: Photo) -> Bool {
+        photo.id > 0 && photo.hidden == false && photo.license_code == "cc-by"
+            && (photo.original_dimensions?.width ?? 0) > 0 && (photo.original_dimensions?.height ?? 0) > 0
+    }
+
+    private func verifiedReference(_ observation: Observation, photo: Photo, exact: PublisherObservation) -> WallpaperReference? {
+        let entries = exact.observation_photos.filter { $0.photo?.id == photo.id }
+        guard observation.id == exact.id, entries.count == 1, let record = entries.first?.photo,
+              Self.verifiedCandidate(photo),
+              let width = photo.original_dimensions?.width, let height = photo.original_dimensions?.height,
+              record.width == width, record.height == height, record.hidden != true,
+              record.license_code == "CC-BY", record.license_url == ImageAttribution.ccBy4Deed.absoluteString,
+              let square = photo.url.flatMap(URL.init(string:)), let ext = Self.imageExtension(square),
+              square.absoluteString == "\(Self.bucket)/\(photo.id)/square.\(ext)",
+              let credit = photo.attribution, let artist = Self.photographerName(credit),
+              let approved = record.attribution else { return nil }
+        let directory = square.deletingLastPathComponent()
+        let medium = directory.appendingPathComponent("medium.\(ext)")
+        let large = directory.appendingPathComponent("large.\(ext)")
+        guard record.square_url == square.absoluteString, record.medium_url == medium.absoluteString,
+              record.large_url == large.absoluteString,
+              approved == credit || approved.hasPrefix(credit + ", uploaded by ") else { return nil }
+        let item = WallpaperReference(
+            providerIdentifier: id.rawValue, wallpaperID: "\(observation.id)-\(photo.id)",
+            sourcePageURL: endpoint.appendingPathComponent(String(observation.id)),
+            originalURL: directory.appendingPathComponent("original.\(ext)"), previewURL: large, thumbnailURL: medium,
+            width: width, height: height, uploader: artist, tags: [], cachedLocalPath: nil,
+            uncroppedPreviewURL: large,
+            title: observation.taxon?.preferred_common_name ?? observation.taxon?.name ?? "Nature observation",
+            sourceName: "iNaturalist", license: "cc-by", licenseVersion: "4.0", licenseURL: ImageAttribution.ccBy4Deed,
+            catalog: CatalogRecord(credit: credit)
+        )
+        return item.imageAttribution == nil ? nil : item
+    }
+
+    private static func photographerName(_ credit: String) -> String? {
+        let prefix = "(c) ", suffix = ", some rights reserved (CC BY)"
+        guard credit.hasPrefix(prefix), credit.hasSuffix(suffix), credit.count > prefix.count + suffix.count else { return nil }
+        let name = String(credit.dropFirst(prefix.count).dropLast(suffix.count))
+        guard name != "Anonymous", DisplayText.clean(name) == name, DisplayText.clean(credit) == credit else { return nil }
+        return name
+    }
+
+    func hasVerifiedAttribution(_ reference: WallpaperReference) -> Bool {
+        guard allowsPage(reference.sourcePageURL, id: reference.wallpaperID),
+              allowsMedia(reference.originalURL, id: reference.wallpaperID, original: true),
+              let credit = reference.catalog?.credit, let creator = Self.photographerName(credit),
+              reference.uploader == creator, reference.width > 0, reference.height > 0,
+              let ext = Self.imageExtension(reference.originalURL) else { return false }
+        let directory = reference.originalURL.deletingLastPathComponent()
+        return reference.previewURL == directory.appendingPathComponent("large.\(ext)")
+            && reference.thumbnailURL == directory.appendingPathComponent("medium.\(ext)")
     }
 
     func allowsMedia(_ url: URL, id: String, original: Bool) -> Bool {
@@ -136,6 +251,25 @@ struct INaturalistCatalogAdapter: CatalogAdapter {
         let original_dimensions: Dimensions?
     }
 
+    private struct PublisherObservation: Decodable {
+        struct Entry: Decodable { let photo: PublishedPhoto? }
+        let id: Int
+        let observation_photos: [Entry]
+    }
+
+    private struct PublishedPhoto: Decodable {
+        let id: Int
+        let width: Int?
+        let height: Int?
+        let hidden: Bool?
+        let license_code: String?
+        let license_url: String?
+        let attribution: String?
+        let square_url: String?
+        let medium_url: String?
+        let large_url: String?
+    }
+
     private struct Dimensions: Decodable {
         let width: Int?
         let height: Int?
@@ -144,10 +278,21 @@ struct INaturalistCatalogAdapter: CatalogAdapter {
 
 private actor INaturalistThrottle {
     private var nextStart: UInt64 = 0
+    private var publisherDenied = false
+    private var publisherRetryAfter: Date?
 
-    func waitForTurn() async throws {
+    func denyPublisherRecords() { publisherDenied = true }
+    func pausePublisherRecords() { publisherRetryAfter = Date().addingTimeInterval(60) }
+
+    func waitForTurn(publisherRecord: Bool = false) async throws {
         while true {
             try Task.checkCancellation()
+            if publisherRecord {
+                if publisherDenied { throw RemoteProviderError.httpStatus(403) }
+                if let publisherRetryAfter, publisherRetryAfter > Date() {
+                    throw RemoteProviderError.rateLimited(retryAfter: publisherRetryAfter.timeIntervalSinceNow)
+                }
+            }
             let now = DispatchTime.now().uptimeNanoseconds
             if now >= nextStart {
                 nextStart = now + 1_000_000_000

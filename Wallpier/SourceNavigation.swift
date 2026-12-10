@@ -290,11 +290,11 @@ extension RemoteProviderID {
 
     var sourceCapability: SourceCapability {
         switch self {
-        case .artic, .weasyl, .flickr:
+        case .weasyl, .flickr:
             return .textCatalogLinks
-        case .cma, .locFreeToUse, .tysonTan, .portfolios, .opengameart, .blenderArchive:
+        case .artic, .cma, .locFreeToUse, .tysonTan, .portfolios, .opengameart, .blenderArchive, .wellcome:
             return .mixedImagesAndLinks
-        case .wallhaven, .openverse, .met, .wellcome, .rijksmuseum, .nga, .saam,
+        case .wallhaven, .openverse, .met, .rijksmuseum, .nga, .saam,
              .inaturalist, .nasa, .plasma, .pepper, .revoyFramasoft, .endlessSky, .zeroAD, .morevna, .wesnoth:
             return .nativeImages
         }

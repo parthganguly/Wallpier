@@ -10,7 +10,7 @@ struct MorevnaCatalogAdapter: CatalogAdapter {
     static let host = "morevnaproject.org"
     let hosts: Set<String> = [MorevnaCatalogAdapter.host]
 
-    static let snapshotDate = "2026-12-08"
+    static let snapshotDate = "2026-12-10"
     static let artist = "Nikolai Mamashev"
     static let creator = CatalogCreator(id: "nikolai-mamashev", name: artist)
     static let illustrator = CatalogCreator(id: "anastasia-mayzhegisheva", name: "Anastasia Mayzhegisheva")
@@ -33,6 +33,7 @@ struct MorevnaCatalogAdapter: CatalogAdapter {
         var preview: Rendition? = nil
         var creator = MorevnaCatalogAdapter.creator
         var tags = ["background", "anime", "illustration"]
+        var creditedPost: URL? = nil
 
         var mimeType: String { file.hasSuffix(".png") ? "image/png" : "image/jpeg" }
 
@@ -121,27 +122,66 @@ struct MorevnaCatalogAdapter: CatalogAdapter {
                                   sha256: "e8bec19f06f6da06e0660ce4c73fb8fef5e2f7b5b96eb87fba5d10cdba570ed4"),
              preview: Rendition(file: "2021/02/02-03-m-981x1024.jpg", bytes: 80_332,
                                   sha256: "e1606026db9464c3e40e239bb64b213342ffae6a9edb64f9a3e461d04debdcb3"),
-             creator: illustrator, tags: ["artworks", "anime", "illustration", "Marya Morevna", "Ivan Tsarevich"])
+             creator: illustrator, tags: ["artworks", "anime", "illustration", "Marya Morevna", "Ivan Tsarevich"]),
+        Work(slug: "sorry", title: "Sorry", file: "2017/07/2017-07-13-1.png",
+             width: 3000, height: 2000, bytes: 6_751_347,
+             sha256: "e58481de7e609c802a0742c2b08c48557b83bfaf638b2de9e0e2b9e8d63d2192",
+             thumbnail: Rendition(file: "2017/07/2017-07-13-1-300x200.png", bytes: 87_502,
+                                  sha256: "bbb79e5e75fb3da57d6c1704b38e63f0a4277f90875fd91194ebf031f967394c"),
+             preview: Rendition(file: "2017/07/2017-07-13-1-1024x683.png", bytes: 682_417,
+                                sha256: "c36d072c65f482212168b47bf5d0dffc15bb38e017f38a318c319fa3a2db631d"),
+             creator: illustrator, tags: ["artworks", "anime", "illustration"],
+             creditedPost: URL(string: "https://morevnaproject.org/2017/07/19/new-artwork-sorry/")!),
+        Work(slug: "eleanora", title: "Eleanora", file: "2018/02/2018-02-03-ele.png",
+             width: 1693, height: 1501, bytes: 3_397_350,
+             sha256: "9d467eb72c818bf264c9fa8c3eca679bcec5717262214ea911ec5b140916c330",
+             thumbnail: Rendition(file: "2018/02/2018-02-03-ele-300x266.png", bytes: 127_327,
+                                  sha256: "3a988c16a28926c03a31d5097fef52ba9ceae69a783e524dab20a112823788d1"),
+             preview: Rendition(file: "2018/02/2018-02-03-ele-1024x908.png", bytes: 1_100_225,
+                                sha256: "0601695ef7c27ab8d4c9167be06304f271a51f41353c4d43990abbab53b3f835"),
+             creator: illustrator, tags: ["artworks", "anime", "illustration", "Sister-Priestess"],
+             creditedPost: URL(string: "https://morevnaproject.org/2018/02/04/new-artwork-eleanora-2/")!),
+        Work(slug: "lubov-in-love", title: "Lubov’ in Love", file: "2017/08/2017-08-23.png",
+             width: 2355, height: 2073, bytes: 2_711_299,
+             sha256: "42f01100a8d0efc795c4623933fa075c06a94c1aa68c88a897954f10fd195de5",
+             thumbnail: Rendition(file: "2017/08/2017-08-23-300x264.png", bytes: 98_451,
+                                  sha256: "048ccdd20035caaeb26f36a521eee8b657a70bfe30520474a8ee3f3bd75b745f"),
+             preview: Rendition(file: "2017/08/2017-08-23-1024x901.png", bytes: 622_084,
+                                sha256: "ddcdfe5f4749f70b371aefcfd64e52de0ea4143e543463cd1ae46eb423afafa1"),
+             creator: illustrator, tags: ["artworks", "anime", "illustration"],
+             creditedPost: URL(string: "https://morevnaproject.org/2017/08/30/new-artwork-lubov-love/")!),
+        Work(slug: "cold-autumn", title: "Cold autumn", file: "2016/11/2016-11-02-mechanic-2.png",
+             width: 1100, height: 1567, bytes: 1_686_245,
+             sha256: "f26d19bc1e2c05420bccc3efed19e31c6bca0c9c68ccf19da466bea92f36d0ed",
+             thumbnail: Rendition(file: "2016/11/2016-11-02-mechanic-2-211x300.png", bytes: 80_088,
+                                  sha256: "dce01df434578c820731d0549d9360861990fdbda6d3d6ba5f345a330e67cbfe"),
+             preview: Rendition(file: "2016/11/2016-11-02-mechanic-2-768x1094.png", bytes: 790_245,
+                                sha256: "b79400e26f999cdee9a58f0b537f5a005831e2a92764f2f918249735095464ad"),
+             creator: illustrator, tags: ["artworks", "anime", "illustration"],
+             creditedPost: URL(string: "https://morevnaproject.org/2016/11/20/cold-autumn/")!)
     ]
 
     func entry(_ id: String) -> Work? { works.first { $0.id == id } }
 
     // MARK: Exact addresses
 
-    static func sourcePage(for id: String) -> URL { URL(string: "https://morevnaproject.org/artwork/\(id)/")! }
+    static func sourcePage(for work: Work) -> URL {
+        work.creditedPost ?? URL(string: "https://morevnaproject.org/artwork/\(work.id)/")!
+    }
 
     static func originalURL(for work: Work) -> URL { URL(string: uploads + work.file)! }
 
     static func reference(for work: Work) -> WallpaperReference {
-        let page = sourcePage(for: work.id)
+        let page = sourcePage(for: work)
         let pinned = work.isPinned
+        let creditName = work.creditedPost == nil ? work.creator.name : "Anastasia Majzhegisheva"
         return WallpaperReference(
             providerIdentifier: RemoteProviderID.morevna.rawValue, wallpaperID: work.id,
             sourcePageURL: page, originalURL: pinned ? originalURL(for: work) : page,
             previewURL: pinned ? work.preview?.url ?? page : page, thumbnailURL: pinned ? work.thumbnail?.url ?? page : page,
             width: work.width, height: work.height, uploader: work.creator.name, tags: work.tags,
             cachedLocalPath: nil, title: work.title, license: "CC BY", licenseVersion: "4.0", licenseURL: licenseURL,
-            catalog: CatalogRecord(creator: work.creator, credit: "\(work.creator.name) · Morevna Project", browseOnly: !pinned))
+            catalog: CatalogRecord(creator: work.creator, credit: "\(creditName) · Morevna Project", browseOnly: !pinned))
     }
 
     // MARK: Search and refresh
@@ -166,7 +206,7 @@ struct MorevnaCatalogAdapter: CatalogAdapter {
         }
         let page: Data
         do {
-            page = try await transport.bytes(from: Self.sourcePage(for: work.id), maximumBytes: 512_000, accept: "text/html", revalidate: true)
+            page = try await transport.bytes(from: Self.sourcePage(for: work), maximumBytes: 512_000, accept: "text/html", revalidate: true)
         } catch RemoteProviderError.httpStatus(404) {
             throw RemoteProviderError.notOpenAccess
         }
@@ -176,10 +216,15 @@ struct MorevnaCatalogAdapter: CatalogAdapter {
         return Self.reference(for: work)
     }
 
-    /// The page still names the artist (linked to his publisher page) and links this work's exact original.
+    /// The original link and the artist must still be present on the same work's publisher page.
     static func pageConfirms(_ html: String, work: Work) -> Bool {
-        html.contains("href=\"\(originalURL(for: work).absoluteString)\"")
-            && html.contains("href=\"https://morevnaproject.org/artist/\(work.creator.id)/\"")
+        guard html.contains("href=\"\(originalURL(for: work).absoluteString)\"") else { return false }
+        if work.creditedPost != nil {
+            // The older posts use the publisher's alternate spelling and state the deed in the post.
+            return html.contains("Artwork by Anastasia Majzhegisheva (Morevna Project).")
+                && html.contains("Creative Commons Attribution 4.0")
+        }
+        return html.contains("href=\"https://morevnaproject.org/artist/\(work.creator.id)/\"")
             && html.contains(work.creator.name)
     }
 
@@ -193,7 +238,8 @@ struct MorevnaCatalogAdapter: CatalogAdapter {
     }
 
     func allowsPage(_ url: URL, id: String) -> Bool {
-        entry(id) != nil && url.absoluteString == Self.sourcePage(for: id).absoluteString
+        guard let work = entry(id) else { return false }
+        return url.absoluteString == Self.sourcePage(for: work).absoluteString
     }
 
     func expectedSHA256(for id: String) -> String? {

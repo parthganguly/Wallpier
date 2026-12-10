@@ -5,7 +5,9 @@ import Foundation
 // Only positively attributable NASA imagery is shown. A record passes when either
 //   1. its `photographer` is exactly NASA or a NASA center (e.g. "NASA", "NASA/JSC"), or
 //   2. it is a coded Apollo archive record: center JSC, an Apollo frame ID (`as<mission>-<roll>-<frame>`), the
-//      "APOLLO PROJECT" archive keyword, and no creator fields at all.
+//      "APOLLO PROJECT" archive keyword, and no creator fields at all, or
+//   3. the recorded staff photographer and the matching reviewed Johnson photo ID family agree.
+// (A third, separate route: the two reviewed JPL Voyager works in `reviewedJPL`, below.)
 // In both cases any `secondary_creator` must itself be NASA or a NASA center, a named third party, a ©, a
 // "courtesy of" or a non-NASA "Credit:" line anywhere in the description rejects the record, and the original must be
 // the exact `~orig` image on the assets host. On refresh the record is fetched again by `nasa_id` and the exact
@@ -29,9 +31,28 @@ struct NASACatalogAdapter: CatalogAdapter {
         "MARSHALL SPACE FLIGHT CENTER", "STENNIS SPACE CENTER"
     ]
 
+    // Two Voyager works credited exactly "NASA/JPL" (no photographer), approved one by one under JPL's Image Use
+    // Policy (not public domain). They never pass `credit(for:)`; this list is the only way a JPL record is shown,
+    // and any drift in the record, the original or the downloaded bytes removes the work. The SHA-256 is of the
+    // NASA library's own JPEG (publisher bytes plus EXIF/IPTC/XMP), kept unmodified.
+    struct ReviewedJPLWork {
+        let title: String, width: Int, height: Int, sha256: String
+    }
+    static let reviewedJPL: [String: ReviewedJPLWork] = [
+        "PIA01481": ReviewedJPLWork(title: "Jupiter System Montage", width: 2081, height: 1654,
+                                    sha256: "6b81d32ef3898fb66bf0bc0269a59e416d8f576222f993a836fe085903353be4"),
+        "PIA01369": ReviewedJPLWork(title: "Jupiter from Voyager 2", width: 916, height: 901,
+                                    sha256: "9d3ec27e313cf574f8079e495bfe235106dd9ab0b2dbf3b7a35e95a42eec2abd")
+    ]
+    static let reviewedJPLCredit = "NASA/JPL"
+    static let jplImagePolicy = URL(string: "https://www.jpl.nasa.gov/jpl-image-use-policy/")!
+    static let jplNonEndorsement = "NASA, JPL and Caltech do not endorse Wallpier"
+
     var id: RemoteProviderID { .nasa }
     var endpoint: URL { URL(string: "https://images.nasa.gov")! }
     var hosts: Set<String> { [Self.apiHost, Self.assetHost] }
+
+    func expectedSHA256(for id: String) -> String? { Self.reviewedJPL[id]?.sha256 }
 
     // MARK: Typed records
 
@@ -84,21 +105,47 @@ struct NASACatalogAdapter: CatalogAdapter {
         var query = [URLQueryItem(name: "q", value: blank ? Self.defaultQuery : options.trimmedQuery),
                      URLQueryItem(name: "media_type", value: "image")]
         if blank { query.append(URLQueryItem(name: "center", value: Self.defaultCenter)) }
-        query += [URLQueryItem(name: "page_size", value: String(Self.pageSize)), URLQueryItem(name: "page", value: String(requested))]
-        let response = try await transport.json(SearchResponse.self, from: CatalogURL.make("https://\(Self.apiHost)/search", query))
+        query.append(URLQueryItem(name: "page_size", value: String(Self.pageSize)))
 
         var wallpapers: [WallpaperReference] = []
-        var hidden = 0
+        var hidden: [Exclusion: Int] = [:]
         var seen = Set<String>()
-        for item in response.collection.items.prefix(Self.pageSize) {
-            guard let reference = Self.reference(from: item), seen.insert(reference.wallpaperID).inserted else { hidden += 1; continue }
-            wallpapers.append(reference)
+        var current = requested
+        var total = 0
+        var last = 0
+        // A fully filtered page can precede a usable one. Inspect at most one more, without
+        // changing the query or jumping over any matches. Failures still go through normal retry.
+        while true {
+            try Task.checkCancellation()
+            let url = CatalogURL.make("https://\(Self.apiHost)/search", query + [URLQueryItem(name: "page", value: String(current))])
+            let response = try await transport.json(SearchResponse.self, from: url)
+            try Task.checkCancellation()
+            for item in response.collection.items.prefix(Self.pageSize) {
+                switch Self.reference(from: item) {
+                case .success(let reference):
+                    if seen.insert(reference.wallpaperID).inserted { wallpapers.append(reference) }
+                    else { hidden[.duplicate, default: 0] += 1 }
+                case .failure(let reason): hidden[reason, default: 0] += 1
+                }
+            }
+            total = max(response.collection.metadata?.total_hits ?? wallpapers.count, 0)
+            last = total == 0 ? 0 : min((total - 1) / Self.pageSize + 1, Self.maximumPages)
+            if response.collection.items.isEmpty { last = min(current, last) }
+            guard wallpapers.isEmpty, current == requested, current < last else { break }
+            current += 1
         }
-        let total = max(response.collection.metadata?.total_hits ?? wallpapers.count, 0)
-        let computedLast = total == 0 ? 0 : min((total - 1) / Self.pageSize + 1, Self.maximumPages)
-        let last = response.collection.items.isEmpty ? min(requested, computedLast) : computedLast
-        return RemoteSearchPage(wallpapers: wallpapers, currentPage: requested, lastPage: last, total: total,
-                                rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil), hiddenCount: hidden)
+        var reasons: [String] = []
+        var hiddenCount = 0
+        for reason in Exclusion.allCases {
+            if let count = hidden[reason] {
+                hiddenCount += count
+                reasons.append("\(count) \(reason.rawValue)")
+            }
+        }
+        return RemoteSearchPage(wallpapers: wallpapers, currentPage: current, lastPage: last, total: total,
+                                rateLimit: ProviderRateLimit(limit: nil, remaining: nil, resetDate: nil),
+                                hiddenCount: hiddenCount,
+                                hiddenSummary: reasons.isEmpty ? nil : "NASA images hidden · " + reasons.joined(separator: " · "))
     }
 
     // MARK: Refresh
@@ -113,13 +160,25 @@ struct NASACatalogAdapter: CatalogAdapter {
                                      [URLQueryItem(name: "nasa_id", value: nasaID), URLQueryItem(name: "media_type", value: "image")])
         let response = try await transport.json(SearchResponse.self, from: lookup, revalidate: true)
         guard let item = response.collection.items.first(where: { $0.data.first?.nasa_id == nasaID }),
-              let fresh = Self.reference(from: item), fresh.wallpaperID == nasaID else { throw RemoteProviderError.notOpenAccess }
+              case .success(let fresh) = Self.reference(from: item), fresh.wallpaperID == nasaID else { throw RemoteProviderError.notOpenAccess }
         // The exact original must be in the asset manifest.
         let manifestURL = CatalogURL.make("https://\(Self.apiHost)/asset/\(Self.encoded(nasaID))", [])
         let manifest = try await transport.json(AssetManifest.self, from: manifestURL, revalidate: true)
-        let listed = Set(manifest.collection.items.compactMap { $0.href.flatMap(Self.normalizedAssetURL)?.absoluteString })
-        guard listed.contains(fresh.originalURL.absoluteString) else { throw RemoteProviderError.notOpenAccess }
-        return fresh
+        let listed = manifest.collection.items.compactMap { $0.href.flatMap(Self.normalizedAssetURL) }
+        if listed.contains(where: { CatalogURL.sameResource(fresh.originalURL, $0) }) { return fresh }
+        // The image search normalizes some extension spellings, while the manifest publishes the actual object key.
+        // Accept only that exact manifest entry for the same authorized stem and format. Reviewed JPL pins stay exact.
+        let matching = Set(listed.filter {
+            allowsMedia($0, id: nasaID, original: true)
+                && $0.deletingPathExtension().path == fresh.originalURL.deletingPathExtension().path
+                && $0.pathExtension.lowercased() == fresh.originalURL.pathExtension.lowercased()
+        })
+        guard Self.reviewedJPL[nasaID] == nil, matching.count == 1,
+              let manifestOriginal = matching.first,
+              case .success(let matched) = Self.reference(from: item, manifestOriginal: manifestOriginal) else {
+            throw RemoteProviderError.notOpenAccess
+        }
+        return matched
     }
 
     // MARK: URL policy
@@ -129,7 +188,15 @@ struct NASACatalogAdapter: CatalogAdapter {
         let prefix = "/image/\(id)/\(id)~"
         guard url.path.hasPrefix(prefix) else { return false }
         let suffix = String(url.path.dropFirst(prefix.count))
-        if original { return ["orig.jpg", "orig.jpeg", "orig.png"].contains(suffix) }
+        // A reviewed JPL work: the exact JPEG original and the three documented JPEG previews only.
+        if Self.reviewedJPL[id] != nil {
+            guard url.absoluteString == "https://\(Self.assetHost)\(prefix)\(suffix)" else { return false }
+            return original ? suffix == "orig.jpg" : ["thumb.jpg", "small.jpg", "medium.jpg"].contains(suffix)
+        }
+        if original {
+            return url.deletingPathExtension().path == prefix + "orig"
+                && ["jpg", "jpeg", "png"].contains(url.pathExtension.lowercased())
+        }
         return ["thumb.jpg", "small.jpg", "medium.jpg", "large.jpg"].contains(suffix)
     }
 
@@ -172,8 +239,15 @@ struct NASACatalogAdapter: CatalogAdapter {
         return value
     }
 
-    /// Any ©, "courtesy" or "copyright" wording, or a "Credit:" line that isn't NASA, rejects the record.
-    static func descriptionIsClean(_ description: String?) -> Bool {
+    /// NASA identifies Blair as its Johnson staff photographer. The dated JNB photo family binds the credit
+    /// to his official NASA assignments, including JSC photos published by Kennedy.
+    static func isReviewedStaffCredit(_ credit: String, id: String) -> Bool {
+        credit == "NASA/James Blair" && id.range(of: #"^JSC-[0-9]{8}-PH_JNB[0-9]{2}_[0-9]{4}$"#,
+                                                   options: .regularExpression) != nil
+    }
+
+    /// Copyright/courtesy warnings and unapproved credit lines reject the record.
+    static func descriptionIsClean(_ description: String?, reviewedCredit: String? = nil) -> Bool {
         guard let description else { return true }
         let lower = description.lowercased()
         if lower.contains("©") || lower.contains("&copy;") || lower.contains("courtesy") || lower.contains("copyright") { return false }
@@ -181,7 +255,8 @@ struct NASACatalogAdapter: CatalogAdapter {
         while let found = description.range(of: "credit:", options: .caseInsensitive, range: searchRange) {
             let tail = description[found.upperBound...]
             let end = tail.firstIndex(where: { $0 == "." || $0 == "\n" || $0 == "<" || $0 == ")" }) ?? tail.endIndex
-            if !isNASACredit(String(tail[..<end])) { return false }
+            let line = String(tail[..<end]).trimmingCharacters(in: .whitespaces)
+            if !isNASACredit(line), line != reviewedCredit { return false }
             searchRange = found.upperBound..<description.endIndex
         }
         return true
@@ -189,8 +264,10 @@ struct NASACatalogAdapter: CatalogAdapter {
 
     /// The credit line for a record that positively qualifies, else nil.
     static func credit(for data: DataRecord) -> String? {
-        guard descriptionIsClean(data.description) else { return nil }
         let photographer = clean(data.photographer), secondary = clean(data.secondary_creator)
+        let reviewedStaff = photographer.flatMap { isReviewedStaffCredit($0, id: data.nasa_id ?? "") ? $0 : nil }
+        guard descriptionIsClean(data.description, reviewedCredit: reviewedStaff) else { return nil }
+        if let reviewedStaff { return secondary == nil || secondary == reviewedStaff ? reviewedStaff : nil }
         if let secondary, !isNASACredit(secondary) { return nil }
         if let photographer { return isNASACredit(photographer) ? photographer : nil }
         // Coded Apollo archive record: no creator fields at all.
@@ -203,9 +280,20 @@ struct NASACatalogAdapter: CatalogAdapter {
 
     // MARK: Mapping
 
-    static func reference(from item: Item) -> WallpaperReference? {
-        guard let data = item.data.first, data.media_type == "image", let nasaID = data.nasa_id, isSafeID(nasaID),
-              let creditLine = Self.credit(for: data) else { return nil }
+    private enum Exclusion: String, Error, CaseIterable {
+        case missingCredit = "without confirmed NASA credit"
+        case otherCredit = "with other or mixed credits"
+        case unsupported = "with unsupported original formats"
+        case unsupportedPreview = "with unsupported preview formats"
+        case missingOriginal = "without a verified original"
+        case invalid = "with incomplete or invalid links or data"
+        case duplicate = "repeated"
+    }
+
+    private static func reference(from item: Item, manifestOriginal: URL? = nil) -> Result<WallpaperReference, Exclusion> {
+        guard let data = item.data.first, data.media_type == "image", let nasaID = data.nasa_id, isSafeID(nasaID) else {
+            return .failure(.invalid)
+        }
         let adapter = NASACatalogAdapter()
         func find(_ matches: (Link) -> Bool, original: Bool) -> (url: URL, link: Link)? {
             for candidate in item.links ?? [] where matches(candidate) {
@@ -213,23 +301,67 @@ struct NASACatalogAdapter: CatalogAdapter {
             }
             return nil
         }
-        guard let original = find({ $0.rel == "canonical" && $0.render == "image" }, original: true),
-              let thumbnail = find({ $0.rel == "preview" }, original: false) else { return nil }
+        guard let original = find({ $0.rel == "canonical" && $0.render == "image" }, original: true) else {
+            for link in item.links ?? [] where link.rel == "canonical" && link.render == "image" {
+                guard let url = link.href.flatMap(normalizedAssetURL), url.query == nil, url.fragment == nil,
+                      url.deletingPathExtension().path == "/image/\(nasaID)/\(nasaID)~orig",
+                      !url.pathExtension.isEmpty else { continue }
+                return .failure(.unsupported)
+            }
+            return .failure(.missingOriginal)
+        }
+        let reviewed = reviewedJPL[nasaID]
+        let creditLine: String
+        if let reviewed {
+            // Reviewed JPL work: only its own gate, never the general rule. Exact record, one canonical original at the
+            // reviewed path and size.
+            guard reviewedJPLRecordMatches(item, work: reviewed, id: nasaID) else { return .failure(.otherCredit) }
+            guard (item.links ?? []).filter({ $0.rel == "canonical" && $0.render == "image" }).count == 1,
+                  original.url.path == "/image/\(nasaID)/\(nasaID)~orig.jpg",
+                  original.link.width == reviewed.width, original.link.height == reviewed.height else { return .failure(.invalid) }
+            creditLine = reviewedJPLCredit
+        } else if let line = credit(for: data) {
+            creditLine = line
+        } else {
+            let other = [data.photographer, data.secondary_creator].compactMap(clean).contains { !isNASACredit($0) }
+            return .failure(other || !descriptionIsClean(data.description) ? .otherCredit : .missingCredit)
+        }
+        guard let thumbnail = find({ $0.rel == "preview" }, original: false) else {
+            let renditionPrefix = "/image/\(nasaID)/\(nasaID)~"
+            for link in item.links ?? [] where link.rel == "preview" {
+                guard let url = link.href.flatMap(normalizedAssetURL), url.query == nil, url.fragment == nil,
+                      url.path.hasPrefix(renditionPrefix), !url.pathExtension.isEmpty else { continue }
+                let rendition = url.deletingPathExtension().path.dropFirst(renditionPrefix.count)
+                if ["thumb", "small", "medium", "large"].contains(rendition) { return .failure(.unsupportedPreview) }
+            }
+            return .failure(.invalid)
+        }
         let preview = find({ $0.href?.contains("~medium.") == true }, original: false)
             ?? find({ $0.href?.contains("~small.") == true }, original: false) ?? thumbnail
         var components = URLComponents()
         components.scheme = "https"; components.host = pageHost; components.path = "/details/\(nasaID)"
-        guard let page = components.url, adapter.allowsPage(page, id: nasaID) else { return nil }
+        guard let page = components.url, adapter.allowsPage(page, id: nasaID) else { return .failure(.invalid) }
         // Unknown original dimensions stay 0×0; never a rendition's size.
         let width = original.link.width.flatMap { $0 > 0 ? $0 : nil } ?? 0
         let height = original.link.height.flatMap { $0 > 0 ? $0 : nil } ?? 0
         let known = width > 0 && height > 0
         let title = clean(data.title)
-        return WallpaperReference(
+        return .success(WallpaperReference(
             providerIdentifier: RemoteProviderID.nasa.rawValue, wallpaperID: nasaID, sourcePageURL: page,
-            originalURL: original.url, previewURL: preview.url, thumbnailURL: thumbnail.url,
+            originalURL: manifestOriginal ?? original.url, previewURL: preview.url, thumbnailURL: thumbnail.url,
             width: known ? width : 0, height: known ? height : 0, uploader: nil, tags: [], cachedLocalPath: nil,
-            title: title, sourceName: "NASA Image and Video Library", license: "nasa", licenseURL: rightsGuidance,
-            catalog: CatalogRecord(creator: nil, credit: "\(creditLine) · NASA Image and Video Library", browseOnly: false))
+            title: title, sourceName: "NASA Image and Video Library",
+            license: reviewed == nil ? "nasa" : "jpl-image-use", licenseURL: reviewed == nil ? rightsGuidance : jplImagePolicy,
+            catalog: CatalogRecord(creator: nil,
+                                   credit: reviewed == nil ? "\(creditLine) · NASA Image and Video Library"
+                                                           : "\(creditLine) · \(jplNonEndorsement) · NASA Image and Video Library",
+                                   browseOnly: false)))
+    }
+
+    /// One image record that is still exactly the reviewed work: ID, title, JPL center, `NASA/JPL` and no photographer.
+    private static func reviewedJPLRecordMatches(_ item: Item, work: ReviewedJPLWork, id: String) -> Bool {
+        guard item.data.count == 1, let data = item.data.first else { return false }
+        return data.nasa_id == id && data.media_type == "image" && data.title == work.title && data.center == "JPL"
+            && data.photographer == nil && data.secondary_creator == reviewedJPLCredit && descriptionIsClean(data.description)
     }
 }
