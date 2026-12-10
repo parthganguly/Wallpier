@@ -94,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ${{ fromJSON(startsWith(github.ref, 'refs/heads/release/qa-provider-phase4-audit') && '["cma-water-lilies","met-hokusai","rijks-title","rijks-maker","loc-cats","nga-homer","artic-default","openverse-default","inaturalist-default","flickr-default","tyson-konqi","revoy-krita","wallhaven-default","portfolios-default","opengameart-default","endlessky-default","nga-negative","wellcome-original"]' || startsWith(github.ref, 'refs/heads/release/qa-provider-expansion-') && '["pepper-temple","morevna-sorry","wellcome-original","wesnoth-coast","zeroad-webp"]' || '["saam-default","saam-held-out","blender-default","blender-held-out","wellcome-default","wellcome-held-out","pepper-default","pepper-held-out"]') }}
+        case: ${{ fromJSON(startsWith(github.ref, 'refs/heads/release/qa-provider-phase4-handoff') && '["browser-handoff"]' || startsWith(github.ref, 'refs/heads/release/qa-provider-phase4-audit') && '["cma-water-lilies","met-hokusai","rijks-title","rijks-maker","loc-cats","nga-homer","artic-default","openverse-default","inaturalist-default","flickr-default","tyson-konqi","revoy-krita","wallhaven-default","portfolios-default","opengameart-default","endlessky-default","nga-negative","wellcome-original"]' || startsWith(github.ref, 'refs/heads/release/qa-provider-expansion-') && '["pepper-temple","morevna-sorry","wellcome-original","wesnoth-coast","zeroad-webp"]' || '["saam-default","saam-held-out","blender-default","blender-held-out","wellcome-default","wellcome-held-out","pepper-default","pepper-held-out"]') }}
     env:
       WALLPIER_QA_CASE: ${{ matrix.case }}
     steps:
@@ -154,10 +154,23 @@ jobs:
           configs=("$output/Build/Products/"*.xctestrun)
           test "${#configs[@]}" -eq 1
           python3 -I Scripts/provider-qa/release-fixture.py bind-test-run "${configs[0]}"
+          check=testObservePackagedProviderJourney
+          evidence=provider-observation.json
+          if [[ "$WALLPIER_QA_CASE" == browser-handoff ]]; then
+            mkdir -p "$root/BrowserHandoff.app/Contents/MacOS"
+            cp Scripts/provider-qa/browser-handoff-info.plist "$root/BrowserHandoff.app/Contents/Info.plist"
+            recorder="$root/BrowserHandoff.app/Contents/MacOS/BrowserHandoff"
+            xcrun swiftc Scripts/provider-qa/browser-handoff.swift -o "$recorder"
+            codesign --force --sign - "$root/BrowserHandoff.app"
+            "$recorder" --register
+            trap '"$recorder" --restore' EXIT
+            check=testObservePackagedBrowserHandoff
+            evidence=handoff-observation.json
+          fi
           xcodebuild -xctestrun "${configs[0]}" -destination 'platform=macOS,arch=x86_64' \
             -parallel-testing-enabled NO \
-            -only-testing:WallpierUITests/WallpierUITests/testObservePackagedProviderJourney test-without-building
-          test -s "$root/provider-observation.json"
+            -only-testing:WallpierUITests/WallpierUITests/"$check" test-without-building
+          test -s "$root/$evidence"
       - name: Record Wellcome endpoint and app failure diagnostics
         if: always() && matrix.case == 'wellcome-original'
         shell: bash
@@ -183,7 +196,7 @@ jobs:
 
   core:
     name: Core (${{ matrix.runner }})
-    if: (github.event_name != 'workflow_dispatch' || !inputs.fixture_only) && !startsWith(github.ref, 'refs/heads/release/qa-provider-phase4-audit')
+    if: (github.event_name != 'workflow_dispatch' || !inputs.fixture_only) && !startsWith(github.ref, 'refs/heads/release/qa-provider-phase4-audit') && !startsWith(github.ref, 'refs/heads/release/qa-provider-phase4-handoff')
     strategy:
       fail-fast: false
       matrix:
@@ -240,7 +253,7 @@ jobs:
 
   release-audit:
     name: Release artifact audit
-    if: (github.event_name != 'workflow_dispatch' || !inputs.fixture_only) && !startsWith(github.ref, 'refs/heads/release/qa-provider-phase4-audit')
+    if: (github.event_name != 'workflow_dispatch' || !inputs.fixture_only) && !startsWith(github.ref, 'refs/heads/release/qa-provider-phase4-audit') && !startsWith(github.ref, 'refs/heads/release/qa-provider-phase4-handoff')
     runs-on: macos-15-intel
     timeout-minutes: 25
     steps:

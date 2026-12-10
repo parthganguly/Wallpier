@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import plistlib
 import pwd
+import re
 import struct
 import subprocess
 import sys
@@ -43,6 +44,7 @@ CASES = {
     "opengameart-default": ("opengameart", ""),
     "endlessky-default": ("endlessSky", ""),
     "nga-negative": ("nga", "wallpierzzqv48291"),
+    "browser-handoff": ("local", ""),
 }
 
 
@@ -81,6 +83,20 @@ def prepare(case=None):
         provider, query = CASES[case]
         state = {"version": 2, "currentSource": "discover", "discoverProvider": provider,
                  "catalogQueries": {provider: query}, "rotationInterval": "off"}
+        if case == "browser-handoff":
+            state = {"version": 2, "currentSource": "local", "folderPath": str(images)}
+            source = Path("Wallpier/SourceNavigation.swift").read_text()
+            source = source.split("static let websiteGroups:", 1)[1].split("/// Truthful description", 1)[0]
+            group = None
+            sites = []
+            for entry in re.finditer(r'WebsiteGroup\(title: "([^"]+)"|site\("([^"]+)", "(https://[^"]+)"\)', source):
+                if entry.group(1):
+                    group = entry.group(1)
+                else:
+                    sites.append(dict(group=group, title=entry.group(2), url=entry.group(3)))
+            if len(sites) != len(set(x["url"] for x in sites)) or len(sites) < 20:
+                raise SystemExit("Browser handoff manifest is incomplete")
+            (root / "websites.json").write_text(json.dumps(sites))
         if case.startswith("rijks-"):
             state["rijksSearchScope"] = "maker" if case == "rijks-maker" else "title"
         if case == "cma-water-lilies":

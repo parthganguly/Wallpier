@@ -99,6 +99,65 @@ final class WallpierUITests: XCTestCase {
             .write(to: root.appendingPathComponent("gallery.json"), options: .withoutOverwriting)
     }
 
+    func testObservePackagedBrowserHandoff() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard NSUserName() == "runner", let path = environment["WALLPIER_QA_GUEST_ROOT"],
+              let expected = environment["WALLPIER_QA_EXECUTABLE_SHA"] else {
+            throw XCTSkip("The disposable hosted guest and exact package are required")
+        }
+        let root = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
+        let identity = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("isolated-run.json"))) as? [String: String])
+        XCTAssertEqual(identity["runner"], "github-hosted")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: "/Applications/Wallpier.app"))
+        XCTAssertTrue(NSRunningApplication.runningApplications(withBundleIdentifier: "com.parth.Wallpier").isEmpty)
+        let bundle = root.appendingPathComponent("release/Wallpier.app", isDirectory: true)
+        let executable = bundle.appendingPathComponent("Contents/MacOS/Wallpier")
+        let digest = SHA256.hash(data: try Data(contentsOf: executable)).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(digest, expected)
+
+        let received = root.appendingPathComponent("handoff-events.txt")
+        func events() -> [String] {
+            ((try? String(contentsOf: received, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        }
+        XCTAssertEqual(events(), ["https://wallpier-qa.invalid/launch-services"],
+                       "The OS must prove actual HTTPS routing before any product input")
+        let sites = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("websites.json"))) as? [[String: String]])
+        let app = XCUIApplication(url: bundle)
+        app.launch()
+        defer { app.terminate() }
+        let running = try XCTUnwrap(NSRunningApplication.runningApplications(withBundleIdentifier: "com.parth.Wallpier").first)
+        XCTAssertEqual(running.executableURL?.resolvingSymlinksInPath().path, executable.path)
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 20))
+        let view = app.menuBars.menuBarItems["View"]
+        var observed: [[String: Any]] = []
+        defer {
+            let receipt: [String: Any] = ["executableSHA256": digest, "handoffs": observed, "registeredCount": sites.count]
+            if let data = try? JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: root.appendingPathComponent("handoff-observation.json"), options: .withoutOverwriting)
+            }
+        }
+        for site in sites {
+            let title = try XCTUnwrap(site["title"]), group = try XCTUnwrap(site["group"]), url = try XCTUnwrap(site["url"])
+            let before = events().count
+            app.activate()
+            view.click()
+            let websites = app.menuItems["Browse Art Websites"]
+            websites.click()
+            let section = app.menuItems[group]
+            section.click()
+            let destination = app.menuItems[title + " (Opens in Browser)"]
+            XCTAssertTrue(destination.waitForExistence(timeout: 3), title)
+            destination.click()
+            let deadline = ProcessInfo.processInfo.systemUptime + 4
+            while events().count == before && ProcessInfo.processInfo.systemUptime < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.10))
+            }
+            let newEvents = Array(events().dropFirst(before))
+            observed.append(["title": title, "expected": url, "received": newEvents])
+            XCTAssertEqual(newEvents, [url], title)
+        }
+    }
+
     // This captures evidence, not an automatic gallery pass. A human must inspect the images.
     func testObservePackagedProviderJourney() throws {
         let env = ProcessInfo.processInfo.environment
