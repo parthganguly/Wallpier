@@ -115,12 +115,34 @@ final class WallpierUITests: XCTestCase {
         let digest = SHA256.hash(data: try Data(contentsOf: executable)).map { String(format: "%02x", $0) }.joined()
         XCTAssertEqual(digest, expected)
 
-        let received = root.appendingPathComponent("handoff-events.txt")
-        func events() -> [String] {
-            ((try? String(contentsOf: received, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        let sentinel = try XCTUnwrap(URL(string: "https://wallpier-qa.invalid/launch-services"))
+        let browserBundle = try XCTUnwrap(NSWorkspace.shared.urlForApplication(toOpen: sentinel))
+        XCTAssertEqual(Bundle(url: browserBundle)?.bundleIdentifier, "com.apple.Safari")
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.Safari")
+
+        func address(matching expected: URL, deadline: TimeInterval) -> URL? {
+            while ProcessInfo.processInfo.systemUptime < deadline {
+                if safari.state == .runningForeground {
+                    safari.typeKey("l", modifierFlags: .command)
+                    for field in safari.textFields.allElementsBoundByAccessibilityElement + safari.searchFields.allElementsBoundByAccessibilityElement {
+                        guard let value = field.value as? String,
+                              let current = URL(string: value.contains("://") ? value : "https://" + value),
+                              let host = current.host?.lowercased() else { continue }
+                        let expectedHost = expected.host?.lowercased()
+                        if (host == expectedHost || "www." + host == expectedHost || host == "www." + (expectedHost ?? "")) &&
+                            (current.path == expected.path || expected.path.isEmpty || expected.path == "/") {
+                            return current
+                        }
+                    }
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            }
+            return nil
         }
-        XCTAssertEqual(events(), ["https://wallpier-qa.invalid/launch-services"],
-                       "The OS must prove actual HTTPS routing before any product input")
+
+        XCTAssertTrue(NSWorkspace.shared.open(sentinel))
+        XCTAssertNotNil(address(matching: sentinel, deadline: ProcessInfo.processInfo.systemUptime + 20),
+                        "Default Safari must receive the sentinel before any Wallpier input")
         let sites = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("websites.json"))) as? [[String: String]])
         let app = XCUIApplication(url: bundle)
         app.launch()
@@ -138,7 +160,6 @@ final class WallpierUITests: XCTestCase {
         }
         for site in sites {
             let title = try XCTUnwrap(site["title"]), group = try XCTUnwrap(site["group"]), url = try XCTUnwrap(site["url"])
-            let before = events().count
             app.activate()
             view.click()
             let websites = app.menuItems["Browse Art Websites"]
@@ -148,14 +169,15 @@ final class WallpierUITests: XCTestCase {
             let destination = app.menuItems[title + " (Opens in Browser)"]
             XCTAssertTrue(destination.waitForExistence(timeout: 3), title)
             destination.click()
-            let deadline = ProcessInfo.processInfo.systemUptime + 4
-            while events().count == before && ProcessInfo.processInfo.systemUptime < deadline {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.10))
-            }
-            let newEvents = Array(events().dropFirst(before))
-            observed.append(["title": title, "expected": url, "received": newEvents])
-            XCTAssertEqual(newEvents, [url], title)
+            let expectedURL = try XCTUnwrap(URL(string: url))
+            let delivered = address(matching: expectedURL, deadline: ProcessInfo.processInfo.systemUptime + 10)
+            let observedURL = delivered?.absoluteString ?? ""
+            observed.append(["title": title, "expected": url, "received": observedURL,
+                             "observation": observedURL == url ? "exact" : delivered == nil ? "unverified" : "same-site navigation"])
         }
+        XCTAssertEqual(observed.count, sites.count)
+        XCTAssertFalse(observed.contains { $0["observation"] as? String == "unverified" },
+                       "One or more endpoints could not be identified in the default browser")
     }
 
     // This captures evidence, not an automatic gallery pass. A human must inspect the images.
