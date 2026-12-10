@@ -1,0 +1,117 @@
+"""Prepare the local-gallery fault fixture in a fresh, disposable macOS guest."""
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import pwd
+import struct
+import subprocess
+import sys
+import zlib
+
+
+# Frozen before observing the candidate. No ad-hoc query may enter a hosted run.
+CASES = {
+    "saam-default": ("saam", ""),
+    "saam-held-out": ("saam", "landscape"),
+    "blender-default": ("blenderArchive", ""),
+    "blender-held-out": ("blenderArchive", "cosmos"),
+    "wellcome-default": ("wellcome", ""),
+    "wellcome-held-out": ("wellcome", "botanical"),
+    "pepper-default": ("pepper", ""),
+    "pepper-held-out": ("pepper", "Autumn Run"),
+}
+
+
+def prepare(case=None):
+    user = pwd.getpwuid(os.getuid())
+    temp = Path(os.environ["RUNNER_TEMP"]).resolve()
+    if not (sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("WALLPIER_QA_RUNNER_KIND") == "github-hosted"
+            and user.pw_name == "runner" and user.pw_dir == "/Users/runner"
+            and Path("/dev/console").stat().st_uid == user.pw_uid
+            and temp.is_relative_to(user.pw_dir) and os.environ.get("GITHUB_RUN_ID", "").isdigit()):
+        raise SystemExit("Release fixture blocked: no proven fresh macOS guest with a runner-owned console")
+    home = Path(user.pw_dir)
+    support = home / "Library/Application Support/Wallpier"
+    prefs = home / "Library/Preferences/com.parth.Wallpier.plist"
+    installed = Path("/Applications/Wallpier.app")
+    running = subprocess.run(["/usr/bin/pgrep", "-x", "Wallpier"], capture_output=True).returncode
+    if running != 1 or any(p.exists() or p.is_symlink() for p in (support, prefs, installed, home / "Applications/Wallpier.app")):
+        raise SystemExit("Release fixture blocked: an existing Wallpier process, installation or user state was found")
+
+    root = temp / "wallpier-release-fixture"
+    images = root / "images"
+    images.mkdir(parents=True)
+    width, height = 640, 400
+    pixels = b"".join(b"\x00" + bytes((60, y % 256, 190)) * width for y in range(height))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
+    (images / "Wallpier Gallery Control.png").write_bytes(png)
+    support.mkdir()
+    state = {"version": 2, "currentSource": "local", "folderPath": str(images)}
+    if case:
+        provider, query = CASES[case]
+        state = {"version": 2, "currentSource": "discover", "discoverProvider": provider,
+                 "catalogQueries": {provider: query}, "rotationInterval": "off"}
+        (root / "case.json").write_text(json.dumps({"case": case, "provider": provider, "query": query}))
+    (support / "state.json").write_text(json.dumps(state))
+    witness = {"runner": "github-hosted", "runID": os.environ["GITHUB_RUN_ID"], "console": user.pw_name}
+    (root / "isolated-run.json").write_text(json.dumps(witness))
+    print(json.dumps(witness))
+
+
+def inject_thumbnail_fault():
+    witness = Path(os.environ["RUNNER_TEMP"]) / "wallpier-release-fixture/isolated-run.json"
+    if not witness.is_file():
+        raise SystemExit("Prepare the disposable guest before mutating its source checkout")
+    source = Path("Wallpier/MainWindowController.swift")
+    text = source.read_text()
+    local = """        case .local(let url):
+            thumbnailProvider.requestThumbnail(for: url, maximumPixelSize: maximumPixelSize) { [weak item] image in
+                guard (item?.representedObject as? String) == represented.identifier else { return }; item?.setThumbnail(image)
+            }
+"""
+    if text.count(local) != 1:
+        raise SystemExit("Fault anchor is missing or ambiguous")
+    source.write_text(text.replace(local, local.replace("[weak item] image in", "[weak item] _ in").replace("setThumbnail(image)", "setThumbnail(nil)")))
+
+
+def bind_test_run(path):
+    root = Path(os.environ["RUNNER_TEMP"]) / "wallpier-release-fixture"
+    if not (root / "isolated-run.json").is_file():
+        raise SystemExit("An isolated runner receipt is required")
+    with path.open("rb") as stream:
+        run = plistlib.load(stream)
+    if "TestConfigurations" in run:
+        targets = [target for config in run["TestConfigurations"] for target in config["TestTargets"]]
+    else:
+        targets = [run.get("WallpierUITests", {})]
+    if len(targets) != 1 or not targets[0].get("IsUITestBundle"):
+        raise SystemExit("The disposable test configuration must contain exactly one UI test target")
+    targets[0].setdefault("EnvironmentVariables", {}).update({
+        "WALLPIER_QA_GUEST_ROOT": str(root),
+        "WALLPIER_QA_EXECUTABLE_SHA": (root / "executable.sha256").read_text().strip(),
+    })
+    with path.open("wb") as stream:
+        plistlib.dump(run, stream)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("prepare").add_argument("--case", choices=CASES)
+    commands.add_parser("inject-thumbnail-fault")
+    commands.add_parser("bind-test-run").add_argument("configuration", type=Path)
+    arguments = parser.parse_args()
+    if arguments.action == "prepare":
+        prepare(arguments.case)
+    elif arguments.action == "inject-thumbnail-fault":
+        inject_thumbnail_fault()
+    else:
+        bind_test_run(arguments.configuration)

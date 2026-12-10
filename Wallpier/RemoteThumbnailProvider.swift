@@ -18,6 +18,7 @@ class RemoteThumbnailProvider {
     private var generation = 0
     private var tasks: [String: URLSessionDataTask] = [:]
     private var pinnedTasks: [String: Task<Void, Never>] = [:]
+    private lazy var blenderTransport = CatalogTransport(hosts: [BlenderArchiveCatalogAdapter.host])
     private lazy var morevnaTransport = CatalogTransport(hosts: [MorevnaCatalogAdapter.host])
     private lazy var plasmaTransport = CatalogTransport(hosts: [PlasmaCatalogAdapter.mediaHost])
     private lazy var wesnothTransport = CatalogTransport(hosts: [WesnothCatalogAdapter.host])
@@ -50,6 +51,10 @@ class RemoteThumbnailProvider {
 
     /// False for a pinned 0 A.D. WebP preview this Mac cannot decode: no request is made and the caller keeps its placeholder.
     func canLoad(_ url: URL) -> Bool {
+        if url.host?.lowercased() == BlenderArchiveCatalogAdapter.host {
+            return BlenderArchiveCatalogAdapter.galleryPin(for: url) != nil
+                || BlenderArchiveCatalogAdapter.originalBackedPreviews.contains(url.absoluteString)
+        }
         if url.host?.lowercased() == "naikomy.art" { return false }
         if url.host?.lowercased() == "files.silverwing.one" {
             return PortfolioCatalogAdapter.automaticPreview(forMedia: url) != nil
@@ -171,6 +176,15 @@ class RemoteThumbnailProvider {
             lock.unlock()
             return
         }
+        if BlenderArchiveCatalogAdapter.galleryPin(for: url) != nil {
+            let transport = blenderTransport
+            pinnedTasks[key as String] = Task { [weak self] in
+                let result = try? await Self.loadBlenderThumbnail(url: url, size: maximumPixelSize, transport: transport)
+                self?.finish(key: key, urlKey: nil, generation: requestGeneration, result: result)
+            }
+            lock.unlock()
+            return
+        }
         if let rendition = MorevnaCatalogAdapter.rendition(for: url) {
             let transport = morevnaTransport
             pinnedTasks[key as String] = Task { [weak self] in
@@ -274,6 +288,15 @@ class RemoteThumbnailProvider {
         try Task.checkCancellation()
         let data = try Data(contentsOf: file)
         return autoreleasepool { makeThumbnail(data: data, maximumPixelSize: size, catalog: true) }
+    }
+
+    static func loadBlenderThumbnail(url: URL, size: Int, transport: CatalogTransport) async throws -> (image: NSImage, cost: Int)? {
+        guard let pin = BlenderArchiveCatalogAdapter.galleryPin(for: url) else { throw RemoteProviderError.untrustedURL }
+        return try await loadPinnedThumbnail(url: url, bytes: pin.bytes, mime: "image/jpeg", size: size, transport: transport) { file in
+            guard try WallpaperHistoryStore.sha256(of: file) == pin.sha256,
+                  let dimensions = CatalogLibrary.originalSize(file) else { return false }
+            return dimensions.width == pin.width && dimensions.height == pin.height
+        }
     }
 
     static func loadPlasmaThumbnail(url: URL, pin: PlasmaCatalogAdapter.Rendition, size: Int,

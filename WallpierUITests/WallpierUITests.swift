@@ -5,6 +5,8 @@
 //  Created by parth on 28/08/26.
 //
 
+import AppKit
+import CryptoKit
 import XCTest
 
 final class WallpierUITests: XCTestCase {
@@ -37,5 +39,165 @@ final class WallpierUITests: XCTestCase {
                 XCUIApplication().launch()
             }
         }
+    }
+
+    func testObservePackagedGalleryFaultFixture() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard NSUserName() == "runner" else {
+            throw XCTSkip("The packaged Release fixture requires the disposable runner's account")
+        }
+        guard let rootPath = environment["WALLPIER_QA_GUEST_ROOT"],
+              let expectedSHA = environment["WALLPIER_QA_EXECUTABLE_SHA"] else {
+            throw XCTSkip("The UI test runner did not receive the isolated guest's fixture path and executable hash")
+        }
+        let root = URL(fileURLWithPath: rootPath, isDirectory: true).resolvingSymlinksInPath()
+        let bundle = root.appendingPathComponent("release/Wallpier.app", isDirectory: true)
+        let executable = bundle.appendingPathComponent("Contents/MacOS/Wallpier")
+        func sha256(_ data: Data) -> String {
+            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        XCTAssertEqual(try sha256(Data(contentsOf: executable)), expectedSHA)
+        let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("isolated-run.json"))) as? [String: String]
+        XCTAssertEqual(fixture?["runner"], "github-hosted")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: "/Applications/Wallpier.app"))
+        XCTAssertTrue(NSRunningApplication.runningApplications(withBundleIdentifier: "com.parth.Wallpier").isEmpty)
+
+        let app = XCUIApplication(url: bundle)
+        app.launch()
+        defer { app.terminate() }
+        let running = try XCTUnwrap(NSRunningApplication.runningApplications(withBundleIdentifier: "com.parth.Wallpier").first)
+        XCTAssertEqual(running.executableURL?.resolvingSymlinksInPath().path, executable.path)
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 15))
+        let query = window.descendants(matching: .any).matching(identifier: "wallpier-artwork-card")
+        // AppKit can expose the same collection item through both a group and its collection wrapper.
+        let card = query.matching(NSPredicate(format: "label == %@", "Wallpier Gallery Control")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 15), "Visible card labels: \(query.allElementsBoundByAccessibilityElement.map(\.label))")
+        XCTAssertTrue(card.frame.intersects(window.frame))
+        // XCTest does not expose the custom AX group value on every runner. The generated image's
+        // RGB gradient is measured directly in the observed card, independent of thumbnail metadata.
+        let deadline = Date().addingTimeInterval(9)
+        var cardImage = Data()
+        var paintedSamples = 0
+        repeat {
+            cardImage = card.screenshot().pngRepresentation
+            paintedSamples = try galleryFixtureSamples(in: cardImage)
+            if paintedSamples < 30 { RunLoop.current.run(until: Date().addingTimeInterval(0.35)) }
+        } while paintedSamples < 30 && Date() < deadline
+        let image = window.screenshot().pngRepresentation
+        let imageName = "window.png"
+        let cardImageName = "card.png"
+        try image.write(to: root.appendingPathComponent(imageName), options: .withoutOverwriting)
+        try cardImage.write(to: root.appendingPathComponent(cardImageName), options: .withoutOverwriting)
+        let receipt: [String: Any] = [
+            "fixture": "local-release-gallery", "executableSHA256": expectedSHA,
+            "windowImage": imageName, "windowSHA256": sha256(image),
+            "cardImage": cardImageName, "cardSHA256": sha256(cardImage),
+            "cards": [["title": card.label, "paintedSamples": paintedSamples]]
+        ]
+        try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
+            .write(to: root.appendingPathComponent("gallery.json"), options: .withoutOverwriting)
+    }
+
+    // This captures evidence, not an automatic gallery pass. A human must inspect the images.
+    func testObservePackagedProviderJourney() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard NSUserName() == "runner", let rootPath = env["WALLPIER_QA_GUEST_ROOT"],
+              let expectedSHA = env["WALLPIER_QA_EXECUTABLE_SHA"] else {
+            throw XCTSkip("A disposable hosted guest and packaged executable are required")
+        }
+        let root = URL(fileURLWithPath: rootPath, isDirectory: true).resolvingSymlinksInPath()
+        let bundle = root.appendingPathComponent("release/Wallpier.app", isDirectory: true)
+        let executable = bundle.appendingPathComponent("Contents/MacOS/Wallpier")
+        func sha256(_ data: Data) -> String {
+            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        XCTAssertEqual(try sha256(Data(contentsOf: executable)), expectedSHA)
+        let witness = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("isolated-run.json"))) as? [String: String])
+        XCTAssertEqual(witness["runner"], "github-hosted")
+        let testCase = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("case.json"))) as? [String: String])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: "/Applications/Wallpier.app"))
+        XCTAssertTrue(NSRunningApplication.runningApplications(withBundleIdentifier: "com.parth.Wallpier").isEmpty)
+        let app = XCUIApplication(url: bundle)
+        app.launch()
+        defer { app.terminate() }
+        let running = try XCTUnwrap(NSRunningApplication.runningApplications(withBundleIdentifier: "com.parth.Wallpier").first)
+        XCTAssertEqual(running.executableURL?.resolvingSymlinksInPath().path, executable.path)
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 20))
+        let cards = window.descendants(matching: .any).matching(identifier: "wallpier-artwork-card")
+        // Allow real network media to settle even after metadata appears. A timeout is evidence,
+        // never proof of external denial or of a successfully rendered gallery.
+        _ = cards.firstMatch.waitForExistence(timeout: 45)
+        RunLoop.current.run(until: Date().addingTimeInterval(15))
+        let image = window.screenshot().pngRepresentation
+        try image.write(to: root.appendingPathComponent("provider-window.png"), options: .withoutOverwriting)
+        let visible = cards.allElementsBoundByAccessibilityElement.filter { $0.frame.intersects(window.frame) }
+        var rows: [[String: String]] = []
+        for (index, card) in visible.prefix(12).enumerated() {
+            let name = "provider-card-\(index).png"
+            let data = card.screenshot().pngRepresentation
+            try data.write(to: root.appendingPathComponent(name), options: .withoutOverwriting)
+            rows.append(["label": card.label, "value": String(describing: card.value), "image": name, "sha256": sha256(data)])
+        }
+        let query = window.descendants(matching: .any).matching(identifier: "wallpier-provider-query").firstMatch
+        let receipt: [String: Any] = ["case": testCase, "executableSHA256": expectedSHA,
+            "pid": running.processIdentifier, "windowImage": "provider-window.png", "windowSHA256": sha256(image),
+            "queryValue": String(describing: query.value), "cards": rows,
+            "windowDescription": window.debugDescription, "verdict": "needs-review"]
+        try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys])
+            .write(to: root.appendingPathComponent("provider-observation.json"), options: .withoutOverwriting)
+
+        if testCase["case"] == "saam-default" {
+            // Select only an identified, hittable gallery card. Never dispatch Return or a wallpaper command.
+            guard let selected = visible.first(where: { $0.isHittable }) else {
+                try Data("No hittable SAAM card; preview not run".utf8)
+                    .write(to: root.appendingPathComponent("preview-not-run.txt"), options: .withoutOverwriting)
+                return
+            }
+            let selectedTitle = selected.label
+            selected.click()
+            let viewMenu = app.menuBars.menuBarItems["View"]
+            guard viewMenu.waitForExistence(timeout: 5) else {
+                try Data("View menu unavailable; preview not run".utf8)
+                    .write(to: root.appendingPathComponent("preview-not-run.txt"), options: .withoutOverwriting)
+                return
+            }
+            viewMenu.click()
+            let command = viewMenu.menuItems["Preview on Desktop"]
+            guard command.waitForExistence(timeout: 5), command.isEnabled else {
+                try Data("Preview on Desktop unavailable; preview not run".utf8)
+                    .write(to: root.appendingPathComponent("preview-not-run.txt"), options: .withoutOverwriting)
+                return
+            }
+            command.click()
+            RunLoop.current.run(until: Date().addingTimeInterval(15))
+            let preview = window.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH %@", "Desktop preview of ")).firstMatch
+            let previewImage = window.screenshot().pngRepresentation
+            try previewImage.write(to: root.appendingPathComponent("preview-window.png"), options: .withoutOverwriting)
+            let previewReceipt: [String: Any] = ["selectedTitle": selectedTitle,
+                "previewLabel": preview.exists ? preview.label : "", "previewValue": preview.exists ? String(describing: preview.value) : "",
+                "windowImage": "preview-window.png", "windowSHA256": sha256(previewImage),
+                "executableSHA256": expectedSHA, "pid": running.processIdentifier,
+                "windowDescription": window.debugDescription, "verdict": "needs-review"]
+            try JSONSerialization.data(withJSONObject: previewReceipt, options: [.prettyPrinted, .sortedKeys])
+                .write(to: root.appendingPathComponent("preview-observation.json"), options: .withoutOverwriting)
+        }
+    }
+
+    private func galleryFixtureSamples(in data: Data) throws -> Int {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
+        XCTAssertTrue(bitmap.pixelsWide >= 32 && bitmap.pixelsHigh >= 32, "Fixture card has no measurable area")
+        var samples = 0
+        for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+            for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
+                guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if abs(pixel.redComponent * 255 - 60) <= 14, abs(pixel.blueComponent * 255 - 190) <= 14 {
+                    samples += 1
+                }
+            }
+        }
+        return samples
     }
 }

@@ -111,6 +111,7 @@ final class DesktopPreviewView: NSView {
             needsDisplay = true
             if showsCropBleed { needsLayout = true }
             if image != nil { placeholder = .none }
+            updateAccessibleMediaState()
         }
     }
     var imagePixelSize: CGSize = .zero {
@@ -187,6 +188,8 @@ final class DesktopPreviewView: NSView {
         super.init(frame: frame)
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
+        setAccessibilityIdentifier("wallpier-desktop-preview")
+        updateAccessibleMediaState()
         // Both sit on the desktop fill, which is dark in either appearance.
         spinner.style = .spinning
         spinner.controlSize = .small
@@ -218,9 +221,17 @@ final class DesktopPreviewView: NSView {
         NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(startSpinner), object: nil)
         spinner.stopAnimation(nil); isShowingLoadingIndicator = false
         unavailableLabel.isHidden = placeholder != .unavailable
-        setAccessibilityValue(placeholder == .unavailable ? "Preview unavailable" : nil)
+        updateAccessibleMediaState()
         // Common modes, so the spinner still appears while the run loop tracks a drag, a live resize or a menu.
         if placeholder == .loading { perform(#selector(startSpinner), with: nil, afterDelay: Self.loadingIndicatorDelay, inModes: [.common]) }
+    }
+
+    private func updateAccessibleMediaState() {
+        if let pixels = image?.representations.first {
+            setAccessibilityValue("Preview loaded, \(pixels.pixelsWide) by \(pixels.pixelsHigh) pixels")
+        }
+        else if placeholder == .unavailable { setAccessibilityValue("Preview unavailable") }
+        else { setAccessibilityValue("Preview pending") }
     }
 
     @objc private func startSpinner() {

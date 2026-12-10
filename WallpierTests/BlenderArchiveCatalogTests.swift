@@ -94,15 +94,69 @@ extension WallpierTests {
             XCTAssertEqual([reference.width, reference.height], [0, 0], id)
             XCTAssertTrue(reference.isBrowseOnly, id)
         }
-        // Text-only rows advertise no image: every address is the source page, and none can load a thumbnail.
-        for id in BlenderArchiveCatalogAdapter.records where !Self.blenderSettable.contains(id) {
+        let thumbnails = RemoteThumbnailProvider(memoryOnly: true)
+        XCTAssertEqual(rows.filter { $0.galleryThumbnailURL(large: false) != nil }.count, 22)
+        XCTAssertEqual(BlenderArchiveCatalogAdapter.galleryPreviews.count, 16)
+        for id in unverified {
             let reference = try Self.blenderReference(id)
-            XCTAssertEqual([reference.originalURL, reference.previewURL, reference.thumbnailURL], Array(repeating: reference.sourcePageURL, count: 3), id)
-            XCTAssertNil(reference.galleryThumbnailURL(large: false), id)
-            XCTAssertNil(reference.galleryThumbnailURL(large: true), id)
+            XCTAssertEqual(reference.originalURL, reference.sourcePageURL, id)
+            XCTAssertEqual(reference.exportRestriction, .catalogBrowseOnly, id)
+            XCTAssertNil(reference.remotePreview, id)
             XCTAssertNotNil(CatalogLibrary.sourcePage(for: reference), id)
+            if id == "backgrounds_bbb_grasshills" {
+                XCTAssertNil(reference.galleryThumbnailURL(large: false))
+                XCTAssertNil(reference.galleryThumbnailURL(large: true))
+                continue
+            }
+            let file = id == "backgrounds_caminandes_mountains_midground" ? "picture/\(id)-m.jpg" : "\(id)-color-m.jpg"
+            let url = try XCTUnwrap(URL(string: Self.blenderMedia + "\(id)/" + file))
+            XCTAssertEqual(reference.galleryThumbnailURL(large: false), url)
+            XCTAssertEqual(reference.galleryThumbnailURL(large: true), url)
+            XCTAssertTrue(thumbnails.canLoad(url))
+            let pin = try XCTUnwrap(BlenderArchiveCatalogAdapter.galleryPin(for: url))
+            XCTAssertEqual(pin.width, 320)
+            XCTAssertGreaterThanOrEqual(pin.height, 64)
+            XCTAssertEqual(pin.sha256.count, 64)
+            XCTAssertGreaterThan(pin.bytes, 0)
         }
+        for id in Self.blenderSettable {
+            let reference = try Self.blenderReference(id)
+            XCTAssertTrue(thumbnails.canLoad(reference.previewURL))
+            XCTAssertNil(BlenderArchiveCatalogAdapter.galleryURL(for: id))
+            XCTAssertNotNil(reference.remotePreview)
+        }
+    }
 
+    func testBlenderGalleryRejectsUnreviewedBytesAndAddresses() async throws {
+        let adapter = BlenderArchiveCatalogAdapter()
+        let reference = try Self.blenderReference("backgrounds_sintel_ending_sky")
+        let url = reference.thumbnailURL
+        let pin = try XCTUnwrap(BlenderArchiveCatalogAdapter.galleryPin(for: url))
+        XCTAssertEqual(pin.bytes, 2567)
+        XCTAssertFalse(adapter.allowsMedia(url, id: reference.wallpaperID, original: true))
+        XCTAssertFalse(adapter.allowsMedia(url, id: "backgrounds_sintel_night_sky", original: false))
+        let thumbnails = RemoteThumbnailProvider(memoryOnly: true)
+        for suffix in ["?x=1", "#x", "/extra"] {
+            let changed = try XCTUnwrap(URL(string: url.absoluteString + suffix))
+            XCTAssertFalse(thumbnails.canLoad(changed))
+            XCTAssertFalse(adapter.allowsMedia(changed, id: reference.wallpaperID, original: false))
+        }
+        var forged = reference
+        forged.catalog = CatalogRecord(browseOnly: false)
+        XCTAssertEqual(forged.useRestriction, .catalogBrowseOnly)
+        let bad = Data(repeating: 1, count: Int(pin.bytes))
+        for (body, type) in [(bad, "image/jpeg"), (Data(bad.dropLast()), "image/jpeg"), (bad, "text/html")] {
+            let client = BlenderFixtureClient(body: body, headers: ["Content-Type": type])
+            let transport = CatalogTransport(hosts: adapter.hosts, client: client)
+            do {
+                _ = try await RemoteThumbnailProvider.loadBlenderThumbnail(url: url, size: 320, transport: transport)
+                XCTFail("Rejected Blender preview reached the gallery")
+            } catch {
+                XCTAssertEqual(error as? RemoteProviderError, .mediaRejected)
+            }
+            XCTAssertEqual(client.requests, [url])
+            XCTAssertTrue(client.deliveredFiles.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        }
     }
 
     func testBlenderArchiveAllowsOnlyItsExactPinnedMediaAndPages() throws {
@@ -127,7 +181,7 @@ extension WallpierTests {
         XCTAssertFalse(adapter.allowsMedia(try url(original), id: Self.controlCenter, original: true))
         XCTAssertTrue(adapter.allowsMedia(try url(Self.blenderMedia + "\(Self.controlCenter)/\(Self.controlCenter)-color.png"),
                                           id: Self.controlCenter, original: true))
-        // Unverified records have no eligible media.
+        // The small JPEG does not authorize a PNG or a larger JPEG.
         for id in ["backgrounds_tos_spaceport_04", "backgrounds_caminandes_mountains_midground"] {
             XCTAssertFalse(adapter.allowsMedia(BlenderArchiveCatalogAdapter.originalURL(for: id), id: id, original: true), id)
             XCTAssertFalse(adapter.allowsMedia(BlenderArchiveCatalogAdapter.previewURL(for: id), id: id, original: false), id)
@@ -224,15 +278,15 @@ extension WallpierTests {
             XCTAssertEqual(error as? RemoteProviderError, .catalogOriginalIneligible)
         }
 
-        // Text-only rows refuse to be checked or downloaded.
+        // Gallery-only and link-only rows both refuse original requests.
         for id in ["backgrounds_tos_spaceport_04", "backgrounds_bbb_grasshills"] {
             let textOnly = try Self.blenderReference(id)
-            do { _ = try await library.checkedReference(for: textOnly); XCTFail("\(id) is text only") }
+            do { _ = try await library.checkedReference(for: textOnly); XCTFail("\(id) is browse only") }
             catch { XCTAssertEqual(error as? RemoteProviderError, .catalogBrowseOnly) }
             do { _ = try await library.downloadOriginal(for: textOnly); XCTFail("\(id) must not download") }
             catch { XCTAssertEqual(error as? RemoteProviderError, .catalogOriginalIneligible) }
         }
-        XCTAssertEqual(client.requests, [], "no request is made by search, refresh or a text-only row")
+        XCTAssertEqual(client.requests, [], "search, refresh and ineligible original requests stay local")
     }
 
     func testBlenderArchiveJoinsTheSourcesWithoutDisturbingPersistentState() throws {

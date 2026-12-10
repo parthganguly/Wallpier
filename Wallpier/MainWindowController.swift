@@ -795,6 +795,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
         // Gallery, desktop preview and empty state share one area; only one is visible.
         galleryScroll.documentView = collectionView
+        galleryScroll.setAccessibilityIdentifier("wallpier-gallery-scroll")
         galleryScroll.hasVerticalScroller = true
         galleryScroll.autohidesScrollers = true
         galleryScroll.drawsBackground = false
@@ -1291,6 +1292,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func configureSearchField() {
+        searchField.setAccessibilityIdentifier("wallpier-provider-query")
         searchField.placeholderString = state.discoverProvider == .nga ? "Search the Gallery snapshot"
             : state.discoverProvider == .saam ? "Search the Smithsonian snapshot"
             : state.discoverProvider == .artic ? "Search the Art Institute snapshot"
@@ -2270,7 +2272,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             return "Open this catalogue record on the Art Institute of Chicago website."
         }
         if reference.provider == .blenderArchive, reference.isBrowseOnly {
-            return "This Blender Institute Archive record is listed as text only. Open it on the archive to download the file."
+            return "Open this work on the Blender Institute Archive to review the available files."
         }
         if reference.cmaKind == .metadataOnly { return "No downloadable image is listed for this record. View it on the Cleveland Museum of Art." }
         guard let restriction = reference.exportRestriction else { return nil }
@@ -5461,11 +5463,13 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 item.setCaption(lines.compactMap { $0 }.joined(separator: "\n"), style: .text)
                 return item
             }
-            // A Blender row that isn't settable is the pinned snapshot's text and source link; no image is requested.
             if ref.provider == .blenderArchive, ref.isBrowseOnly {
-                item.setCaption([ref.displayTitle, ref.catalog?.credit, "Open on Blender Institute Archive ↗"]
-                                .compactMap { $0 }.joined(separator: "\n"), style: .text)
-                return item
+                guard ref.galleryThumbnailURL(large: pixels > 340) != nil else {
+                    item.setCaption([ref.displayTitle, ref.catalog?.credit, "Open on Blender Institute Archive ↗"]
+                                    .compactMap { $0 }.joined(separator: "\n"), style: .text)
+                    return item
+                }
+                item.setCaption("View on Blender Archive ↗", style: .badge)
             }
             if ref.provider == .artic {
                 item.setCaption([ref.displayTitle, ref.catalog?.credit, ref.catalog?.dateText,

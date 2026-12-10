@@ -12,7 +12,7 @@ Wallpier is a native macOS wallpaper browser and setter built with Swift and App
 
 ## Requirements
 
-The deployment target is **macOS 12 Monterey** with Swift 5 language mode. The app builds for Intel and Apple silicon. Local development evidence covers Intel macOS Ventura 13.7.8 with Xcode 15.2. The reviewed CI list contains 301 deterministic tests, including state recovery, provider rules, artwork search, artwork retention and mocked wallpaper changes. It runs on Intel and Apple silicon macOS 15. See [CONTRIBUTING.md](CONTRIBUTING.md) for physical desktop and operating-system qualification.
+The deployment target is **macOS 12 Monterey** with Swift 5 language mode. The app builds for Intel and Apple silicon. Local development evidence covers Intel macOS Ventura 13.7.8 with Xcode 15.2. The reviewed CI list contains 306 deterministic tests, including state recovery, provider rules, artwork search, artwork retention and mocked wallpaper changes. It runs on Intel and Apple silicon macOS 15. See [CONTRIBUTING.md](CONTRIBUTING.md) for physical desktop and operating-system qualification.
 
 ## Build from source
 

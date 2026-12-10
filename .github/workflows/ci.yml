@@ -6,6 +6,15 @@ on:
   push:
     branches: [main, 'release/**']
   workflow_dispatch:
+    inputs:
+      provider_journeys:
+        description: Capture preregistered live provider journeys in disposable guests
+        type: boolean
+        default: false
+      fixture_only:
+        description: Run only the disposable Release gallery control and fault check
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,8 +24,152 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  provider-release-fixture:
+    name: Provider Release fixture (${{ matrix.variant }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [control, blank-thumbnails]
+    env:
+      WALLPIER_QA_VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Establish a fresh runner-owned desktop
+        env:
+          WALLPIER_QA_RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I Scripts/provider-qa/release-fixture.py prepare
+      - name: Package and audit the disposable Release build
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/wallpier-release-fixture"
+          if [[ "$WALLPIER_QA_VARIANT" == blank-thumbnails ]]; then
+            python3 -I Scripts/provider-qa/release-fixture.py inject-thumbnail-fault
+            git diff --check
+            git diff -- Wallpier/MainWindowController.swift
+            git add Wallpier/MainWindowController.swift
+            git -c user.name='Wallpier QA' -c user.email='wallpier-qa@users.noreply.github.com' \
+              commit -m 'Disposable QA fault: discard the local gallery thumbnail'
+          fi
+          git show -s --format='%H %T' HEAD
+          mkdir "$root/package" "$root/release"
+          bash Scripts/package-test-build.sh "$root/package"
+          archives=("$root/package/"*.zip)
+          test "${#archives[@]}" -eq 1
+          ditto -x -k "${archives[0]}" "$root/release"
+          app="$root/release/Wallpier.app"
+          bash Scripts/audit-release-app.sh "$app"
+          shasum -a 256 "$app/Contents/MacOS/Wallpier" | cut -d ' ' -f1 > "$root/executable.sha256"
+      - name: Observe the real Release gallery and evaluate the injected fault
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/wallpier-release-fixture"
+          output="$RUNNER_TEMP/wallpier-release-observer"
+          xcodebuild -project Wallpier.xcodeproj -scheme WallpierReleaseQA \
+            -configuration Debug -destination 'platform=macOS,arch=x86_64' \
+            -derivedDataPath "$output" \
+            -parallel-testing-enabled NO -enableCodeCoverage NO \
+            CODE_SIGNING_ALLOWED=NO build-for-testing
+          configs=("$output/Build/Products/"*.xctestrun)
+          test "${#configs[@]}" -eq 1
+          python3 -I Scripts/provider-qa/release-fixture.py bind-test-run "${configs[0]}"
+          xcodebuild -xctestrun "${configs[0]}" -destination 'platform=macOS,arch=x86_64' \
+            -parallel-testing-enabled NO \
+            -only-testing:WallpierUITests/WallpierUITests/testObservePackagedGalleryFaultFixture test-without-building
+          test -s "$root/gallery.json"
+          python3 -I Scripts/provider-qa/acceptance.py release-fault "$root/gallery.json" \
+            "$(cat "$root/executable.sha256")" "$WALLPIER_QA_VARIANT"
+
+  provider-release-journey:
+    name: Provider Release journey (${{ matrix.case }})
+    if: (github.event_name == 'workflow_dispatch' && inputs.provider_journeys) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/qa-provider-'))
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [saam-default, saam-held-out, blender-default, blender-held-out, wellcome-default, wellcome-held-out, pepper-default, pepper-held-out]
+    env:
+      WALLPIER_QA_CASE: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare isolated provider state
+        env:
+          WALLPIER_QA_RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I Scripts/provider-qa/release-fixture.py prepare --case "$WALLPIER_QA_CASE"
+      - name: Package and audit Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/wallpier-release-fixture"
+          git show -s --format='%H %T' HEAD | tee "$root/revision.txt"
+          xcodebuild -version | tee "$root/toolchain.txt"
+          uname -m | tee -a "$root/toolchain.txt"
+          mkdir "$root/package" "$root/release"
+          bash Scripts/package-test-build.sh "$root/package"
+          archives=("$root/package/"*.zip)
+          test "${#archives[@]}" -eq 1
+          shasum -a 256 "${archives[0]}" > "$root/archive.sha256"
+          ditto -x -k "${archives[0]}" "$root/release"
+          app="$root/release/Wallpier.app"
+          bash Scripts/audit-release-app.sh "$app"
+          shasum -a 256 "$app/Contents/MacOS/Wallpier" | cut -d ' ' -f1 > "$root/executable.sha256"
+      - name: Record independent endpoint diagnostics
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/wallpier-release-fixture"
+          case "$WALLPIER_QA_CASE" in
+            saam-*) url='https://smithsonian-open-access.s3-us-west-2.amazonaws.com/media/saam/SAAM-1967.56.27_1.jpg' ;;
+            blender-*) url='https://download.blender.org/demo-files/archives/textures/backgrounds/backgrounds_tos_spaceport/backgrounds_tos_spaceport-color-l.jpg' ;;
+            wellcome-*) url='https://api.wellcomecollection.org/catalogue/v2/images?pageSize=1&locations.license=pdm%2Ccc-0' ;;
+            pepper-*) url='https://www.peppercarrot.com/en/wallpapers/index.html' ;;
+            *) exit 1 ;;
+          esac
+          # Independent sample only: this does not prove the app requested the same URL.
+          printf '%s\n' "$url" > "$root/endpoint.txt"
+          curl --location --max-time 25 --max-filesize 1000000 --dump-header "$root/endpoint-headers.txt" \
+            --output /dev/null --write-out 'http=%{http_code} exit=%{exitcode} bytes=%{size_download}\n' \
+            "$url" > "$root/endpoint-result.txt" 2>&1 || true
+      - name: Capture the packaged app window
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/wallpier-release-fixture"
+          output="$RUNNER_TEMP/wallpier-release-observer"
+          xcodebuild -project Wallpier.xcodeproj -scheme WallpierReleaseQA \
+            -configuration Debug -destination 'platform=macOS,arch=x86_64' \
+            -derivedDataPath "$output" -parallel-testing-enabled NO -enableCodeCoverage NO \
+            CODE_SIGNING_ALLOWED=NO build-for-testing
+          configs=("$output/Build/Products/"*.xctestrun)
+          test "${#configs[@]}" -eq 1
+          python3 -I Scripts/provider-qa/release-fixture.py bind-test-run "${configs[0]}"
+          xcodebuild -xctestrun "${configs[0]}" -destination 'platform=macOS,arch=x86_64' \
+            -parallel-testing-enabled NO \
+            -only-testing:WallpierUITests/WallpierUITests/testObservePackagedProviderJourney test-without-building
+          test -s "$root/provider-observation.json"
+      - name: Preserve observation even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: provider-journey-${{ matrix.case }}
+          path: |
+            ${{ runner.temp }}/wallpier-release-fixture/*.json
+            ${{ runner.temp }}/wallpier-release-fixture/*.png
+            ${{ runner.temp }}/wallpier-release-fixture/*.txt
+            ${{ runner.temp }}/wallpier-release-fixture/*.sha256
+          if-no-files-found: warn
+
   core:
     name: Core (${{ matrix.runner }})
+    if: github.event_name != 'workflow_dispatch' || !inputs.fixture_only
     strategy:
       fail-fast: false
       matrix:
@@ -36,6 +189,8 @@ jobs:
         run: |
           python3 -I Scripts/build-nga-corpus.py --self-test
           python3 -I Scripts/build-artic-corpus.py --self-test
+      - name: Provider acceptance contract self-test
+        run: python3 -I Scripts/provider-qa/acceptance.py self-test
       - name: Deterministic tests (reviewed allowlist only)
         shell: bash
         run: |
@@ -71,6 +226,7 @@ jobs:
 
   release-audit:
     name: Release artifact audit
+    if: github.event_name != 'workflow_dispatch' || !inputs.fixture_only
     runs-on: macos-15-intel
     timeout-minutes: 25
     steps:

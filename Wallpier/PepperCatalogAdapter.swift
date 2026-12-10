@@ -18,9 +18,12 @@ struct PepperCatalogAdapter: CatalogAdapter {
 
     // Each of these publisher-listed works has its own CC BY 4.0 notice and credits Revoy for the art.
     private static let reviewedFiles = [
+        "2026-11-04_Cepper-and-Parrot",
+        "2023-04-26_Episode-38-The-Healer-landscape",
         "2023-03-30_Concept-art-for-a-fictive-video-game-Save-Point",
         "2023-01-09_The-after-rain-smell",
         "2022-12-18_Point-of-View",
+        "2022-12-07_it-s-decorating-time",
         "2022-12-06_Rain-City",
         "2022-06-30_Asleep",
         "2022-02-21_The-market",
@@ -33,6 +36,7 @@ struct PepperCatalogAdapter: CatalogAdapter {
         "2018-06-03_Komona-sunset-dark",
         "2018-03-30_The-rendezvous",
         "2017-12-13_The-micro-dimension",
+        "2017-04-10_Only-Komona",
         "2017-04-07_Young-Pepper",
         "2016-12-04_Running-on-Snow",
         "2016-12-04_Snow-Angels"
