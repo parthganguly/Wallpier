@@ -47,10 +47,16 @@ switch CommandLine.arguments.dropFirst().first {
 case "--register":
     let previous = LSCopyDefaultHandlerForURLScheme("https" as CFString)?.takeRetainedValue() as String?
     try Data((previous ?? "").utf8).write(to: root.appendingPathComponent("handoff-previous.txt"), options: .withoutOverwriting)
-    guard LSRegisterURL(bundle.bundleURL as CFURL, true) == noErr,
-          LSSetDefaultHandlerForURLScheme("https" as CFString, ident as CFString) == noErr,
-          NSWorkspace.shared.urlForApplication(toOpen: sentinel)?.resolvingSymlinksInPath() == bundle.bundleURL.resolvingSymlinksInPath(),
-          NSWorkspace.shared.open(sentinel) else { fatalError("Launch Services did not route HTTPS to the isolated recorder") }
+    let registered = LSRegisterURL(bundle.bundleURL as CFURL, true)
+    let changed = LSSetDefaultHandlerForURLScheme("https" as CFString, ident as CFString)
+    let selected = LSCopyDefaultHandlerForURLScheme("https" as CFString)?.takeRetainedValue() as String?
+    let resolved = NSWorkspace.shared.urlForApplication(toOpen: sentinel)?.resolvingSymlinksInPath().path
+    let expected = bundle.bundleURL.resolvingSymlinksInPath().path
+    let diagnostic = "registration=\(registered) setDefault=\(changed) selected=\(selected ?? "none") resolved=\(resolved ?? "none") expected=\(expected)"
+    print(diagnostic)
+    try Data(diagnostic.utf8).write(to: root.appendingPathComponent("handoff-registration.txt"), options: .withoutOverwriting)
+    guard registered == noErr, changed == noErr, selected == ident, resolved == expected,
+          NSWorkspace.shared.open(sentinel) else { exit(78) }
 case "--restore":
     let previous = try String(contentsOf: root.appendingPathComponent("handoff-previous.txt"), encoding: .utf8)
     if !previous.isEmpty {

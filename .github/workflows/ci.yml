@@ -105,6 +105,23 @@ jobs:
         env:
           WALLPIER_QA_RUNNER_KIND: ${{ runner.environment }}
         run: python3 -I Scripts/provider-qa/release-fixture.py prepare --case "$WALLPIER_QA_CASE"
+      - name: Prove disposable HTTPS routing before building
+        if: matrix.case == 'browser-handoff'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/wallpier-release-fixture"
+          mkdir -p "$root/BrowserHandoff.app/Contents/MacOS"
+          cp Scripts/provider-qa/browser-handoff-info.plist "$root/BrowserHandoff.app/Contents/Info.plist"
+          recorder="$root/BrowserHandoff.app/Contents/MacOS/BrowserHandoff"
+          xcrun swiftc Scripts/provider-qa/browser-handoff.swift -o "$recorder"
+          codesign --force --sign - "$root/BrowserHandoff.app"
+          "$recorder" --register
+          for attempt in {1..20}; do
+            if [[ -s "$root/handoff-events.txt" ]]; then break; fi
+            sleep 0.25
+          done
+          grep -x 'https://wallpier-qa.invalid/launch-services' "$root/handoff-events.txt"
       - name: Package and audit Release
         shell: bash
         run: |
@@ -157,13 +174,6 @@ jobs:
           check=testObservePackagedProviderJourney
           evidence=provider-observation.json
           if [[ "$WALLPIER_QA_CASE" == browser-handoff ]]; then
-            mkdir -p "$root/BrowserHandoff.app/Contents/MacOS"
-            cp Scripts/provider-qa/browser-handoff-info.plist "$root/BrowserHandoff.app/Contents/Info.plist"
-            recorder="$root/BrowserHandoff.app/Contents/MacOS/BrowserHandoff"
-            xcrun swiftc Scripts/provider-qa/browser-handoff.swift -o "$recorder"
-            codesign --force --sign - "$root/BrowserHandoff.app"
-            "$recorder" --register
-            trap '"$recorder" --restore' EXIT
             check=testObservePackagedBrowserHandoff
             evidence=handoff-observation.json
           fi
@@ -182,6 +192,13 @@ jobs:
             curl -sS --fail --max-time 18 --max-filesize 2000000 -o /dev/null -w 'info http=%{http_code} first_byte=%{time_starttransfer} complete=%{time_total}\n' -H 'Accept: application/json' -H 'Cache-Control: no-cache' -A 'Wallpier/0.2' 'https://iiif.wellcomecollection.org/image/L0067157/info.json' >> "$root/wellcome-endpoints.txt" 2>&1 || true
             curl -sS --fail --max-time 20 --max-filesize 41943040 -o /dev/null -w 'original http=%{http_code} first_byte=%{time_starttransfer} complete=%{time_total} bytes=%{size_download}\n' -H 'Accept: image/jpeg, image/png' -A 'Wallpier/0.2' 'https://iiif.wellcomecollection.org/image/L0067157/full/full/0/default.jpg' >> "$root/wellcome-endpoints.txt" 2>&1 || true
           fi
+      - name: Restore disposable guest HTTPS handler
+        if: always() && matrix.case == 'browser-handoff'
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/wallpier-release-fixture"
+          recorder="$root/BrowserHandoff.app/Contents/MacOS/BrowserHandoff"
+          if [[ -x "$recorder" && -f "$root/handoff-previous.txt" ]]; then "$recorder" --restore; fi
       - name: Preserve observation even on failure
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
