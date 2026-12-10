@@ -94,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ${{ fromJSON(startsWith(github.ref, 'refs/heads/release/qa-provider-expansion-') && '["pepper-temple","morevna-sorry","wellcome-original","wesnoth-coast","zeroad-webp"]' || '["saam-default","saam-held-out","blender-default","blender-held-out","wellcome-default","wellcome-held-out","pepper-default","pepper-held-out"]') }}
+        case: ${{ fromJSON(startsWith(github.ref, 'refs/heads/release/qa-provider-expansion-') && '["pepper-temple","morevna-sorry","wesnoth-coast","zeroad-webp"]' || '["saam-default","saam-held-out","blender-default","blender-held-out","wellcome-default","wellcome-held-out","pepper-default","pepper-held-out"]') }}
     env:
       WALLPIER_QA_CASE: ${{ matrix.case }}
     steps:

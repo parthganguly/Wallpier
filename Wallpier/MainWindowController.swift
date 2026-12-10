@@ -2421,12 +2421,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             }
             try Task.checkCancellation()
             let offersCreditFile = !labels.attribution.isEmpty
-            let requiresCreditFile = labels.attribution["provider"] == RemoteProviderID.wellcome.rawValue
-                && labels.attribution["license"] == "CC BY 4.0"
             choice = await chooseDestination(name: name, kind: kind, isLocal: isLocal,
                                              protectedRoots: protectedRoots, credit: panelCredit, isDataset: isDatasetImage(item),
-                                             publishedJPEG: isPublishedJPEGExport(item), offersCreditFile: offersCreditFile,
-                                             requiresCreditFile: requiresCreditFile)
+                                             publishedJPEG: isPublishedJPEGExport(item), offersCreditFile: offersCreditFile)
             try Task.checkCancellation()
             guard let destination = choice else {
                 showStatus("", isError: false)
@@ -2438,7 +2435,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             }
             defer { savingNote.cancel() }
             let froms = labels.whereFroms, attribution = labels.attribution
-            let withCredit = offersCreditFile && (requiresCreditFile || savesCreditFile)
+            let withCredit = offersCreditFile && savesCreditFile
             let write = Task.detached(priority: .userInitiated) {
                 try OriginalExport.write(source, to: destination, protectedRoots: protectedRoots, whereFroms: froms,
                                          attribution: attribution, creditFile: withCredit)
@@ -2482,7 +2479,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             return "\(label). Rights not stated; the original owner retains copyright. For personal use."
         }
         // SAAM's own credit line already opens with the museum's name; don't repeat it.
-        if reference.provider == .saam || reference.provider == .wellcome {
+        if reference.provider == .saam {
             return [reference.exportCredit, reference.licenseDescription].compactMap { $0 }.joined(separator: " · ")
         }
         var fields = [reference.sourceDisplayName] + [reference.exportCredit, reference.licenseDescription].compactMap { $0 }
@@ -2543,7 +2540,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func chooseDestination(name: String, kind: OriginalKind, isLocal: Bool, protectedRoots: [URL],
                                    credit: String?, isDataset: Bool = false, publishedJPEG: Bool = false,
-                                   offersCreditFile: Bool = false, requiresCreditFile: Bool = false) async -> URL? {
+                                   offersCreditFile: Bool = false) async -> URL? {
         if let exportDestinationOverride { return await exportDestinationOverride(name, kind) }
         guard !Task.isCancelled else { return nil }
         let panel = NSSavePanel()
@@ -2551,8 +2548,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         // labels are the same either way; the text file is what survives mail, uploads and non-Mac disks.
         let creditCheckbox = offersCreditFile ? NSButton(checkboxWithTitle: "Save credit as a text file alongside", target: nil, action: nil) : nil
         if let creditCheckbox {
-            creditCheckbox.state = requiresCreditFile || savesCreditFile ? .on : .off
-            creditCheckbox.isEnabled = !requiresCreditFile
+            creditCheckbox.state = savesCreditFile ? .on : .off
             creditCheckbox.toolTip = "Title, credit, source and license in a small text file that travels with the image."
             let accessory = NSView()
             creditCheckbox.translatesAutoresizingMaskIntoConstraints = false
@@ -2591,7 +2587,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         } onCancel: {
             Task { @MainActor in panel.cancel(nil) }
         }
-        if chosen != nil, !requiresCreditFile, let creditCheckbox { savesCreditFile = creditCheckbox.state == .on }
+        if chosen != nil, let creditCheckbox { savesCreditFile = creditCheckbox.state == .on }
         return chosen
     }
 

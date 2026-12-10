@@ -271,22 +271,19 @@ extension WallpierTests {
         XCTAssertEqual(try XCTUnwrap(reference(try record(license: "cc-0", url: nil))).licenseURL?.absoluteString,
                        "https://creativecommons.org/publicdomain/zero/1.0/")
 
-        // The exact CC BY grant permits the original route, with distinct bounded gallery renditions.
-        XCTAssertFalse(named.isBrowseOnly)
+        // The browse-only record keeps its image and complete credit without granting original or export access.
+        XCTAssertTrue(named.isBrowseOnly)
         XCTAssertNotNil(named.galleryThumbnailURL(large: false))
-        XCTAssertNil(named.useRestriction)
-        XCTAssertNil(named.exportRestriction)
-        XCTAssertEqual(named.originalURL.absoluteString, "https://iiif.wellcomecollection.org/image/V0026440ER/full/full/0/default.jpg")
-        let adapter = WellcomeCatalogAdapter()
-        XCTAssertTrue(adapter.allowsMedia(named.originalURL, id: named.wallpaperID, original: true))
-        XCTAssertFalse(adapter.allowsMedia(named.originalURL, id: named.wallpaperID, original: false))
-        XCTAssertFalse(adapter.allowsMedia(try XCTUnwrap(named.sourcePageURL), id: named.wallpaperID, original: true))
+        XCTAssertNotNil(named.useRestriction)
+        XCTAssertNotNil(named.exportRestriction)
+        XCTAssertEqual(named.originalURL, named.sourcePageURL)
         XCTAssertEqual(CatalogLibrary.licensePage(for: named)?.absoluteString, deed)
         XCTAssertNotNil(CatalogLibrary.sourcePage(for: named))
         XCTAssertEqual(named.exportCredit, "J. Thomson · Wellcome Collection")
         let restored = try JSONDecoder().decode(WallpaperReference.self, from: JSONEncoder().encode(named))
         XCTAssertEqual(restored, named)
-        XCTAssertNil(restored.exportRestriction)
+        XCTAssertTrue(restored.isBrowseOnly)
+        XCTAssertNotNil(restored.exportRestriction)
     }
 
     func testCatalogNASARejectsThirdPartyCredits() throws {
