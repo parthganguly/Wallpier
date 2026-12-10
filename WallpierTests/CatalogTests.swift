@@ -1780,8 +1780,19 @@ extension WallpierTests {
             XCTAssertTrue(makers.contains { $0.range(of: "\\bmonet", options: [.regularExpression, .caseInsensitive]) != nil }
                           || inFields.contains { $0.localizedStandardContains("Monet") }, work.id)
         }
-        XCTAssertEqual(try works("Toulouse Lautrec").map(\.id), try works("Toulouse-Lautrec").map(\.id))
-        XCTAssertFalse(try works("Toulouse Lautrec").isEmpty)
+        let unhyphenated = try works("Toulouse Lautrec")
+        let hyphenated = try works("Toulouse-Lautrec")
+        // Two Charles Maurin prints match the hyphenated phrase literally in their titles.
+        // The remaining ordered works must match for either spelling.
+        let maurinPrints: Set<String> = ["168c4f1d-2ceb-47f8-b610-75a4eebc9165",
+                                         "e566c07e-558f-4ac0-b4a1-46aa8b49bb6a"]
+        let literalTitleMatches = hyphenated.filter { maurinPrints.contains($0.id) }
+        XCTAssertEqual(Set(literalTitleMatches.map(\.id)), maurinPrints)
+        XCTAssertTrue(literalTitleMatches.allSatisfy {
+            $0.title == "Henri de Toulouse-Lautrec" && $0.attribution == "Charles Maurin"
+        })
+        XCTAssertEqual(unhyphenated.map(\.id), hyphenated.filter { !maurinPrints.contains($0.id) }.map(\.id))
+        XCTAssertFalse(unhyphenated.isEmpty)
         XCTAssertEqual(try works("Édouard Manet").map(\.id), try works("Edouard Manet").map(\.id))
         // A work with an exact creator ID is still found by that creator's complete published name.
         let cassatt = try works("Mary Cassatt")
