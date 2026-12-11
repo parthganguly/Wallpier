@@ -304,7 +304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(viewMenu, "Search Wallhaven", #selector(MainWindowController.focusSearch(_:)), "f")
 
         let wallpaperMenu = submenu("Wallpaper")
-        add(wallpaperMenu, "Set Wallpaper", #selector(MainWindowController.setWallpaper(_:)), "\r")
+        add(wallpaperMenu, "Set Wallpaper", #selector(MainWindowController.setWallpaper(_:)))
         add(wallpaperMenu, "Undo Wallpaper Change", #selector(MainWindowController.undoWallpaperChange(_:)))
         // Saves a copy of the selected original; the title becomes “Save a Copy…” for a local file.
         add(wallpaperMenu, "Download Original…", #selector(MainWindowController.downloadOriginal(_:)), "s", [.command, .shift])

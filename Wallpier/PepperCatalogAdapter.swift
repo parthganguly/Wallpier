@@ -18,24 +18,35 @@ struct PepperCatalogAdapter: CatalogAdapter {
 
     // Each of these publisher-listed works has its own CC BY 4.0 notice and credits Revoy for the art.
     private static let reviewedFiles = [
+        "2026-11-04_Cepper-and-Parrot",
+        "2023-04-26_Episode-38-The-Healer-landscape",
         "2023-03-30_Concept-art-for-a-fictive-video-game-Save-Point",
         "2023-01-09_The-after-rain-smell",
         "2022-12-18_Point-of-View",
+        "2022-12-07_it-s-decorating-time",
         "2022-12-06_Rain-City",
         "2022-06-30_Asleep",
+        "2022-05-31_Episode-37-page-1",
         "2022-02-21_The-market",
+        "2021-12-15_Episode-36-The-temple-of-Ah",
         "2021-08-28_The-Treasure",
         "2021-05-19_Spooky-Cute-House",
         "2020-12-21_The-fairy-fir-tree",
         "2020-09-06_Autumn-Run",
+        "2020-08-07_Episode-27-page-1",
         "2019-12-09_Unity-tree",
+        "2019-07-20_Episode-30-page-1",
+        "2019-04-25_Episode-29-page-1",
         "2018-06-03_Komona-sunset",
         "2018-06-03_Komona-sunset-dark",
         "2018-03-30_The-rendezvous",
         "2017-12-13_The-micro-dimension",
+        "2017-04-24_Merci",
+        "2017-04-10_Only-Komona",
         "2017-04-07_Young-Pepper",
         "2016-12-04_Running-on-Snow",
-        "2016-12-04_Snow-Angels"
+        "2016-12-04_Snow-Angels",
+        "2016-12-04_Shichimi-and-Yuzu"
     ].map { "\($0)_by-David-Revoy" }
     private static let reviewedIDs = Set(reviewedFiles)
 

@@ -46,6 +46,7 @@ extension WallpierTests {
         var recordID = "saam_1967.56.27"
         var title: String? = "Village Scene"
         var secondImage = false
+        var topics: [String]?
     }
 
     /// A trimmed but faithful copy of the verified evidence record `astra/si-selected.json`
@@ -86,6 +87,9 @@ extension WallpierTests {
             "online_media": ["media": mediaList, "mediaCount": mediaList.count],
         ]
         if let metadataAccess = fixture.metadataAccess { descriptive["metadata_usage"] = ["access": metadataAccess] }
+        var indexed: [String: Any] = ["date": ["1930s", "1860s"], "name": ["Hart, George Overbury \"Pop\""],
+                                      "object_type": ["Paintings"], "online_media_type": ["Images"]]
+        if let topics = fixture.topics { indexed["topic"] = topics }
         let record: [String: Any] = [
             "id": "ld1-1643381040022-1", "unitCode": fixture.unitCode, "type": fixture.type,
             "content": [
@@ -100,8 +104,7 @@ extension WallpierTests {
                     "physicalDescription": [["label": "Medium", "content": "oil on canvas"],
                                             ["label": "Dimensions", "content": "30 x 35 7/8 in. (76.1 x 91.2 cm)"]],
                 ],
-                "indexedStructured": ["date": ["1930s", "1860s"], "name": ["Hart, George Overbury \"Pop\""],
-                                      "object_type": ["Paintings"], "online_media_type": ["Images"]],
+                "indexedStructured": indexed,
                 "descriptiveNonRepeating": descriptive,
             ],
         ]
@@ -130,6 +133,26 @@ extension WallpierTests {
         // The published JPEG's own size — never the DAMS master's 7360×6158.
         XCTAssertEqual(entry.width, 3000)
         XCTAssertEqual(entry.height, 2510)
+    }
+
+    func testSAAMEntryKeepsThePublishedSubjectHeadingsWithoutChangingQualification() throws {
+        let plain = try XCTUnwrap(saamEntry(try edanRecord()))
+        XCTAssertNil(plain.topics)
+        var withTopics = try XCTUnwrap(saamEntry(try edanRecord(
+            EDANFixture(topics: [" Rivers ", "Boats and boating", "Rivers", "  "]))))
+        // Verbatim, trimmed, de-duplicated, in source order — and nothing else about the record changes.
+        XCTAssertEqual(withTopics.topics, ["Rivers", "Boats and boating"])
+        withTopics.topics = nil
+        XCTAssertEqual(withTopics, plain)
+        // A heading never stands in for a missing right.
+        XCTAssertNil(saamEntry(try edanRecord(EDANFixture(metadataAccess: "In Copyright", topics: ["Rivers"]))))
+        XCTAssertNil(saamEntry(try edanRecord(EDANFixture(mediaAccess: "Not CC0", topics: ["Rivers"]))))
+        // Old bundles (no `t`) still decode, and an entry without headings writes none.
+        let json = try JSONEncoder().encode(plain)
+        XCTAssertFalse(String(decoding: json, as: UTF8.self).contains("\"t\""))
+        XCTAssertEqual(try JSONDecoder().decode(SAAMCatalog.Entry.self, from: json), plain)
+        let kept = try XCTUnwrap(saamEntry(try edanRecord(EDANFixture(topics: ["Rivers"]))))
+        XCTAssertEqual(try JSONDecoder().decode(SAAMCatalog.Entry.self, from: JSONEncoder().encode(kept)), kept)
     }
 
     func testSAAMEntryPairsTheFirstPublishedImageWhenSeveralQualify() throws {
@@ -415,6 +438,93 @@ extension WallpierTests {
         let nothing = try await adapter.search(CatalogSearchOptions(query: "no-such-thing-xyzzy"), page: 1, transport: transport)
         XCTAssertTrue(nothing.wallpapers.isEmpty)
         XCTAssertEqual(nothing.total, 0)
+    }
+
+    // MARK: Subject discovery
+
+    private func subjectEntry(_ id: Int, _ title: String, _ topics: [String]?) -> SAAMCatalog.Entry {
+        SAAMCatalog.Entry(artworkID: id, recordID: "saam_\(id)", idsID: "SAAM-\(id)_1", title: title, makers: [],
+                          credit: nil, date: nil, decades: [], types: [], medium: nil, width: 10, height: 10, topics: topics)
+    }
+
+    func testSAAMSubjectHeadingsMatchWholeWordsOnlyAndRankBelowDirectMatches() {
+        let oak = subjectEntry(1, "Oak Tree", nil)
+        let quiet = subjectEntry(2, "Quiet", ["Trees", "Landscapes"])
+        let streetLife = subjectEntry(3, "Street Life", ["Streets"])
+        let ponts = subjectEntry(4, "Les Deux Ponts", ["Streets", "Stairs"])
+        // A title word is best, a heading word next, a bare fragment last; `tree` is never `Streets`.
+        XCTAssertEqual([oak, quiet, streetLife, ponts].map { $0.rank(["tree"].map(SAAMCatalog.SearchWord.init)) }, [0, 1, 2, nil])
+        XCTAssertEqual([oak, quiet, streetLife, ponts].map { $0.rank(["street"].map(SAAMCatalog.SearchWord.init)) }, [nil, nil, 0, 1])
+        XCTAssertEqual(quiet.rank(["TREE"].map(SAAMCatalog.SearchWord.init)), 1)
+        // Plain plurals and the words inside a multi-word heading, nothing less.
+        let boats = subjectEntry(5, "River", ["Boats and boating"])
+        XCTAssertEqual(boats.rank(["boat"].map(SAAMCatalog.SearchWord.init)), 1)
+        XCTAssertEqual(boats.rank(["boating"].map(SAAMCatalog.SearchWord.init)), 1)
+        XCTAssertNil(boats.rank(["boa"].map(SAAMCatalog.SearchWord.init)))
+        XCTAssertNil(boats.rank(["boating", "tree"].map(SAAMCatalog.SearchWord.init)))
+        // Every word must match somewhere: the title supplies one, a heading the other.
+        XCTAssertEqual(boats.rank(["river", "boat"].map(SAAMCatalog.SearchWord.init)), 1)
+        XCTAssertEqual(boats.rank(["river"].map(SAAMCatalog.SearchWord.init)), 0)
+        // Short words and multi-word tokens never reach a heading.
+        let mice = subjectEntry(6, "Quiet", ["Of mice", "Bible, N.T."])
+        XCTAssertNil(mice.rank(["of"].map(SAAMCatalog.SearchWord.init)))
+        XCTAssertNil(mice.rank(["n.t."].map(SAAMCatalog.SearchWord.init)))
+        XCTAssertNil(subjectEntry(7, "Quiet", nil).rank(["trees"].map(SAAMCatalog.SearchWord.init)))
+    }
+
+    func testSAAMBundledSubjectsAreDiscoverableAfterTheDirectMatches() async throws {
+        let catalogue = try bundled
+        XCTAssertEqual(catalogue.records.filter { $0.topics != nil }.count, 12_069)
+        // The independently measured effect of the museum's own headings on a few ordinary words.
+        func total(_ query: String) -> Int {
+            let tokens = query.split(separator: " ").map(String.init)
+            return catalogue.records.filter { $0.rank(tokens.map(SAAMCatalog.SearchWord.init)) != nil }.count
+        }
+        XCTAssertEqual(total("landscape"), 3_646)
+        XCTAssertEqual(total("river"), 571)
+        XCTAssertEqual(total("tree"), 538)
+        XCTAssertEqual(total("waterfall"), 81)
+        XCTAssertEqual(total("wpxqz777unicorn"), 0)
+        // Nothing the title/maker/type/medium/date search found before is lost, and its answers don't grow.
+        for query in ["Village Scene", "Childe Hassam", "oil on canvas", "1930s", "river", "tree", "flower"] {
+            let tokens = query.split(separator: " ").map(String.init)
+            XCTAssertFalse(catalogue.records.contains { entry in
+                tokens.allSatisfy { entry.matches($0) } && entry.rank(tokens.map(SAAMCatalog.SearchWord.init)) == nil
+            }, query)
+        }
+        XCTAssertEqual(total("Village Scene"), 6)
+        XCTAssertEqual(total("Childe Hassam"), 37)
+        // Real discovery: Bierstadt's waterfall has no "waterfall" in its title, maker, type or medium.
+        let sierra = try XCTUnwrap(catalogue.records.first { $0.artworkID == 2059 })
+        XCTAssertFalse(sierra.matches("waterfall"))
+        XCTAssertEqual(sierra.rank(["waterfall"].map(SAAMCatalog.SearchWord.init)), 1)
+        // Streets are not trees; a title that merely contains "Street" stays, but last.
+        let ponts = try XCTUnwrap(catalogue.records.first { $0.artworkID == 126 })
+        XCTAssertTrue(ponts.topics?.contains("Streets") == true)
+        XCTAssertNil(ponts.rank(["tree"].map(SAAMCatalog.SearchWord.init)))
+        XCTAssertEqual(try XCTUnwrap(catalogue.records.first { $0.artworkID == 1347 }).rank(["tree"].map(SAAMCatalog.SearchWord.init)), 2)
+        XCTAssertEqual(try XCTUnwrap(catalogue.records.first { $0.artworkID == 799 }).rank(["tree"].map(SAAMCatalog.SearchWord.init)), 1)
+
+        // The adapter serves exactly that order: direct matches, then heading matches, then fragments, each by artwork ID.
+        let adapter = SAAMCatalogAdapter(bundle: catalogue)
+        let transport = CatalogTransport(hosts: adapter.hosts)
+        let expected = catalogue.records.compactMap { entry in entry.rank(["waterfall"].map(SAAMCatalog.SearchWord.init)).map { ($0, entry.artworkID) } }
+            .sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map { String($0.1) }
+        var served: [String] = []
+        for page in 1...2 {
+            let result = try await adapter.search(CatalogSearchOptions(query: "waterfall"), page: page, transport: transport)
+            XCTAssertEqual(result.total, 81)
+            served += result.wallpapers.map { $0.wallpaperID }
+        }
+        XCTAssertEqual(served, expected)
+        XCTAssertEqual(catalogue.records.filter { $0.rank(["waterfall"].map(SAAMCatalog.SearchWord.init)) == 0 }.count, 3)
+        XCTAssertEqual(Array(served.prefix(3)), catalogue.records.filter { $0.rank(["waterfall"].map(SAAMCatalog.SearchWord.init)) == 0 }.map { String($0.artworkID) })
+        // A named maker still narrows first: only that maker's works whose headings or direct fields match.
+        let maker = "George Overbury \"Pop\" Hart, born Cairo, IL 1868-died New York City 1933"
+        let narrowed = try await adapter.search(
+            CatalogSearchOptions(query: "river", creator: CatalogCreator(id: "x", name: maker)), page: 1, transport: transport)
+        XCTAssertEqual(narrowed.total, catalogue.records.filter { $0.makers.contains(maker) && $0.rank(["river"].map(SAAMCatalog.SearchWord.init)) != nil }.count)
+        XCTAssertTrue(narrowed.total > 0)
     }
 
     func testSAAMAdapterAllowlistsExactRoutesOnly() async throws {

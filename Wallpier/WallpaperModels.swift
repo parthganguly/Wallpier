@@ -162,6 +162,13 @@ struct WallhavenSearchOptions: Codable, Equatable {
     }
 }
 
+enum RijksSearchScope: String, Codable, CaseIterable {
+    case title
+    case maker
+
+    var displayName: String { self == .title ? "Title" : "Maker" }
+}
+
 /// The remote sources Discover can search. Raw values are the persisted `providerIdentifier`s.
 enum RemoteProviderID: String, Codable, CaseIterable {
     case wallhaven
@@ -193,6 +200,14 @@ enum RemoteProviderID: String, Codable, CaseIterable {
         switch self {
         case .wallhaven, .openverse, .cma: return false
         default: return true
+        }
+    }
+
+    /// These services count publisher or index matches before Wallpier checks individual works.
+    var hasUpstreamSearchTotal: Bool {
+        switch self {
+        case .wallhaven, .openverse, .cma, .met, .wellcome, .inaturalist, .nasa, .rijksmuseum: return true
+        default: return false
         }
     }
 
@@ -229,18 +244,19 @@ enum RemoteProviderID: String, Codable, CaseIterable {
     }
 }
 
-/// Openverse's own, deliberately narrow filters: wide, large, non-mature Commons JPEGs are fixed;
-/// only the public-domain license choice is offered. Nothing here broadens licensing.
+/// Openverse searches wide, large, non-mature Commons JPEGs. Attributed works also require Commons verification.
 enum OpenverseLicenseFilter: String, Codable, CaseIterable {
     case cc0AndPublicDomain = "cc0,pdm"
     case cc0 = "cc0"
     case publicDomainMark = "pdm"
+    case verifiedCCBY = "by"
 
     var displayName: String {
         switch self {
         case .cc0AndPublicDomain: return "CC0 & Public Domain"
         case .cc0: return "CC0 Only"
         case .publicDomainMark: return "Public Domain Mark Only"
+        case .verifiedCCBY: return "CC BY 4.0 (Verified)"
         }
     }
 }
@@ -345,12 +361,13 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
     /// Anything else is browse-only until the original source is reviewed; nothing is filled in.
     var licenseIsConsistent: Bool {
         provider == .openverse && OpenverseURLPolicy.isCanonicalLicenseURL(licenseURL, license: license, version: licenseVersion)
+            && (license != "cc-by" || OpenverseURLPolicy.hasCommonsAttribution(self))
     }
     var useRestriction: RemoteProviderError? {
         switch provider {
         case .openverse?:
             if OpenverseURLPolicy.isThumbnailOnly(originalURL, source: sourceName) { return .originalUnavailable }
-            return licenseIsConsistent ? nil : .licenseNeedsReview
+            return licenseIsConsistent && (!requiresPortableCredit || imageAttribution != nil) ? nil : .licenseNeedsReview
         case .wallhaven?: return nil
         case .cma?: return cmaUseRestriction
         case nil: return .unsupportedProvider
@@ -386,7 +403,7 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
         // The record's own rights wording, never relabelled as a license.
         if provider == .locFreeToUse { return license }
         let names = ["cc0": "CC0", "pdm": "Public Domain Mark", "cc-by": "CC BY",
-                     "cc-by-sa": "CC BY-SA", "nasa": "NASA media guidelines", "nga open access": "NGA Open Access"]
+                     "cc-by-sa": "CC BY-SA", "nasa": "NASA media guidelines", "jpl-image-use": "JPL Image Use Policy", "nga open access": "NGA Open Access"]
         let name = names[license.lowercased()] ?? license.uppercased()
         return [name, licenseVersion].compactMap { $0 }.joined(separator: " ")
     }
@@ -398,15 +415,113 @@ struct WallpaperReference: Codable, Equatable, Hashable, Identifiable {
         // Openverse thumbnails are resized, not cropped: the whole picture, at low resolution.
         // A CMA work that can't be set has no live desktop preview at all.
         if provider == .cma, cmaKind != .settable { return nil }
-        // 0 A.D.'s published 640×360 previews disagree with some originals' proportions, so they never claim the framing.
+        if provider == .blenderArchive, isBrowseOnly { return nil }
+        if provider == .plasma, let thumbnail = galleryThumbnailURL(large: true),
+           let rendition = PlasmaCatalogAdapter.reviewedPreview(for: thumbnail), width > 0,
+           abs(Double(height) * Double(rendition.pin.width) / Double(width) - Double(rendition.pin.height)) > 1 {
+            return (thumbnail, .croppedThumbnail)
+        }
+        // The published 0 A.D. and Pepper&Carrot previews can differ from the original's proportions.
         if provider != .wallhaven {
-            let fidelity: PreviewFidelity = provider == .zeroAD ? .croppedThumbnail : .lowResolution
+            let fidelity: PreviewFidelity = provider == .zeroAD || provider == .pepper ? .croppedThumbnail : .lowResolution
             return galleryThumbnailURL(large: true).map { ($0, fidelity) }
         }
         guard width > 0, height > 0 else { return (previewURL, .croppedThumbnail) }
         if abs(Double(height) * 432 / Double(width) - 243) <= 1 { return (previewURL, .lowResolution) }
         if let uncroppedPreviewURL { return (uncroppedPreviewURL, .lowResolution) }
         return (previewURL, .croppedThumbnail)
+    }
+}
+
+/// The complete credit for one image, built from the provider's verified record. Reconstruct it on read
+/// so saved collections keep the same schema and a stale or partial record cannot carry permission.
+struct ImageAttribution: Equatable {
+    static let ccBy4Deed = URL(string: "https://creativecommons.org/licenses/by/4.0/")!
+
+    let title: String
+    let credit: String
+    let creator: String?
+    let source: String
+    let providerID: String
+    let workID: String
+    let page: URL
+    let original: URL
+    let deed: URL
+
+    /// Each adapter decides which works it admits and verifies their media and source URLs. The common
+    /// record requires the exact, independently reported grant and a credit that can be shown in full.
+    fileprivate init?(reference: WallpaperReference, credit: String?) {
+        guard reference.license == "cc-by", reference.licenseVersion == "4.0",
+              reference.licenseURL?.absoluteString == Self.ccBy4Deed.absoluteString,
+              let credit, !credit.isEmpty, credit != "Unattributed", DisplayText.clean(credit) == credit,
+              let rawTitle = reference.title else { return nil }
+        let title = DisplayText.clean(rawTitle, limit: max(rawTitle.count, DisplayText.defaultLimit))
+        guard !title.isEmpty else { return nil }
+        self.title = title
+        self.credit = credit
+        creator = reference.displayCreator.flatMap { credit.contains($0) ? nil : $0 }
+        source = reference.sourceDisplayName
+        providerID = reference.providerIdentifier
+        workID = reference.wallpaperID
+        page = reference.sourcePageURL
+        original = reference.originalURL
+        deed = Self.ccBy4Deed
+    }
+
+    var exportFields: [String: String] {
+        var fields = ["title": title, "credit": credit, "source": source, "license": "CC BY 4.0",
+                      "licenseURL": deed.absoluteString, "sourcePage": page.absoluteString,
+                      "originalURL": original.absoluteString, "provider": providerID, "id": workID]
+        fields["creator"] = creator
+        return fields
+    }
+}
+
+extension WallpaperReference {
+    // This opt-in scope checks the publisher only during explicit browsing and original actions.
+    var requiresManualOriginal: Bool { provider == .inaturalist && license == "cc-by" }
+
+    /// Scoped to providers with a per-image grant. An unknown grant here must fail closed before
+    /// a saved original is used. Other providers retain their own reviewed access and export rules.
+    var requiresPortableCredit: Bool {
+        switch provider {
+        case .openverse?: return !["cc0", "pdm"].contains(license?.lowercased() ?? "")
+        case .wellcome?, .inaturalist?:
+            // These adapters have always stored the canonical 1.0 deed on a public-domain row.
+            guard let license, license == "cc0" || (provider == .wellcome && license == "pdm"),
+                  let deed = OpenverseURLPolicy.canonicalLicenseURLs[license] else { return true }
+            return licenseVersion != "1.0" || licenseURL?.absoluteString != deed
+        default: return false
+        }
+    }
+
+    var imageAttribution: ImageAttribution? {
+        guard requiresPortableCredit else { return nil }
+        switch provider {
+        case .openverse?:
+            guard OpenverseURLPolicy.hasCommonsAttribution(self) else { return nil }
+            return ImageAttribution(reference: self, credit: catalog?.credit)
+        case .inaturalist?:
+            guard INaturalistCatalogAdapter().hasVerifiedAttribution(self) else { return nil }
+            return ImageAttribution(reference: self, credit: catalog?.credit)
+        case .wellcome?:
+            let adapter = WellcomeCatalogAdapter()
+            guard WellcomeCatalogAdapter.isSafeComponent(wallpaperID),
+                  adapter.allowsPage(sourcePageURL, id: wallpaperID),
+                  adapter.allowsMedia(originalURL, id: wallpaperID, original: true) else { return nil }
+            return ImageAttribution(reference: self, credit: catalog?.credit)
+        default: return nil
+        }
+    }
+
+    /// A record can update its credit when refreshed, but it cannot transfer that grant to another
+    /// source page or image, or silently shed the required credit during the operation.
+    func allowsAttributedRefresh(from saved: WallpaperReference) -> Bool {
+        guard saved.requiresPortableCredit || requiresPortableCredit else { return true }
+        guard identityKey == saved.identityKey, originalURL.absoluteString == saved.originalURL.absoluteString,
+              sourcePageURL.absoluteString == saved.sourcePageURL.absoluteString,
+              let current = imageAttribution else { return false }
+        return !saved.requiresPortableCredit || saved.imageAttribution?.deed == current.deed
     }
 }
 
@@ -427,11 +542,33 @@ extension WallpaperReference {
         case .cma?: credit = cmaCreditName
         case .nasa?:
             let line = catalog?.credit?.components(separatedBy: " · ").first
-            credit = line.flatMap { NASACatalogAdapter.isNASACredit($0) ? $0 : nil }
+            credit = line.flatMap {
+                NASACatalogAdapter.isNASACredit($0) || NASACatalogAdapter.isReviewedStaffCredit($0, id: wallpaperID)
+                    || (hasReviewedJPLAttribution && $0 == NASACatalogAdapter.reviewedJPLCredit) ? $0 : nil
+            }
         default: credit = catalog?.credit ?? displayCreator
         }
         guard let credit, !credit.isEmpty, credit != "Unattributed" else { return nil }
         return credit
+    }
+
+    private var hasReviewedJPLAttribution: Bool {
+        guard provider == .nasa, license == "jpl-image-use", licenseURL == NASACatalogAdapter.jplImagePolicy,
+              let work = NASACatalogAdapter.reviewedJPL[wallpaperID] else { return false }
+        return width == work.width && height == work.height
+            && NASACatalogAdapter().allowsMedia(originalURL, id: wallpaperID, original: true)
+    }
+
+    var nasaNonEndorsementNotice: String? {
+        guard provider == .nasa else { return nil }
+        return hasReviewedJPLAttribution
+            ? "\(NASACatalogAdapter.jplNonEndorsement) or this use." : "NASA does not endorse this use."
+    }
+
+    /// Exported copies retain the complete publisher guidance for the reviewed JPL works.
+    var nasaRightsNotice: String? {
+        guard hasReviewedJPLAttribution else { return nasaNonEndorsementNotice }
+        return "Used under the JPL Image Use Policy (\(NASACatalogAdapter.jplImagePolicy.absoluteString)) and NASA media guidelines (\(NASACatalogAdapter.rightsGuidance.absoluteString)). \(NASACatalogAdapter.jplNonEndorsement) or this use."
     }
 }
 
@@ -540,6 +677,8 @@ struct WallpaperState: Codable, Equatable {
     var openverseSearch = OpenverseSearchOptions()
     var cmaSearch = CMASearchOptions()
     var catalogQueries: [String: String] = [:]
+    var rijksSearchScope: RijksSearchScope = .title
+    var inaturalistLicenseScope: INaturalistLicenseScope = .cc0
     var favorites: [WallpaperReference] = []
     var collections: [WallpaperCollection] = []
     var selectedCollectionID: UUID?
@@ -610,7 +749,7 @@ struct WallpaperState: Codable, Equatable {
         case version, folderPath, selectedImagePath, selectedDisplayID
         case scalingMode, rotationInterval, shuffleEnabled, displayAssignments, history
         case currentSource, selectedRemoteIdentity, wallhavenSearch, favorites, collections
-        case discoverProvider, openverseSearch, cmaSearch, catalogQueries
+        case discoverProvider, openverseSearch, cmaSearch, catalogQueries, rijksSearchScope, inaturalistLicenseScope
         case selectedCollectionID, activeRotationCollectionID, rotationCursor
     }
 
@@ -641,6 +780,8 @@ struct WallpaperState: Codable, Equatable {
         openverseSearch = (try? container.decodeIfPresent(OpenverseSearchOptions.self, forKey: .openverseSearch)) ?? OpenverseSearchOptions()
         cmaSearch = (try? container.decodeIfPresent(CMASearchOptions.self, forKey: .cmaSearch)) ?? CMASearchOptions()
         catalogQueries = (try? container.decodeIfPresent([String: String].self, forKey: .catalogQueries)) ?? [:]
+        rijksSearchScope = (try? container.decode(RijksSearchScope.self, forKey: .rijksSearchScope)) ?? .title
+        inaturalistLicenseScope = (try? container.decode(INaturalistLicenseScope.self, forKey: .inaturalistLicenseScope)) ?? .cc0
         favorites = try container.decodeIfPresent([WallpaperReference].self, forKey: .favorites) ?? []
         collections = try container.decodeIfPresent([WallpaperCollection].self, forKey: .collections) ?? []
         selectedCollectionID = try container.decodeIfPresent(UUID.self, forKey: .selectedCollectionID)

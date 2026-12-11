@@ -8,11 +8,12 @@ Wallpier is a native macOS wallpaper browser and setter built with Swift and App
 - Choose **Explore → Search Across Sources** to find artwork by title, creator or subject. Use **Sources** to choose up to three catalogues for the next search, or **Themes** for curated starting points. **Wallpaper-ready only** limits the gallery to eligible works.
 - Preview the selected display’s shape with Fit, Fill or Center. Crop proofing uses a verified original when available.
 - Apply a wallpaper per display, rotate from a local folder or collection, and undo supported changes. Eligible downloaded originals are retained while needed for active wallpaper or history.
-- Export eligible original images and, optionally, save a companion file with portable credit.
+- Export eligible originals. Verified CC BY 4.0 exports include a companion credit file.
+- Use iNaturalist’s verified CC BY 4.0 filter for additional nature photographs. These originals can be set or saved manually. Automatic rotation skips them.
 
 ## Requirements
 
-The deployment target is **macOS 12 Monterey** with Swift 5 language mode. The app builds for Intel and Apple silicon. Local development evidence covers Intel macOS Ventura 13.7.8 with Xcode 15.2. The reviewed CI list contains 289 deterministic tests, including state recovery, provider rules, artwork search, artwork retention and mocked wallpaper changes. It runs on Intel and Apple silicon macOS 15. See [CONTRIBUTING.md](CONTRIBUTING.md) for physical desktop and operating-system qualification.
+The deployment target is **macOS 12 Monterey** with Swift 5 language mode. The app builds for Intel and Apple silicon. Local development evidence covers Intel macOS Ventura 13.7.8 with Xcode 15.2. The reviewed CI list covers state recovery, provider rules, artwork search, artwork retention and mocked wallpaper changes. Hosted checks run on Intel and Apple silicon macOS 15. Separate disposable Release sessions exercise selected provider journeys with live media. See [CONTRIBUTING.md](CONTRIBUTING.md) for physical desktop and operating-system qualification.
 
 ## Build from source
 

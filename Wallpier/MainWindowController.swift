@@ -59,6 +59,8 @@ private enum DiscoverQuery: Equatable {
         case .wallhaven(let o): return o.resultsDescription
         case .openverse(let o): return o.resultsDescription
         case .cma(let o): return o.resultsDescription
+        case .catalog(.rijksmuseum, let options) where !trimmedQuery.isEmpty:
+            return "\(options.rijksScope.displayName) “\(trimmedQuery)”"
         case .catalog: return trimmedQuery.isEmpty ? "Browse" : "“\(trimmedQuery)”"
         }
     }
@@ -131,6 +133,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private enum BrowserItem {
         case local(URL)
         case remote(WallpaperReference)
+
+        var isWeasylTextCard: Bool {
+            if case .remote(let reference) = self { return reference.provider == .weasyl }
+            return false
+        }
 
         var identifier: String {
             switch self {
@@ -290,7 +297,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         case .cma: return .cma(state.cmaSearch)
         default:
             let id = state.discoverProvider
-            return .catalog(id, CatalogSearchOptions(query: state.catalogQueries[id.rawValue] ?? ""))
+            let query = state.catalogQueries[id.rawValue] ?? ""
+            return .catalog(id, CatalogSearchOptions(query: query,
+                rijksScope: id == .rijksmuseum ? state.rijksSearchScope : .title,
+                inaturalistLicense: id == .inaturalist ? state.inaturalistLicenseScope : .cc0))
         }
     }
     /// Closing the preview, by any path, cancels its pending detail request so reopening can ask again.
@@ -309,21 +319,25 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     // Search and filters
     let searchField: NSSearchField = SearchField()
     private var searchToolbarItem: NSSearchToolbarItem?
+    let rijksScopeControl = NSSegmentedControl(labels: RijksSearchScope.allCases.map(\.displayName), trackingMode: .selectOne,
+                                               target: nil, action: nil)
     let categoryPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     private let resolutionPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     private let aspectPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     private let sortingPopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     let openverseLicensePopUp = NSPopUpButton(frame: .zero, pullsDown: false)
+    let inaturalistLicensePopUp = NSPopUpButton(frame: .zero, pullsDown: false)
     /// Openverse's fixed filters and its acknowledgement, shown whenever its results are.
     let openverseNoticeLabel = NSTextField(labelWithString: "Powered by Openverse; not endorsed by Openverse.")
     /// Openverse pages are loaded on request, never by scrolling: filtered pages can be short or empty.
     let loadMoreButton = NSButton(title: "Load More", target: nil, action: nil)
+    private let browseCatalogueButton = NSButton(title: "Browse Catalogue", target: nil, action: nil)
     /// Shown for an Openverse work whose reported license can't be confirmed: Set is refused until the source is reviewed.
     let reviewSourceButton = NSButton(title: "Review Original Source", target: nil, action: nil)
     /// Cleveland Museum of Art: what the source is, shown whenever its results are.
     let cmaNoticeLabel = NSTextField(labelWithString: "Open-access (CC0) works from the Cleveland Museum of Art.")
     /// Weasyl's scope, shown whenever its results are: text and source lines only, never pictures.
-    let weasylNoticeLabel = NSTextField(labelWithString: "Recent visual submissions. Open a result on Weasyl to see the artwork.")
+    let weasylNoticeLabel = NSTextField(labelWithString: WeasylCatalogAdapter.scopeNotice)
     /// Opens the selected work's credited creator, one level deep, in place of the gallery.
     let moreByButton = NSButton(title: "More by", target: nil, action: nil)
     /// The museum's own page for a work that can only be browsed.
@@ -386,7 +400,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private let previewTagsLabel = NSTextField(labelWithString: "")
     /// An Openverse work's reported license, its source page and the Openverse acknowledgement, as links.
     let previewAttributionLabel = NSTextField(labelWithString: "")
-    let previewAcknowledgementLabel = NSTextField(labelWithString: "Powered by Openverse; not endorsed by Openverse. Licenses are as reported, not verified.")
+    let previewAcknowledgementLabel = NSTextField(labelWithString: "")
     /// Says what the stage is drawn from when it isn't the original: a low-resolution or a cropped thumbnail.
     let approximatePreviewNotice = NSStackView()
     private let previewNoticeIcon = NSImageView()
@@ -592,7 +606,6 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
-        window.defaultButtonCell = setWallpaperButton.cell as? NSButtonCell
         window.initialFirstResponder = collectionView
         galleryScroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(galleryDidScroll), name: NSView.boundsDidChangeNotification, object: galleryScroll.contentView)
@@ -611,14 +624,21 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         searchField.target = self; searchField.action = #selector(search(_:))
         searchField.delegate = self
         searchField.sendsWholeSearchString = true
+        rijksScopeControl.controlSize = .small
+        rijksScopeControl.target = self
+        rijksScopeControl.action = #selector(changeRijksScope(_:))
+        rijksScopeControl.setAccessibilityLabel("Rijksmuseum search scope")
+        rijksScopeControl.toolTip = "Search the Rijksmuseum by work title or maker name"
         configureSearchField()
         categoryPopUp.addItems(withTitles: WallhavenCategory.allCases.map(\.displayName))
         resolutionPopUp.addItems(withTitles: ["At Least Display Size", "Any Resolution", "1080p or Larger", "1440p or Larger", "4K or Larger"])
         aspectPopUp.addItems(withTitles: WallhavenAspectRatio.allCases.map(\.displayName))
         sortingPopUp.addItems(withTitles: WallhavenSorting.allCases.map(\.displayName))
         openverseLicensePopUp.addItems(withTitles: OpenverseLicenseFilter.allCases.map(\.displayName))
-        let filterNames = ["Category", "Minimum resolution", "Aspect ratio", "Sort order", "License"]
-        for (popup, name) in zip([categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp, openverseLicensePopUp], filterNames) {
+        inaturalistLicensePopUp.addItems(withTitles: INaturalistLicenseScope.allCases.map(\.displayName))
+        let filterNames = ["Category", "Minimum resolution", "Aspect ratio", "Sort order", "License", "iNaturalist license"]
+        for (popup, name) in zip([categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp,
+                                  openverseLicensePopUp, inaturalistLicensePopUp], filterNames) {
             popup.target = self; popup.action = #selector(searchOptionChanged(_:))
             popup.controlSize = .small
             popup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -630,7 +650,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         scalingPopUp.addItems(withTitles: ScalingMode.allCases.map(scalingTitle))
         scalingPopUp.target = self; scalingPopUp.action = #selector(scalingSelectionChanged); scalingPopUp.setAccessibilityLabel("Scaling")
         scalingPopUp.toolTip = "How the wallpaper is sized to the display (S in Preview)"
-        setWallpaperButton.target = self; setWallpaperButton.action = #selector(setWallpaper(_:)); setWallpaperButton.keyEquivalent = "\r"
+        // Wallpaper application requires explicit activation. Return can fall through when a search ends editing.
+        setWallpaperButton.target = self; setWallpaperButton.action = #selector(setWallpaper(_:))
         setWallpaperButton.setAccessibilityHelp("Downloads the original if needed and sets it on the selected display")
         configureSymbolButton(favoriteButton, symbol: "heart", label: "Favorite", action: #selector(toggleFavorite(_:)))
         configureSymbolButton(collectionButton, symbol: "rectangle.stack.badge.plus", label: "Add to Collection", action: #selector(showCollectionMenu(_:)))
@@ -724,7 +745,6 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         openverseNoticeLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         openverseNoticeLabel.textColor = .secondaryText
         openverseNoticeLabel.lineBreakMode = .byTruncatingTail
-        openverseNoticeLabel.toolTip = "Wide, large, non-mature Wikimedia Commons JPEGs reported as CC0 or public domain. Openverse doesn’t verify licenses: review the source before reuse."
         // The acknowledgement stays whole at the minimum window width; the pending-search note gives way first.
         // It truncates (full text in its tooltip) only after every control around it has its room.
         openverseNoticeLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(400), for: .horizontal)
@@ -735,7 +755,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         loadMoreButton.toolTip = "Load the next page of Openverse results"
         reviewSourceButton.toolTip = selectedReference?.useRestriction?.errorDescription
         loadMoreButton.isHidden = true
-        discoverBar.leadingGroup.setViews([categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp, openverseLicensePopUp, openverseNoticeLabel, cmaNoticeLabel, weasylNoticeLabel], in: .leading)
+        discoverBar.leadingGroup.setViews([categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp, openverseLicensePopUp,
+                                           openverseNoticeLabel, cmaNoticeLabel, weasylNoticeLabel, rijksScopeControl, inaturalistLicensePopUp], in: .leading)
         pendingSearchLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         pendingSearchLabel.textColor = .secondaryLabelColor
         pendingSearchLabel.lineBreakMode = .byTruncatingTail
@@ -746,9 +767,14 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         updateResultsButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         updateResultsButton.target = self; updateResultsButton.action = #selector(search(_:))
         // Right-aligned, with the bar's own trailing padding: the note gives way first, Update Results and Load More stay.
-        discoverBar.trailingGroup.setViews([pendingSearchLabel, updateResultsButton, loadMoreButton], in: .leading)
+        browseCatalogueButton.controlSize = .small
+        browseCatalogueButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        browseCatalogueButton.target = self; browseCatalogueButton.action = #selector(browseDefaultCatalogue(_:))
+        browseCatalogueButton.isHidden = true
+        discoverBar.trailingGroup.setViews([pendingSearchLabel, updateResultsButton, browseCatalogueButton, loadMoreButton], in: .leading)
         discoverBar.trailingGroup.setVisibilityPriority(.detachOnlyIfNecessary, for: pendingSearchLabel)
         discoverBar.trailingGroup.setVisibilityPriority(.mustHold, for: updateResultsButton)
+        discoverBar.trailingGroup.setVisibilityPriority(.mustHold, for: browseCatalogueButton)
         discoverBar.trailingGroup.setVisibilityPriority(.mustHold, for: loadMoreButton)
         let folderIcon = NSImageView(image: NSImage(systemSymbolName: "folder", accessibilityDescription: nil) ?? NSImage())
         folderIcon.contentTintColor = .secondaryLabelColor
@@ -784,6 +810,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
         // Gallery, desktop preview and empty state share one area; only one is visible.
         galleryScroll.documentView = collectionView
+        galleryScroll.setAccessibilityIdentifier("wallpier-gallery-scroll")
         galleryScroll.hasVerticalScroller = true
         galleryScroll.autohidesScrollers = true
         galleryScroll.drawsBackground = false
@@ -1185,6 +1212,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         searchField.stringValue = draftQuery.queryText
         configureSearchField()
         openverseLicensePopUp.selectItem(at: OpenverseLicenseFilter.allCases.firstIndex(of: state.openverseSearch.license) ?? 0)
+        inaturalistLicensePopUp.selectItem(at: INaturalistLicenseScope.allCases.firstIndex(of: state.inaturalistLicenseScope) ?? 0)
         categoryPopUp.selectItem(at: WallhavenCategory.allCases.firstIndex(of: state.wallhavenSearch.category) ?? 0)
         aspectPopUp.selectItem(at: WallhavenAspectRatio.allCases.firstIndex(of: state.wallhavenSearch.aspectRatio) ?? 0)
         sortingPopUp.selectItem(at: WallhavenSorting.allCases.firstIndex(of: state.wallhavenSearch.sorting) ?? 0)
@@ -1280,6 +1308,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     }
 
     private func configureSearchField() {
+        searchField.setAccessibilityIdentifier("wallpier-provider-query")
         searchField.placeholderString = state.discoverProvider == .nga ? "Search the Gallery snapshot"
             : state.discoverProvider == .saam ? "Search the Smithsonian snapshot"
             : state.discoverProvider == .artic ? "Search the Art Institute snapshot"
@@ -1295,6 +1324,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                : state.discoverProvider == .opengameart ? "Filter this OpenGameArt sample" : "Filter \(discoverName) wallpapers")
             : "Search \(discoverName)"
         switch state.discoverProvider {
+        case .rijksmuseum:
+            rijksScopeControl.selectedSegment = RijksSearchScope.allCases.firstIndex(of: state.rijksSearchScope) ?? 0
+            searchField.placeholderString = state.rijksSearchScope == .title ? "Search Rijksmuseum titles" : "Search Rijksmuseum makers"
+            searchField.setAccessibilityHelp(searchField.placeholderString)
         case .wallhaven: searchField.setAccessibilityHelp("Searches safe-for-work wallpapers on Wallhaven")
         case .openverse: searchField.setAccessibilityHelp("Searches openly licensed Wikimedia Commons images on Openverse")
         case .portfolios: searchField.setAccessibilityHelp("Searches Wallpier’s reviewed collection of openly licensed illustrations and game scenes")
@@ -1395,6 +1428,20 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         persistSearchOptions(); performSearch(page: 1, appending: false)
     }
 
+    @objc private func browseDefaultCatalogue(_ sender: Any?) {
+        guard state.currentSource == .discover, artworkSession == nil, creatorLevel == nil,
+              state.discoverProvider == .plasma || state.discoverProvider == .nasa else { return }
+        searchField.stringValue = ""
+        search(sender)
+    }
+
+    @objc private func changeRijksScope(_ sender: NSSegmentedControl) {
+        guard state.discoverProvider == .rijksmuseum, RijksSearchScope.allCases.indices.contains(sender.selectedSegment) else { return }
+        state.rijksSearchScope = RijksSearchScope.allCases[sender.selectedSegment]
+        configureSearchField()
+        searchOptionChanged(sender)
+    }
+
     @objc private func searchOptionChanged(_ sender: Any?) {
         persistSearchOptions()
         if state.currentSource == .discover { isViewerVisible = false; dropCreatorLevel(); updateSourceUI(); performSearch(page: 1, appending: false) } else { invalidateSearch() }
@@ -1431,6 +1478,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         default: state.catalogQueries[state.discoverProvider.rawValue] = searchField.stringValue
         }
         if OpenverseLicenseFilter.allCases.indices.contains(openverseLicensePopUp.indexOfSelectedItem) { state.openverseSearch.license = OpenverseLicenseFilter.allCases[openverseLicensePopUp.indexOfSelectedItem] }
+        if state.discoverProvider == .inaturalist,
+           INaturalistLicenseScope.allCases.indices.contains(inaturalistLicensePopUp.indexOfSelectedItem) {
+            state.inaturalistLicenseScope = INaturalistLicenseScope.allCases[inaturalistLicensePopUp.indexOfSelectedItem]
+        }
         if WallhavenCategory.allCases.indices.contains(categoryPopUp.indexOfSelectedItem) { state.wallhavenSearch.category = WallhavenCategory.allCases[categoryPopUp.indexOfSelectedItem] }
         if WallhavenAspectRatio.allCases.indices.contains(aspectPopUp.indexOfSelectedItem) { state.wallhavenSearch.aspectRatio = WallhavenAspectRatio.allCases[aspectPopUp.indexOfSelectedItem] }
         if WallhavenSorting.allCases.indices.contains(sortingPopUp.indexOfSelectedItem) { state.wallhavenSearch.sorting = WallhavenSorting.allCases[sortingPopUp.indexOfSelectedItem] }
@@ -1572,6 +1623,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 }
                 if query.provider == .opengameart {
                     showStatus(OpenGameArtCatalogAdapter.sampleNotice(), isError: false)
+                } else if let summary = result.hiddenSummary {
+                    showStatus(summary, isError: false)
                 } else if result.hiddenCount > 0 {
                     let reason = query.provider == .weasyl
                         ? "they were not visual, general-audience submissions"
@@ -1657,6 +1710,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         weasylNoticeLabel.font = small
         weasylNoticeLabel.textColor = .secondaryText
         weasylNoticeLabel.lineBreakMode = .byTruncatingTail
+        weasylNoticeLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(400), for: .horizontal)
+        weasylNoticeLabel.setAccessibilityLabel(WeasylCatalogAdapter.scopeNotice)
         weasylNoticeLabel.toolTip = "Wallpier lists each Weasyl submission’s title, the account that uploaded it and a direct link to its page. No pictures are shown or downloaded."
 
         for button in [moreByButton, viewOnMuseumButton, creatorLinkButton] {
@@ -2198,6 +2253,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             return (try await provider.downloadExportOriginal(original), original.reference, false)
         }
         var current = reference.provider?.isCatalog == true ? try await catalogLibrary.checkedReference(for: reference) : reference
+        if reference.provider == .openverse, reference.license == "cc-by" {
+            current = try await openverseProvider.checkedAttributedReference(reference)
+        }
         if forExport, let restriction = current.exportRestriction { throw restriction }
         let check = Self.originalCheck(for: current)
         if forExport {
@@ -2209,7 +2267,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let temporary: URL
         // The museum's record is refreshed first; the refreshed record is what the download is checked against.
         switch reference.provider {
-        case .openverse?: temporary = try await openverseProvider.downloadOriginal(for: reference)
+        case .openverse?: temporary = try await openverseProvider.downloadOriginal(for: current)
         case .wallhaven?: temporary = try await provider.downloadOriginal(for: reference)
         case .cma?:
             let result = try await cmaProvider.downloadPrint(for: reference)
@@ -2244,11 +2302,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         if reference.provider == .weasyl {
             return "Wallpier lists Weasyl submissions as text only. View the submission on Weasyl."
         }
-        if reference.provider == .artic {
+        if reference.provider == .artic, reference.isBrowseOnly {
             return "Open this catalogue record on the Art Institute of Chicago website."
         }
         if reference.provider == .blenderArchive, reference.isBrowseOnly {
-            return "This Blender Institute Archive record is listed as text only. Open it on the archive to download the file."
+            return "Open this work on the Blender Institute Archive to review the available files."
         }
         if reference.cmaKind == .metadataOnly { return "No downloadable image is listed for this record. View it on the Cleveland Museum of Art." }
         guard let restriction = reference.exportRestriction else { return nil }
@@ -2338,6 +2396,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         var sourceName = discoverName
         var choice: URL?
         var panelCredit: String?
+        var requiredCredit: ImageAttribution?
         let protectedRoots = [originalCache.rootURL, historyStore.root, stateStore.stateURL.deletingLastPathComponent()]
         do {
             let source: URL, kind: OriginalKind, name: String
@@ -2370,14 +2429,20 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 let current = found.reference
                 name = OriginalExport.fileName(base: DisplayText.clean(current.displayTitle, limit: 80),
                                                fallback: "\(current.providerIdentifier)-\(current.wallpaperID)", kind: kind)
+                if current.requiresPortableCredit {
+                    guard let credit = current.imageAttribution else { throw RemoteProviderError.licenseNeedsReview }
+                    requiredCredit = credit
+                }
                 labels = exportLabels(for: current)
                 panelCredit = exportPanelCredit(for: current)
             }
             try Task.checkCancellation()
             let offersCreditFile = !labels.attribution.isEmpty
+            let requiresCreditFile = requiredCredit != nil
             choice = await chooseDestination(name: name, kind: kind, isLocal: isLocal,
                                              protectedRoots: protectedRoots, credit: panelCredit, isDataset: isDatasetImage(item),
-                                             publishedJPEG: isPublishedJPEGExport(item), offersCreditFile: offersCreditFile)
+                                             publishedJPEG: isPublishedJPEGExport(item), offersCreditFile: offersCreditFile,
+                                             requiresCreditFile: requiresCreditFile)
             try Task.checkCancellation()
             guard let destination = choice else {
                 showStatus("", isError: false)
@@ -2388,11 +2453,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 self?.showStatus("Saving “\(destination.lastPathComponent)”…", isError: false, action: .cancel)
             }
             defer { savingNote.cancel() }
-            let froms = labels.whereFroms, attribution = labels.attribution
-            let withCredit = offersCreditFile && savesCreditFile
+            let froms = labels.whereFroms, attribution = labels.attribution, mandatory = requiredCredit
+            let withCredit = offersCreditFile && (requiresCreditFile || savesCreditFile)
             let write = Task.detached(priority: .userInitiated) {
                 try OriginalExport.write(source, to: destination, protectedRoots: protectedRoots, whereFroms: froms,
-                                         attribution: attribution, creditFile: withCredit)
+                                         attribution: attribution, creditFile: withCredit, requiredCredit: mandatory)
             }
             let saved = try await withTaskCancellationHandler { try await write.value } onCancel: { write.cancel() }
             lastExportURL = saved
@@ -2433,11 +2498,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             return "\(label). Rights not stated; the original owner retains copyright. For personal use."
         }
         // SAAM's own credit line already opens with the museum's name; don't repeat it.
-        if reference.provider == .saam {
+        if reference.provider == .saam || reference.provider == .wellcome {
             return [reference.exportCredit, reference.licenseDescription].compactMap { $0 }.joined(separator: " · ")
         }
         var fields = [reference.sourceDisplayName] + [reference.exportCredit, reference.licenseDescription].compactMap { $0 }
-        if reference.provider == .nasa { fields.append("NASA does not endorse this use.") }
+        if let notice = reference.nasaNonEndorsementNotice { fields.append(notice) }
         if reference.provider == .locFreeToUse { fields.append(Self.locRightsNotice(for: reference)) }
         return fields.joined(separator: " · ")
     }
@@ -2460,8 +2525,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             "license": reference.licenseDescription, "licenseURL": license?.absoluteString, "sourcePage": page?.absoluteString,
             "originalURL": reference.originalURL.absoluteString, "provider": reference.providerIdentifier, "id": reference.wallpaperID,
             "rightsNotice": reference.provider == .wallhaven ? exportPanelCredit(for: reference)
-                : reference.provider == .nasa ? "NASA does not endorse this use."
-                : reference.provider == .locFreeToUse ? Self.locRightsNotice(for: reference) : nil
+                : reference.provider == .locFreeToUse ? Self.locRightsNotice(for: reference) : reference.nasaRightsNotice
         ]
         return (froms, fields.compactMapValues { $0 }.filter { !$0.value.isEmpty })
     }
@@ -2495,7 +2559,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     private func chooseDestination(name: String, kind: OriginalKind, isLocal: Bool, protectedRoots: [URL],
                                    credit: String?, isDataset: Bool = false, publishedJPEG: Bool = false,
-                                   offersCreditFile: Bool = false) async -> URL? {
+                                   offersCreditFile: Bool = false, requiresCreditFile: Bool = false) async -> URL? {
         if let exportDestinationOverride { return await exportDestinationOverride(name, kind) }
         guard !Task.isCancelled else { return nil }
         let panel = NSSavePanel()
@@ -2503,8 +2567,9 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         // labels are the same either way; the text file is what survives mail, uploads and non-Mac disks.
         let creditCheckbox = offersCreditFile ? NSButton(checkboxWithTitle: "Save credit as a text file alongside", target: nil, action: nil) : nil
         if let creditCheckbox {
-            creditCheckbox.state = savesCreditFile ? .on : .off
-            creditCheckbox.toolTip = "Title, artist, source and license in a small text file that travels with the image."
+            creditCheckbox.state = requiresCreditFile || savesCreditFile ? .on : .off
+            creditCheckbox.isEnabled = !requiresCreditFile
+            creditCheckbox.toolTip = "Title, credit, source and license in a small text file that travels with the image."
             let accessory = NSView()
             creditCheckbox.translatesAutoresizingMaskIntoConstraints = false
             accessory.addSubview(creditCheckbox)
@@ -2542,7 +2607,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         } onCancel: {
             Task { @MainActor in panel.cancel(nil) }
         }
-        if chosen != nil, let creditCheckbox { savesCreditFile = creditCheckbox.state == .on }
+        if chosen != nil, !requiresCreditFile, let creditCheckbox { savesCreditFile = creditCheckbox.state == .on }
         return chosen
     }
 
@@ -2588,7 +2653,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                                label: wording.label,
                                toolTip: restriction ?? "\(exportTitle(item)) (⇧⌘S)",
                                help: restriction ?? wording.help,
-                               action: { [weak self] in self?.exportButtonPressed(item) })
+                               // A Weasyl text card has nothing to download: no action hides the pill instead of showing a dead one.
+                               action: item.isWeasylTextCard ? nil : { [weak self] in self?.exportButtonPressed(item) })
     }
 
     /// Dock button, preview overlay and every visible gallery cell, from the current selection and export.
@@ -2601,7 +2667,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let wording = exportWording(item)
         let title = item.map { exportTitle($0) } ?? "Download Original…"
         let idle = reason ?? (exporting && !busy ? "Wait for the current download to finish." : "\(title) (⇧⌘S)")
-        downloadButton.isHidden = item == nil
+        downloadButton.isHidden = item == nil || item?.isWeasylTextCard == true
         downloadButton.isEnabled = enabled
         downloadButton.alphaValue = enabled ? 1 : 0.45
         downloadButton.image = NSImage(systemSymbolName: busy ? "xmark" : "arrow.down.to.line", accessibilityDescription: nil)
@@ -2783,8 +2849,14 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         } else {
             previewPositionLabel.stringValue = ""
         }
-        previewPositionLabel.toolTip = hasUnloadedResults
-            ? "\(count.formatted()) of \(totalResults.formatted()) \(discoverName) results are loaded. Next at the last one loads more." : nil
+        if hasUnloadedResults {
+            let loaded = state.discoverProvider.hasUpstreamSearchTotal
+                ? "\(count.formatted()) loaded. \(discoverName) reports \(totalResults.formatted()) source matches before Wallpier checks them."
+                : "\(count.formatted()) of \(totalResults.formatted()) \(discoverName) results are loaded."
+            previewPositionLabel.toolTip = loaded + " Next at the last one loads more."
+        } else {
+            previewPositionLabel.toolTip = nil
+        }
         previewPositionLabel.setAccessibilityLabel(previewPositionLabel.stringValue.isEmpty ? nil : "Wallpaper \(previewPositionLabel.stringValue)")
         previewPreviousButton.isEnabled = canNavigate(-1)
         previewNextButton.isEnabled = canNavigate(1)
@@ -3020,12 +3092,20 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let attribution = Self.attribution(for: reference, creatorID: creatorLevel?.cmaCreatorID)
         previewAttributionLabel.attributedStringValue = attribution ?? NSAttributedString()
         previewAttributionLabel.isHidden = attribution == nil
-        previewAcknowledgementLabel.isHidden = !openverse
+        if openverse {
+            previewAcknowledgementLabel.stringValue = reference.imageAttribution != nil
+                ? "Powered by Openverse; not endorsed by Openverse."
+                : "Powered by Openverse; not endorsed by Openverse. Licenses are as reported, not verified."
+        }
+        let manualOriginal = reference.requiresManualOriginal
+        if manualOriginal {
+            previewAcknowledgementLabel.stringValue = "Set or save this original manually. It is excluded from automatic rotation."
+        }
+        previewAcknowledgementLabel.isHidden = !openverse && !manualOriginal
         updateSelectionSummary()
     }
 
-    /// Reported license (linked when a license URL was reported), the source page, and Openverse's acknowledgement.
-    /// Never fills in a license the source didn't report.
+    /// Links the exact deed and original source when the artwork supplies them.
     static func attribution(for reference: WallpaperReference, creatorID: Int? = nil) -> NSAttributedString? {
         guard reference.provider == .openverse || reference.provider == .cma || reference.provider?.isCatalog == true else { return nil }
         let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .left; paragraph.lineBreakMode = .byTruncatingTail
@@ -3056,11 +3136,14 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             add(reference.providerName, link: CatalogLibrary.sourcePage(for: reference))
             if let license = reference.licenseDescription {
                 add(" · ")
-                add(license, link: CatalogLibrary.licensePage(for: reference))
+                let label = reference.provider == .inaturalist && reference.imageAttribution != nil ? "\(license) · Verified by Wallpier" : license
+                add(label, link: CatalogLibrary.licensePage(for: reference))
             }
             return text
         }
-        if reference.licenseIsConsistent {
+        if let verified = reference.imageAttribution {
+            add("CC BY 4.0 · Verified by Wallpier", link: verified.deed)
+        } else if reference.licenseIsConsistent {
             add("\(reference.licenseDescription ?? "") as reported", link: reference.licenseURL)
         } else {
             add("\(reference.licenseDescription ?? "No license reported") · unconfirmed, review source")
@@ -3076,6 +3159,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     private func fetchDetailsIfNeeded(for reference: WallpaperReference) {
         // A museum work's record is complete as listed; its detail is only refreshed when a new download needs it.
         guard let providerID = reference.provider, providerID != .cma, !providerID.isCatalog,
+              !(providerID == .openverse && reference.license == "cc-by"),
               reference.uploader == nil || reference.tags.isEmpty || reference.remotePreview?.fidelity == .croppedThumbnail,
               detailIdentity != reference.identityKey else { return }
         detailTask?.cancel()
@@ -4080,7 +4164,11 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         let previousCursor = state.rotationCursor
         if let id = state.activeRotationCollectionID {
             guard let collection = state.collections.first(where: { $0.id == id }), !collection.wallpapers.isEmpty else { return }
-            let refs = collection.wallpapers
+            let refs = collection.wallpapers.filter { !$0.requiresManualOriginal }
+            guard !refs.isEmpty else {
+                showStatus("This collection has no originals available for automatic rotation.", isError: false)
+                return
+            }
             // Rotation follows its own cursor, never the browsing selection. An attempt moves the
             // cursor even if it fails, so one unavailable wallpaper isn't retried on every tick.
             let index = rotationIndex(current: refs.firstIndex { $0.identityKey == state.rotationCursor }, count: refs.count)
@@ -4544,11 +4632,28 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
 
     // MARK: - Presentation updates
 
+    static func discoverResultCount(loaded: Int, total: Int, provider: RemoteProviderID) -> String {
+        if provider.hasUpstreamSearchTotal {
+            return "\(loaded.formatted()) shown · \(total.formatted()) source matches"
+        }
+        return "\(loaded.formatted()) of \(total.formatted())"
+    }
+
     /// Filters and the folder bar act on the gallery's results; the preview inspects one wallpaper, so they step aside.
     private func updateScopeBar() {
         let source = state.discoverProvider
         [categoryPopUp, resolutionPopUp, aspectPopUp, sortingPopUp].forEach { $0.isHidden = source != .wallhaven }
         [openverseLicensePopUp, openverseNoticeLabel].forEach { $0.isHidden = source != .openverse }
+        inaturalistLicensePopUp.isHidden = source != .inaturalist
+        inaturalistLicensePopUp.toolTip = "Wallpier checks the deed on each photo in the verified scope. Each page checks up to four observations."
+        if source == .openverse {
+            let help = state.openverseSearch.license == .verifiedCCBY
+                ? "Wallpier checks the CC BY 4.0 deed and attribution against each qualifying Wikimedia Commons file record."
+                : "Openverse reports the license. Check the artwork’s source before reuse."
+            openverseNoticeLabel.toolTip = help
+            openverseNoticeLabel.setAccessibilityHelp(help)
+        }
+        rijksScopeControl.isHidden = source != .rijksmuseum
         cmaNoticeLabel.isHidden = source != .cma
         weasylNoticeLabel.isHidden = source != .weasyl
         // Blank browsing lists open-access works with images; typed text searches all public records.
@@ -4626,7 +4731,10 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
             if hasIncompleteCataloguePage && totalResults == 0 {
                 window.subtitle = "Loading \(discoverName) · \(remoteResults.count.formatted()) verified"
             } else {
-                window.subtitle = totalResults > 0 ? "\(resultOptions?.resultsDescription ?? "Results") on \(discoverName) · \(remoteResults.count.formatted()) of \(totalResults.formatted())" : ""
+                let results = resultOptions?.resultsDescription ?? "Results"
+                window.subtitle = totalResults > 0
+                    ? "\(results) on \(discoverName) · \(Self.discoverResultCount(loaded: remoteResults.count, total: totalResults, provider: state.discoverProvider))"
+                    : ""
             }
         case .local:
             if let chosenImage { window.title = chosenImage.lastPathComponent; window.subtitle = "Chosen image"; break }
@@ -4746,11 +4854,38 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                                         action: ("Load More", #selector(loadMoreResults(_:)), self))
                 } else {
                     emptyStateView.show(symbolName: "magnifyingglass", title: "No Results",
-                                        message: "No wide, large Wikimedia Commons JPEGs with this public-domain license matched on Openverse." + hidden)
+                                        message: "No eligible Wikimedia Commons JPEGs matched this license filter." + hidden)
+                }
+            } else if state.discoverProvider == .rijksmuseum, state.rijksSearchScope == .maker, !draftQuery.trimmedQuery.isEmpty {
+                if totalResults == 0 {
+                    emptyStateView.show(symbolName: "magnifyingglass", title: "No Matching Works",
+                                        message: "The Rijksmuseum returned no works with images for this maker name.")
+                } else {
+                    emptyStateView.show(symbolName: "magnifyingglass", title: "No Verified Works",
+                                        message: "The Rijksmuseum returned matches, but Wallpier couldn’t verify an eligible work on the pages loaded.",
+                                        action: hasUnloadedResults ? ("Load More", #selector(loadMoreResults(_:)), self) : ("Search Again", #selector(search(_:)), self))
                 }
             } else if state.discoverProvider == .weasyl {
                 emptyStateView.show(symbolName: "magnifyingglass", title: "No Results",
                                     message: "No Weasyl submission in the frontpage’s recent feed matched. Wallpier filters that feed to visual, general-audience submissions, listed as text only.")
+            } else if state.discoverProvider == .plasma && !draftQuery.trimmedQuery.isEmpty {
+                emptyStateView.show(symbolName: "magnifyingglass", title: "No Matching KDE Wallpapers",
+                                    message: "No wallpapers matched this filter. Browse the full KDE Plasma catalogue.",
+                                    action: ("Browse KDE Plasma", #selector(browseDefaultCatalogue(_:)), self))
+            } else if state.discoverProvider == .nasa {
+                let explicitQuery = !draftQuery.trimmedQuery.isEmpty
+                let action: (title: String, selector: Selector, target: AnyObject)?
+                if explicitQuery {
+                    action = ("Browse NASA Images", #selector(browseDefaultCatalogue(_:)), self)
+                } else if hasUnloadedResults {
+                    action = ("Load More", #selector(loadMoreResults(_:)), self)
+                } else {
+                    action = nil
+                }
+                emptyStateView.show(symbolName: "magnifyingglass",
+                                    title: hasUnloadedResults ? "No Eligible NASA Images Yet" : "No Eligible NASA Images",
+                                    message: "Wallpier needs a confirmed NASA credit, a preview and an original JPEG or PNG.",
+                                    action: action)
             } else if state.discoverProvider.isCatalog {
                 if hasUnloadedResults {
                     emptyStateView.show(symbolName: "magnifyingglass", title: "No Verifiable Results Yet",
@@ -4802,7 +4937,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         reviewSourceButton.isHidden = !(selectedReference.map { $0.provider == .openverse && $0.blocksUse } ?? false)
         reviewSourceButton.toolTip = selectedReference?.useRestriction?.errorDescription
         // Wallhaven pages load as the grid scrolls; Openverse and the museum load a page on request.
-        loadMoreButton.isHidden = !(state.discoverProvider != .wallhaven && hasUnloadedResults && !currentItems.isEmpty)
+        // An empty NASA search can show a browse action without taking away its next page.
+        let canPageEmptyNASA = state.discoverProvider == .nasa && searchErrorText == nil
+            && resultOptions == draftQuery && !draftQuery.trimmedQuery.isEmpty
+        loadMoreButton.isHidden = !(state.discoverProvider != .wallhaven && hasUnloadedResults
+                                    && (!currentItems.isEmpty || canPageEmptyNASA))
+        let source = state.discoverProvider
+        browseCatalogueButton.isHidden = !((source == .nasa || source == .plasma)
+                                          && !currentItems.isEmpty && !draftQuery.trimmedQuery.isEmpty)
+        browseCatalogueButton.title = "Browse \(discoverName)"
         loadMoreButton.isEnabled = canLoadMoreResults
         loadMoreButton.toolTip = "Load the next page of \(discoverName) results"
         undoButton.isEnabled = canUndoWallpaper && canMutate
@@ -4928,7 +5071,8 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
         “More from” opens recent posts from a Flickr or Weasyl account. Works labeled for browsing open on their source site. The preview shows available credit and rights information.
 
         Select a wallpaper and press Space to preview it on your display’s shape; ← and → browse, Esc returns. \
-        Set Wallpaper (Return) downloads only that original and applies it with the display and scaling shown beside it. \
+        To apply the selected artwork, use the Set Wallpaper button or the Wallpaper menu. \
+        When keyboard focus is on Set Wallpaper, press Space to activate it. \
         Undo Wallpaper Change, in the toolbar and Wallpaper menu, restores the previous wallpaper; \
         ⌘Z undoes removing a wallpaper from Favorites or a collection.
 
@@ -4941,7 +5085,7 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
     static let shortcutsText = """
         Space — Preview on Desktop, or back to the gallery
         ← → — previous or next wallpaper (also ⌘[ and ⌘])
-        Return — Set Wallpaper
+        Return — submit the focused search field
         ⌘D — Add to or Remove from Favorites
         ⇧⌘S — Download Original… (Save Published JPEG… for SAAM; Save a Copy… for a local file); ⌘. cancels
         S — cycle scaling mode in the preview (Fit, Fill, Center)
@@ -5412,13 +5556,15 @@ final class MainWindowController: NSWindowController, NSCollectionViewDataSource
                 item.setCaption(lines.compactMap { $0 }.joined(separator: "\n"), style: .text)
                 return item
             }
-            // A Blender row that isn't settable is the pinned snapshot's text and source link; no image is requested.
             if ref.provider == .blenderArchive, ref.isBrowseOnly {
-                item.setCaption([ref.displayTitle, ref.catalog?.credit, "Open on Blender Institute Archive ↗"]
-                                .compactMap { $0 }.joined(separator: "\n"), style: .text)
-                return item
+                guard ref.galleryThumbnailURL(large: pixels > 340) != nil else {
+                    item.setCaption([ref.displayTitle, ref.catalog?.credit, "Open on Blender Institute Archive ↗"]
+                                    .compactMap { $0 }.joined(separator: "\n"), style: .text)
+                    return item
+                }
+                item.setCaption("View on Blender Archive ↗", style: .badge)
             }
-            if ref.provider == .artic {
+            if ref.provider == .artic, ref.isBrowseOnly {
                 item.setCaption([ref.displayTitle, ref.catalog?.credit, ref.catalog?.dateText,
                                  "Open on Art Institute of Chicago ↗"]
                                 .compactMap { $0 }.joined(separator: "\n"), style: .text)

@@ -23,6 +23,7 @@ final class WallpaperCollectionViewItem: NSCollectionViewItem {
         view = ThumbnailCellView()
         view.setAccessibilityElement(true)
         view.setAccessibilityRole(.image)
+        view.setAccessibilityIdentifier("wallpier-artwork-card")
     }
 
     /// The picture itself: the artwork's own proportions, fitted inside the well.
@@ -50,6 +51,8 @@ final class WallpaperCollectionViewItem: NSCollectionViewItem {
     /// Browse-only works say so on the cell: a badge on the well, or the whole record as a catalog card.
     func setCaption(_ text: String?, style: ThumbnailCellView.CaptionStyle) {
         cell.setCaption(text, style: style)
+        view.setAccessibilityRole(cell.isTextCard ? .group : .image)
+        updateAccessibleMediaState()
     }
 
     var captionText: String { cell.captionLabel.isHidden ? "" : cell.captionLabel.stringValue }
@@ -64,11 +67,26 @@ final class WallpaperCollectionViewItem: NSCollectionViewItem {
         cell.updateDownloadVisibility()
     }
 
+    private var thumbnailPixelSize: (width: Int, height: Int)?
+
     func setThumbnail(_ image: NSImage?, failed: Bool = true) {
         let scale = view.window?.backingScaleFactor ?? 2
         cell.imageHost.layer?.contents = image?.layerContents(forContentsScale: scale)
+        thumbnailPixelSize = image?.representations.first.map { ($0.pixelsWide, $0.pixelsHigh) }
         cell.imageSize = image?.size
-        cell.placeholder.isHidden = image != nil || !failed
+        cell.placeholder.isHidden = hasThumbnail || !failed
+        updateAccessibleMediaState()
+    }
+
+    private func updateAccessibleMediaState() {
+        let value: String
+        if cell.isTextCard { value = "Text only" }
+        else if hasThumbnail, let pixels = thumbnailPixelSize {
+            value = "Artwork loaded, \(pixels.width) by \(pixels.height) pixels"
+        }
+        else if !cell.placeholder.isHidden { value = "Artwork unavailable" }
+        else { value = "Artwork pending" }
+        view.setAccessibilityValue(value)
     }
 }
 
@@ -91,6 +109,7 @@ final class ThumbnailCellView: NSView {
     enum CaptionStyle { case none, badge, text }
     let captionLabel = NSTextField(wrappingLabelWithString: "")
     private var captionStyle = CaptionStyle.none
+    var isTextCard: Bool { captionStyle == .text }
 
     override var isFlipped: Bool { true }
 

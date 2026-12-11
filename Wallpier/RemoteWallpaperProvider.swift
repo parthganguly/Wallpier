@@ -14,6 +14,8 @@ struct RemoteSearchPage: Equatable {
     let rateLimit: ProviderRateLimit
     /// Results the source returned that Wallpier did not show because their image, license or links could not be verified.
     var hiddenCount = 0
+    /// Source-specific reasons for exclusions in this search batch, including any filtered page skipped.
+    var hiddenSummary: String? = nil
     /// Present only when the page actually returned qualified matches after a literal search missed.
     var appliedInterpretation: String? = nil
 

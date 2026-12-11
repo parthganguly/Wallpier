@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import CoreGraphics
+import CryptoKit
 import ImageIO
 import XCTest
 @testable import Wallpier
@@ -1632,7 +1633,7 @@ extension WallpierTests {
                 controller.toggleViewer(nil)
             }
         }
-        XCTAssertEqual(controller.setWallpaperButton.keyEquivalent, "\r")
+        XCTAssertTrue(controller.setWallpaperButton.keyEquivalent.isEmpty)
         XCTAssertNil(controller.searchTask)
         XCTAssertNil(controller.detailTask)
     }
@@ -1691,7 +1692,7 @@ extension WallpierTests {
     /// window.sendEvent skips the menu bar; Return through the activated app and production menu bar is
     /// covered separately by testActivatedReturnSpaceArrowsAndEscapeKeepTheirMeanings.
     @MainActor
-    func testReturnSetsFromGalleryAndPreviewButSearchesFromSearchField() throws {
+    func testReturnSearchesOnlyWithSearchFocusAndNeverAppliesWallpaper() throws {
         let root = try historyTestFolder()
         defer { try? FileManager.default.removeItem(at: root) }
         let network = HangingNetwork()
@@ -1700,6 +1701,8 @@ extension WallpierTests {
         defer { window.close() }
         controller.showFavorites(nil)
         window.orderFront(nil)
+        XCTAssertNil(window.defaultButtonCell)
+        XCTAssertTrue(controller.setWallpaperButton.keyEquivalent.isEmpty)
         func press(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) {
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                                          windowNumber: window.windowNumber, context: nil, characters: characters,
@@ -1729,19 +1732,18 @@ extension WallpierTests {
             XCTAssertTrue(window.makeFirstResponder(responder))
             XCTAssertNil(controller.downloadTask)
             press("\r", code: 36)
-            XCTAssertNotNil(controller.downloadTask, "Return with \(responder) focused must invoke Set Wallpaper")
-            settle(controller.downloadTask)
+            XCTAssertNil(controller.downloadTask, "Return with \(responder) focused must leave wallpaper alone")
             press("\u{3}", code: 76)   // keypad Enter
-            XCTAssertNotNil(controller.downloadTask, "Enter with \(responder) focused must invoke Set Wallpaper")
-            settle(controller.downloadTask)
+            XCTAssertNil(controller.downloadTask, "Keypad Enter with \(responder) focused must leave wallpaper alone")
             press("\r", code: 36, modifiers: .option)
-            XCTAssertNil(controller.downloadTask, "Only an unmodified Return sets the wallpaper")
+            XCTAssertNil(controller.downloadTask)
         }
         controller.toggleViewer(nil)
 
         // While a Set is running the guarded action refuses a second one.
-        controller.setWallpaper(nil)
+        controller.setWallpaperButton.performClick(nil)
         let running = controller.downloadTask
+        XCTAssertNotNil(running, "Explicitly activating the button starts Set")
         let before = network.downloads
         let deadline = Date().addingTimeInterval(5)
         while network.downloads == before && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
@@ -1762,6 +1764,16 @@ extension WallpierTests {
         XCTAssertEqual(controller.state.wallhavenSearch.query, "forest")
         XCTAssertNotNil(controller.searchTask, "Return in the search field runs the search")
         XCTAssertEqual(controller.state.currentSource, .discover)
+
+        controller.showFavorites(nil)
+        XCTAssertTrue(window.makeFirstResponder(controller.searchField))
+        controller.searchField.currentEditor()?.string = "unsubmitted"
+        XCTAssertTrue(window.makeFirstResponder(controller.collectionView))
+        XCTAssertTrue(controller.setWallpaperButton.isEnabled)
+        press("\r", code: 36)
+        press("\u{3}", code: 76)
+        XCTAssertNil(controller.downloadTask, "A lost search editor must not give Return to Set")
+        XCTAssertEqual(network.downloads, downloads)
     }
 
     /// An uncached remote preview is drawn from a Wallhaven thumbnail and labelled as such;
@@ -2762,15 +2774,16 @@ private final class ActiveApp {
             key.setIntegerValueField(.eventSourceUserData, value: batchID)
             NSApp.postEvent(NSEvent(cgEvent: key)!, atStart: false)
         }
-        // A slow event ahead of these keys can consume the normal settle interval. Wait for the
-        // actual key events to pass through NSApp before evaluating the command's result.
+        // AppKit can consume key-up while tracking a control. Require delivery of each key-down,
+        // then drain the queue before evaluating the command's result.
+        let expected = keys.filter { $0.type == .keyDown }.count
         var dispatched = 0
         pump(2, afterDispatch: { event in
-            if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == batchID {
+            if event.type == .keyDown, event.cgEvent?.getIntegerValueField(.eventSourceUserData) == batchID {
                 dispatched += 1
             }
-        }) { dispatched == keys.count }
-        XCTAssertEqual(dispatched, keys.count, "ENVIRONMENT: synthetic keyboard events were not dispatched (\(environment))",
+        }) { dispatched == expected }
+        XCTAssertEqual(dispatched, expected, "ENVIRONMENT: synthetic key-down events were not dispatched (\(environment))",
                        file: file, line: line)
         pump()
     }
@@ -3230,13 +3243,20 @@ extension WallpierTests {
         let c = app.controller
         c.showFavorites(nil)
         app.select(0)
+        let set = try XCTUnwrap(app.menuItem("Wallpaper", #selector(MainWindowController.setWallpaper(_:))))
+        XCTAssertTrue(set.keyEquivalent.isEmpty, "Set has no global key equivalent")
         app.press(49, expecting: " ")
         XCTAssertTrue(c.isViewerVisible, "Space previews")
         app.press(124)
         XCTAssertEqual(c.state.selectedRemoteIdentity, c.state.favorites[1].identityKey, "→ browses in the preview")
         XCTAssertEqual(c.previewTitleLabel.stringValue, c.state.favorites[1].wallpaperID)
         app.press(36, expecting: "\r")
-        XCTAssertNotNil(c.downloadTask, "Return sets from the preview")
+        XCTAssertNil(c.downloadTask, "Return leaves the wallpaper alone from the preview")
+        app.press(36, .maskCommand)
+        XCTAssertNil(c.downloadTask, "Command-Return is not a global wallpaper shortcut")
+        let menu = try XCTUnwrap(set.menu)
+        menu.performActionForItem(at: menu.index(of: set))
+        XCTAssertNotNil(c.downloadTask, "Explicit activation from the Wallpaper menu still applies")
         app.pump(3) { network.downloads == 1 }
         app.commandZ()
         XCTAssertEqual(network.downloads, 1)
@@ -3248,7 +3268,10 @@ extension WallpierTests {
         XCTAssertEqual(c.collectionView.selectionIndexPaths, [IndexPath(item: 1, section: 0)])
         XCTAssertTrue(c.window?.firstResponder === c.collectionView)
         app.press(36)
-        XCTAssertNotNil(c.downloadTask, "Return sets from the gallery")
+        XCTAssertNil(c.downloadTask, "Return leaves the wallpaper alone from the gallery")
+        app.focus(c.setWallpaperButton)
+        app.press(49, expecting: " ")
+        XCTAssertNotNil(c.downloadTask, "Space activates the focused Set Wallpaper button")
         c.downloadTask?.cancel()
         app.pump(3) { c.downloadTask == nil }
         app.focus(c.searchField)
@@ -5969,8 +5992,8 @@ extension WallpierTests {
         key(left, code: 123, in: window); expect(4, "←")
         XCTAssertTrue(c.previewPreviousButton.isEnabled && c.previewNextButton.isEnabled)
         XCTAssertTrue(c.validateMenuItem(previous) && c.validateMenuItem(next))
-        // Return still sets the wallpaper on show, from the preview, after pointer navigation.
-        XCTAssertTrue(window.defaultButtonCell === c.setWallpaperButton.cell)
+        // Preview navigation must not make Set the window's default action.
+        XCTAssertNil(window.defaultButtonCell)
 
         // A source switch closes the preview; the one-wallpaper collection has nowhere to go.
         let only = c.state.collections[1]
@@ -7015,11 +7038,12 @@ extension WallpierTests {
         let plus = OpenverseEndpoint.searchURL(options: OpenverseSearchOptions(query: "c++ sky"), page: 1)
         XCTAssertTrue(plus.absoluteString.contains("q=c%2B%2B%20sky"), plus.absoluteString)
         XCTAssertEqual(try items(plus)["q"], "c++ sky")
-        // No search text: no `q`. Never a page below 1. Each license choice stays within CC0/public domain.
+        // No search text: no `q`. Never a page below 1. The attributed option fetches leads, then checks Commons.
         let empty = try items(OpenverseEndpoint.searchURL(options: OpenverseSearchOptions(query: " "), page: 0))
         XCTAssertNil(empty["q"]); XCTAssertEqual(empty["page"], "1")
         XCTAssertEqual(try items(OpenverseEndpoint.searchURL(options: OpenverseSearchOptions(license: .cc0), page: 1))["license"], "cc0")
         XCTAssertEqual(try items(OpenverseEndpoint.searchURL(options: OpenverseSearchOptions(license: .publicDomainMark), page: 1))["license"], "pdm")
+        XCTAssertEqual(try items(OpenverseEndpoint.searchURL(options: OpenverseSearchOptions(license: .verifiedCCBY), page: 1))["license"], "by")
         XCTAssertFalse(url.absoluteString.contains("filter_dead"), "filter_dead keeps the API's default (true)")
         let id = try XCTUnwrap(UUID(uuidString: "0AFF3595-8168-440B-83FF-7A80B65DEA42"))
         XCTAssertEqual(OpenverseEndpoint.detailsURL(id: id).absoluteString, "https://api.openverse.org/v1/images/0aff3595-8168-440b-83ff-7a80b65dea42/")
@@ -7066,6 +7090,77 @@ extension WallpierTests {
         let last = try JSONSerialization.data(withJSONObject: ["result_count": 1, "page_count": 1, "page": 1, "results": []])
         let lastPage = try await OpenverseProvider(client: StubNetworkClient(data: last)).search(options: OpenverseSearchOptions(), page: 1)
         XCTAssertFalse(lastPage.hasMorePages); XCTAssertTrue(lastPage.wallpapers.isEmpty)
+    }
+
+    func testOpenverseAttributedResultsRequireExactCommonsGrantAndOriginalBytes() async throws {
+        let originalURL = "https://upload.wikimedia.org/wikipedia/commons/a/aa/Fixture.jpg"
+        let workID = "0aff3595-8168-440b-83ff-7a80b65dea42"
+        let page = "https://commons.wikimedia.org/w/index.php?curid=100001"
+        let jpeg = Self.imageData(width: 1280, height: 720, type: "public.jpeg")
+        let sha = Insecure.SHA1.hash(data: jpeg).map { String(format: "%02x", $0) }.joined()
+        let result: [String: Any] = [
+            "id": workID, "title": "Indexed", "url": originalURL, "foreign_landing_url": page,
+            "license": "by", "source": "wikimedia", "width": 1280, "height": 720, "mature": false
+        ]
+        let indexed = try JSONSerialization.data(withJSONObject: ["result_count": 2, "page_count": 1, "page": 1,
+                                                                   "results": [result, result]])
+        let metadata = ["License": "cc-by-4.0", "AttributionRequired": "true", "Restrictions": "",
+                        "LicenseUrl": "https://creativecommons.org/licenses/by/4.0",
+                        "Artist": "<a>Publisher Creator</a>", "Attribution": "© Publisher Creator / Agency",
+                        "ObjectName": "Publisher Artwork"]
+        func response(metadata: [String: String], digest: String? = nil, url: String? = nil) throws -> Data {
+            let image: [String: Any] = ["mime": "image/jpeg", "url": url ?? originalURL, "width": 1280, "height": 720,
+                                        "size": jpeg.count, "sha1": digest ?? sha, "extmetadata": metadata.mapValues { ["value": $0] }]
+            let record: [String: Any] = ["pageid": 100001, "ns": 6, "imagerepository": "local", "imageinfo": [image]]
+            return try JSONSerialization.data(withJSONObject: ["query": ["pages": [record]]])
+        }
+        let commons = OpenverseDownloadClient()
+        let tracked = originalURL + "?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original"
+        commons.body = try response(metadata: metadata, url: tracked)
+        let provider = OpenverseProvider(client: StubNetworkClient(data: indexed), commonsClient: commons)
+        let options = OpenverseSearchOptions(query: "artwork", license: .verifiedCCBY)
+        let verified = try await provider.search(options: options, page: 1)
+        XCTAssertEqual(verified.wallpapers.count, 1)
+        XCTAssertEqual(verified.hiddenCount, 1)
+        XCTAssertEqual(commons.downloads.count, 1, "One publisher lookup for the page")
+        let ref = try XCTUnwrap(verified.wallpapers.first)
+        XCTAssertEqual(ref.originalURL.absoluteString, originalURL)
+        XCTAssertEqual(ref.uploader, "Publisher Creator")
+        XCTAssertEqual(ref.exportCredit, "© Publisher Creator / Agency")
+        XCTAssertEqual(ref.catalog?.originalContentSHA1, sha)
+        XCTAssertEqual(ref.licenseDescription, "CC BY 4.0")
+        XCTAssertEqual(ref.displayTitle, "Publisher Artwork")
+        let caption = await MainWindowController.attribution(for: ref)
+        XCTAssertEqual(caption?.string, "CC BY 4.0 · Verified by Wallpier · Source: Wikimedia Commons")
+        let count = await MainWindowController.discoverResultCount(loaded: 3, total: 240, provider: .openverse)
+        XCTAssertEqual(count, "3 shown · 240 source matches")
+        let restored = try JSONDecoder().decode(WallpaperReference.self, from: JSONEncoder().encode(ref))
+        XCTAssertEqual(restored, ref)
+        XCTAssertNil(restored.useRestriction)
+
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("Wallpier-Commons-\(UUID()).jpg")
+        defer { try? FileManager.default.removeItem(at: source) }
+        try jpeg.write(to: source)
+        XCTAssertTrue(OpenverseProvider.isFaithfulOriginal(at: source, for: restored))
+        var wrongHash = restored
+        wrongHash.catalog = CatalogRecord(credit: ref.exportCredit, originalContentSHA1: String(repeating: "0", count: 40))
+        XCTAssertFalse(OpenverseProvider.isFaithfulOriginal(at: source, for: wrongHash))
+
+        let fresh = try await provider.checkedAttributedReference(restored)
+        XCTAssertEqual(fresh, restored)
+        commons.body = try response(metadata: metadata, digest: String(repeating: "0", count: 40))
+        do {
+            _ = try await provider.checkedAttributedReference(restored)
+            XCTFail("A changed publisher file must revoke cached-original reuse")
+        } catch { XCTAssertEqual(error as? RemoteProviderError, .notOpenAccess) }
+
+        var unknownDeed = metadata; unknownDeed.removeValue(forKey: "LicenseUrl")
+        commons.body = try response(metadata: unknownDeed)
+        let withoutDeed = try await provider.search(options: options, page: 1)
+        XCTAssertTrue(withoutDeed.wallpapers.isEmpty, "The bare 'by' index code does not choose a licence version")
+        commons.body = try response(metadata: metadata, url: originalURL.replacingOccurrences(of: "Fixture", with: "Other"))
+        let alternate = try await provider.search(options: options, page: 1)
+        XCTAssertTrue(alternate.wallpapers.isEmpty, "A different publisher file cannot satisfy the indexed identity")
     }
 
     func testOpenverseDetailDecodesAndNeverPatchesChangedMetadata() async throws {
@@ -9396,7 +9491,7 @@ extension WallpierTests {
         XCTAssertEqual(h.controller.lastExportURL, saved)
         XCTAssertEqual(listing(out), ["Fixture 62.png", "Fixture 62.png.credit.txt"], "The credit is beside it; no part file is left behind")
         let credit = try String(contentsOf: out.appendingPathComponent("Fixture 62.png.credit.txt"), encoding: .utf8)
-        XCTAssertTrue(credit.hasPrefix("Fixture 62\nBy Fixture Photographer\n"), credit)
+        XCTAssertTrue(credit.hasPrefix("Fixture 62\nCredit: Fixture Photographer\n"), credit)
         XCTAssertTrue(credit.contains("License: CC0 1.0"), credit)
         XCTAssertTrue(credit.contains("\nFile: Fixture 62.png\nSHA-256: \(try WallpaperHistoryStore.sha256(of: saved))\n"), credit)
         XCTAssertFalse(credit.contains(out.path), "No local path")
@@ -9499,12 +9594,8 @@ extension WallpierTests {
     func testRestrictedWorksNeverReachThePanelOrNetwork() async throws {
         let wallhaven = remoteReference(id: "cccccc")
         XCTAssertNil(wallhaven.exportRestriction, "Wallhaven refreshes the live record when the control is used")
-        let plasmaURL = URL(string: "https://raw.githubusercontent.com/KDE/plasma-workspace-wallpapers/333c72796f9d9306f51bfb16088ad4e986e76e45/PastelHills/contents/images/3200x2000.jpg")!
-        let plasma = WallpaperReference(providerIdentifier: "plasma", wallpaperID: "PastelHills",
-                                        sourcePageURL: wallhaven.sourcePageURL, originalURL: plasmaURL,
-                                        previewURL: plasmaURL, thumbnailURL: plasmaURL, width: 3200, height: 2000,
-                                        uploader: nil, tags: [], cachedLocalPath: nil, license: "GPL",
-                                        licenseVersion: "3.0", catalog: CatalogRecord(credit: "Test"))
+        let plasmaPage = try await CatalogLibrary().search(.plasma, query: .init(query: "Pastel Hills"), page: 1)
+        let plasma = try XCTUnwrap(plasmaPage.wallpapers.first)
         var unconfirmed = openverseReference(63); unconfirmed.licenseURL = nil
         XCTAssertNil(plasma.useRestriction, "Set is unchanged")
         XCTAssertEqual(plasma.exportRestriction, .exportRightsUnverified)
@@ -9619,6 +9710,53 @@ extension WallpierTests {
         XCTAssertEqual(listing(out), ["folder.png", "fresh.png", "link.png", "taken.png"])
     }
 
+    func testRequiredPublisherCreditSurvivesExportPreferenceAndRejectsAnotherCachedImage() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = URL(string: "https://iiif.wellcomecollection.org/image/L0067157/full/full/0/default.jpg")!
+        var reference = WallpaperReference(
+            providerIdentifier: "wellcome", wallpaperID: "y5y34jdb",
+            sourcePageURL: URL(string: "https://wellcomecollection.org/works/example/images?id=y5y34jdb")!,
+            originalURL: original, previewURL: original, thumbnailURL: original,
+            width: 8, height: 8, uploader: nil, tags: [], cachedLocalPath: nil,
+            title: "Publisher title", license: "cc-by", licenseVersion: "4.0", licenseURL: ImageAttribution.ccBy4Deed,
+            catalog: CatalogRecord(credit: "Publisher credit"))
+        let attribution = try XCTUnwrap(reference.imageAttribution)
+        let source = root.appendingPathComponent("different-record.png")
+        let bytes = Self.pngData(width: 8, height: 8)
+        try bytes.write(to: source)
+        reference.cachedLocalPath = source.path
+        let cache = RemoteWallpaperCache(rootURL: root)
+        let wrongImage = try await cache.cachedURL(for: reference)
+        XCTAssertNil(wrongImage, "Matching geometry and a saved cache path do not bind the bytes to the credited work")
+        let canonical = root.appendingPathComponent(RemoteWallpaperCache.filename(for: reference))
+        let recovered = canonical.deletingPathExtension().appendingPathExtension("recovered-\(UUID().uuidString)").appendingPathExtension("jpg")
+        try bytes.write(to: recovered)
+        reference.cachedLocalPath = recovered.path
+        let recoveredImage = try await cache.cachedURL(for: reference)
+        XCTAssertEqual(recoveredImage?.path, recovered.path)
+
+        let output = root.appendingPathComponent("copy.png")
+        try OriginalExport.write(source, to: output, attribution: ["credit": "stale credit"], creditFile: false,
+                                 requiredCredit: attribution)
+        XCTAssertEqual(try Data(contentsOf: output), bytes)
+        let sidecar = OriginalExport.creditURL(for: output)
+        let savedCredit = try String(contentsOf: sidecar, encoding: .utf8)
+        for field in ["Publisher title", "Publisher credit", attribution.page.absoluteString,
+                      attribution.original.absoluteString, attribution.deed.absoluteString, try WallpaperHistoryStore.sha256(of: source)] {
+            XCTAssertTrue(savedCredit.contains(field), field)
+        }
+        XCTAssertFalse(savedCredit.contains("stale credit"))
+        XCTAssertEqual(extendedAttribute(OriginalExport.attributionKey, at: output) as? [String: String], attribution.exportFields)
+        XCTAssertEqual(extendedAttribute(OriginalExport.whereFromsKey, at: output) as? [String],
+                       [attribution.original.absoluteString, attribution.page.absoluteString, attribution.deed.absoluteString])
+        try FileManager.default.removeItem(at: output)
+        XCTAssertThrowsError(try OriginalExport.write(source, to: output, requiredCredit: attribution))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        XCTAssertEqual(try String(contentsOf: sidecar, encoding: .utf8), savedCredit)
+    }
+
     /// The credit text is saved beside the unchanged image as a pair: both or neither, never replacing anything.
     func testCreditFileIsSavedBesideTheUnchangedImageOrNotAtAll() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("WallpierExportCredit-\(UUID().uuidString)", isDirectory: true)
@@ -9639,7 +9777,7 @@ extension WallpierTests {
         let credit = out.appendingPathComponent("Dawn.png.credit.txt")
         let expectedCredit = """
             Dawn
-            By A. Painter
+            Credit: A. Painter
             Source: Museum — https://example.org/w/1
             License: CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/
             Original: https://example.org/1.png
@@ -9757,6 +9895,7 @@ extension WallpierTests {
         XCTAssertEqual(nasa("NASA/JSC · NASA Image and Video Library").exportCredit, "NASA/JSC")
         XCTAssertNil(nasa("Jane Doe · NASA Image and Video Library").exportCredit, "Only a trusted NASA credit is reused")
         XCTAssertNil(nasa(nil).exportCredit)
+        XCTAssertNil(nasa("NASA/JPL · NASA Image and Video Library").exportCredit, "NASA/JPL is trusted for the two reviewed works only")
     }
 }
 
@@ -10285,7 +10424,7 @@ extension WallpierTests {
             XCTAssertEqual(entry.footerGuidance, provider.sourceCapability.footerGuidance)
             XCTAssertEqual(entry.isSelected, provider == .blenderArchive)
         }
-        XCTAssertEqual(RemoteProviderID.artic.sourceCapability, .textCatalogLinks)
+        XCTAssertEqual(RemoteProviderID.artic.sourceCapability, .mixedImagesAndLinks)
         XCTAssertEqual(RemoteProviderID.weasyl.sourceCapability, .textCatalogLinks)
         XCTAssertEqual(RemoteProviderID.flickr.sourceCapability, .textCatalogLinks)
         XCTAssertEqual(RemoteProviderID.blenderArchive.sourceCapability, .mixedImagesAndLinks)
@@ -10330,7 +10469,7 @@ extension WallpierTests {
 
         let textMatches = SourceNavigatorModel.rows(for: snapshot, scope: .inApp, query: "text catalog").compactMap(\.entry)
         XCTAssertEqual(Set(textMatches.map(\.destination)),
-                       Set([.sidebar(.catalog(.artic)), .sidebar(.catalog(.weasyl)), .sidebar(.catalog(.flickr))]))
+                       Set([.sidebar(.catalog(.weasyl)), .sidebar(.catalog(.flickr))]))
 
         let collectionMatches = SourceNavigatorModel.rows(for: snapshot, scope: .all, query: "quiet mornings").compactMap(\.entry)
         XCTAssertEqual(collectionMatches.map(\.destination), [.sidebar(.collection(quietID))])
